@@ -1,10 +1,10 @@
 # Hub MODULE.md
 
-> Against `docs/KITGUIDE.md` (KG; vendored v0.6 @`58a92e2`), which wins conflicts (D-021). **Additive only:** never relaxes KG (D-025 already supersedes former rules 5 and 9). On any other conflict, stop and report. **R1**, **R2**, **R3** = Kitguide Lead rulings of 2026-12-01 23:52 CT, 2026-12-02, and 2026-12-02 2:05 AM CT (under Nathan's delegation).
+> Against `docs/KITGUIDE.md` (KG; vendored v0.8 @`84c1a57`, the guild-name scrub of v0.8 @`fae547a`), which wins conflicts (D-021). KG's appendix is not vendored; its relative `kitguide/APPENDIX.md` links resolve in `runeops/kitguide-data` (`docs/kitguide/APPENDIX.md` @`fae547a`). **Additive only:** never relaxes KG (D-025 already supersedes former rules 5 and 9). On any other conflict, stop and report. **R1**, **R2**, **R3** = Kitguide Lead rulings of 2026-12-01 23:52 CT, 2026-12-02, and 2026-12-02 2:05 AM CT (under Nathan's delegation).
 
 ## 1. Owns
 
-Private repo `runeops/kitguide-hub`: Worker + D1 (enroll, upload, read, forget, signed kill switch), the informational consent/privacy page and OAuth callback, the `guildhub-*` formats and field catalog (source of truth; the app vendors them reader first, R2 #2), and the Discord bot under `discord/` (D-025). Writes only here. Guild tab, Gate, device-key storage and kill-switch verification are App-lane. No pack storage, pack endpoint or coach export in G1 (R3 #6).
+Public repo `runeops/kitguide-hub`: Worker + D1 (enroll, upload, read, forget, signed kill switch), the informational consent/privacy page and OAuth callback, the `guildhub-*` formats and field catalog (source of truth; the app vendors them reader first, R2 #2), and the Discord bot under `discord/` (D-025). Writes only here. Guild tab, Gate, device-key storage and kill-switch verification are App-lane. No pack storage, pack endpoint or coach export in G1 (R3 #6).
 
 ## 2. Rules this lane adds
 
@@ -33,10 +33,12 @@ Private repo `runeops/kitguide-hub`: Worker + D1 (enroll, upload, read, forget, 
 
 ## 4. Process (KG §7)
 
-Integration branch: `build/integration` (Kitguide Lead, 2026-12-02; KG §3 rule 8's `build/main-candidate` is recorded drift). Landing is standing (R1 #6): fast-forward only, never force-push, after the SHA-bound `gpt-6-sol` review, the full suite and green CI. Only `main` merges and releases need Nathan. Churn follows Nathan's 2026-12-02 1:49 AM CT low-input rule (no pass cap; stop on High/security findings, hard-rule changes, releases or overspend), which outranks KG D-015.
+Integration branch: `build/integration` (Kitguide Lead, 2026-12-02; KG §3 rule 8 names it). Landing is standing (R1 #6): fast-forward only, never force-push, after the SHA-bound `gpt-6-sol` review, the full suite and green CI. Only `main` merges and releases need Nathan. Churn follows Nathan's 2026-12-02 1:49 AM CT low-input rule (no pass cap; stop on High/security findings, hard-rule changes, releases or overspend), which outranks KG D-015.
 
 ## Changes
 
 - 2026-12-02 (H-01): moved here, re-based on KG v0.6 @`58a92e2`. D-025: rule 5 is the §6 Discord ID rule (was keyed hash only); rule 9 allows opt-in contact via an HTTP-interactions bot (was no bots); rule 13 adds `role_connections.write` and the bot (was `identify` only). Removed "pending verification of D-025". Added commands and R3 rulings.
 - 2026-12-02 (fixup 2): KG audit. Rule 11 keeps D-026's gate; rules 3, 6, 9, 12, 15, 17 tightened to KG; rule 18 (gates) added.
 - 2026-12-03 (H-04c): rule 10 names its one exemption, `HUB_CONFIG_TABLES` (Kitguide Lead ruling 2026-12-03, H-04b's `guard_policy`).
+- 2026-12-06 (re-pin, rails): re-pinned KG v0.6 @`58a92e2` (guild name scrubbed without a re-pin) to v0.8 @`84c1a57` (v0.8 @`fae547a` with the guild name scrubbed; D-015 and D-020 amendments, appendix split, hub trunk confirmed in §3 rule 8). Ports the archived 2026-12-05 drift-check re-pin. No rule here changed.
+- 2026-12-06 (re-pin, rails): §1 records `runeops/kitguide-hub` as a public repo (Lead ruling 2026-12-06).
