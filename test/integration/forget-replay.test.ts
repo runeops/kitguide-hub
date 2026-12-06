@@ -7,9 +7,13 @@
 //   * Lead Q1 (c): replaying a group-off removes only that group (another group of the same member stays);
 //   * Lead option B: an orphan group-off `requested` is applied (and healed with one `completed`);
 //   * Lead H-07b High: an orphan full-member `requested` is applied (and healed with one `completed`);
-//   * the grace window: an orphan is acted on only when older than 15 minutes, by replay, by the cron sweep and by
-//     restore-replay alike (a young orphan after a restore keeps the hub closed until the grace has passed);
-//     a completed cycle is re-applied at once;
+//   * the grace window: the cron sweep acts on an orphan only when older than 15 minutes, and so does restore-replay
+//     while any request can reach the Worker; a completed cycle is re-applied at once;
+//   * H-07d (Kitguide Lead 5:38 AM CT option A, confirmed 2:38 PM CT): operator restore-replay and the reopen check
+//     apply every orphan at once (RESTORE_GRACE_MS, 0) only when the operator states the hub is closed, meaning no
+//     request reaches the Worker; a guild status of `closed` is not enough (guard v2 still admits self_forget). A cron
+//     tick on the same state applies nothing. A self-forget after restore-replay applied its `requested` forgets nothing
+//     twice and appends nothing;
 //   * the tie: a re-grant stamped the same millisecond as its completed revoke stands;
 //   * a cycle that already has its `completed` is a no-op heal: no second `completed`, verifier still clean;
 //   * two guilds: replaying one never touches the other.
@@ -26,7 +30,7 @@ import { QUERIES } from "../../src/db/queries.ts";
 import { APPEND_SQL, appendForgetEvent, MEMBER_EVENTS_MAX_MEMBERS, MEMBER_SUMMARY_CAP, memberCycleSummarySql } from "../../src/forget/log.ts";
 import { FORGET_MANIFEST } from "../../src/forget/manifest.ts";
 import { forcedPurgeTick, PURGE_STATEMENTS, SCHEDULED_STATEMENT_BUDGET, SCHEDULED_TICK_MS, scheduledTick } from "../../src/forget/purge.ts";
-import { APPLY_RESERVE, canReopen, CURSOR_WRITE, emptyReplay, FULL_APPLY_STATEMENTS, groupApplyStatements, GUILD_READS, hashPosition, memberWorstCase, ORPHAN_GRACE_MS, planCycles, reopenCheck, replayAll, replayGuild, restoreReplay, StatementBudget, VERIFY_GROUP_STATEMENTS, VERIFY_MEMBER_STATEMENTS, type ReplayDeps } from "../../src/forget/replay.ts";
+import { APPLY_RESERVE, canReopen, CURSOR_WRITE, emptyReplay, FULL_APPLY_STATEMENTS, groupApplyStatements, GUILD_READS, hashPosition, HUB_CLOSED, HUB_REACHABLE, memberWorstCase, ORPHAN_GRACE_MS, planCycles, reopenCheck, replayAll, replayGuild, RESTORE_GRACE_MS, restoreGraceMs, restoreReplay, StatementBudget, VERIFY_GROUP_STATEMENTS, VERIFY_MEMBER_STATEMENTS, type HubState, type ReplayDeps } from "../../src/forget/replay.ts";
 import { CONSENT_GROUPS } from "../../src/routes/consent.ts";
 import { memberFootprint, verifyGroupOff, verifyMemberForgotten } from "../../src/forget/verify.ts";
 import { newHubId } from "../../src/crypto/encoding.ts";
@@ -120,8 +124,61 @@ describe("planCycles (pure)", () => {
     ]);
   });
 
-  it("the grace is always an explicit integer: a non-integer grace throws", () => {
-    for (const bad of [Number.NaN, 1.5, Number.POSITIVE_INFINITY]) expect(() => planCycles([], T0, bad)).toThrow(TypeError);
+  it("the grace is always explicit and one of the two named windows: anything else throws", () => {
+    for (const bad of [Number.NaN, 1.5, Number.POSITIVE_INFINITY, -1, 1, MIN, ORPHAN_GRACE_MS - 1, ORPHAN_GRACE_MS + 1]) expect(() => planCycles([], T0, bad)).toThrow(TypeError);
+    for (const ok of [ORPHAN_GRACE_MS, RESTORE_GRACE_MS]) expect(planCycles([], T0, ok)).toEqual([]);
+  });
+
+  it("H-07d: restore-replay's zero grace makes every orphan due whatever its age (stamped now, or ahead of the run's clock); completed cycles plan the same at either grace", () => {
+    expect(RESTORE_GRACE_MS).toBe(0);
+    const R = RESTORE_GRACE_MS;
+    for (const at of [T0, T0 - 1, T0 + MIN]) {
+      expect(planCycles([ev("requested", at)], T0, R)).toEqual([{ consentGroup: null, applyAt: at, healOrphan: true, youngOrphan: false }]);
+      expect(planCycles([ev("requested", at, KIND)], T0, R)).toEqual([{ consentGroup: KIND, applyAt: at, healOrphan: true, youngOrphan: false }]);
+    }
+    // An earlier completed cycle and a young orphan of the same group: the orphan's time (the later) is applied, and healed.
+    expect(planCycles([ev("requested", T0, KIND), ev("completed", T0, KIND), ev("requested", T0 + MIN, KIND)], T0 + MIN, R)).toEqual([{ consentGroup: KIND, applyAt: T0 + MIN, healOrphan: true, youngOrphan: false }]);
+    const done = [ev("requested", T0), ev("completed", T0 + 1)];
+    expect(planCycles(done, T0 + 2, R)).toEqual(planCycles(done, T0 + 2, ORPHAN_GRACE_MS));
+  });
+});
+
+describe("H-07d: the closed-hub statement (closed means no request reaches the Worker)", () => {
+  it("restoreGraceMs is zero only for an explicit noRequestReachesWorker === true; anything else, a guild status of closed included, keeps the 15-minute grace", () => {
+    expect(HUB_CLOSED).toEqual({ noRequestReachesWorker: true });
+    expect(HUB_REACHABLE).toEqual({ noRequestReachesWorker: false });
+    expect(Object.isFrozen(HUB_CLOSED) && Object.isFrozen(HUB_REACHABLE)).toBe(true);
+    expect(restoreGraceMs(HUB_CLOSED)).toBe(RESTORE_GRACE_MS);
+    expect(restoreGraceMs({ noRequestReachesWorker: true })).toBe(RESTORE_GRACE_MS);
+    for (const notClosed of [HUB_REACHABLE, {}, null, undefined, "closed", true, { guildStatus: "closed" }, { status: "closed" }, { noRequestReachesWorker: "true" }, { noRequestReachesWorker: 1 }, [true]]) {
+      expect(restoreGraceMs(notClosed as unknown as HubState), JSON.stringify(notClosed) ?? "undefined").toBe(ORPHAN_GRACE_MS);
+    }
+  });
+
+  it("the zero-grace path is refused unless the hub is stated closed, and never with the cron's options (budget, cursor resume, purge): it throws before any statement", async () => {
+    const g = await seedGuild(hub);
+    const zero = { graceMs: RESTORE_GRACE_MS } as const;
+    const recorded = recordingD1(hub.d1.members);
+    const d = { ...(await deps()), tenant: new Tenant(recorded.db, fixedClock(T0)) };
+    const purge = { statements: 1, run: () => Promise.resolve() };
+    for (const opts of [zero, { ...zero, hub: HUB_REACHABLE }, { ...zero, hub: { guildStatus: "closed" } as unknown as HubState }, { ...zero, hub: HUB_CLOSED, resume: true }, { ...zero, hub: HUB_CLOSED, budget: new StatementBudget(45) }, { ...zero, hub: HUB_CLOSED, purge }]) {
+      await expect(replayGuild(d, g.guildId, T0, opts)).rejects.toThrow(/zero grace/);
+    }
+    await expect(replayAll(d, T0, zero)).rejects.toThrow(/zero grace/);
+    expect(recorded.log).toEqual([]);
+    // Stated closed, unbudgeted, from the first member: allowed.
+    expect((await replayGuild(d, g.guildId, T0, { ...zero, hub: HUB_CLOSED })).deferred).toBe(false);
+  });
+
+  it("docs/restore-policy.md and ADR 0001 state both sentences: closed means no request reaches the Worker, and a guild status of closed is not enough", () => {
+    const policy = readFileSync(join(ROOT, "docs/restore-policy.md"), "utf8");
+    const adr = readFileSync(join(ROOT, "docs/adr/0001-d1-schema-and-local-d1.md"), "utf8");
+    for (const text of [policy, adr]) {
+      expect(text).toContain("Closed means no request reaches the Worker.");
+      expect(text).toContain("A guild status of `closed` is not enough: guard v2 still admits `self_forget` in a closed guild, so a forget can be in flight while any request can reach the Worker.");
+    }
+    expect(policy).toContain("Only while the hub is closed, restore-replay applies every orphan `requested` at once, whatever its age (`RESTORE_GRACE_MS`, 0)");
+    expect(policy).toContain("A cron tick always keeps the 15-minute grace");
   });
 });
 
@@ -591,8 +648,8 @@ describe("Fable round 3 re-plan (Kitguide Lead option A): the reserve, the floor
   });
 });
 
-describe("review 1 High 2: restore-replay keeps the 15-minute grace; the hub reopens only when canReopen", () => {
-  it("a young orphan full-member requested after a restore (deletion committed, completed lost): restore-replay leaves it alone and reopen is refused; a cron tick never flips it; one millisecond past the grace restore-replay applies it, heals it once, verifies it, and reopen is allowed", { timeout: 60_000 }, async () => {
+describe("review 1 High 2: while any request can reach the Worker, restore-replay keeps the 15-minute grace; the hub reopens only when canReopen", () => {
+  it("a young orphan full-member requested after a restore (deletion committed, completed lost), the hub stated reachable: restore-replay leaves it alone and reopen is refused; a cron tick never flips it; one millisecond past the grace restore-replay applies it, heals it once, verifies it, and reopen is allowed", { timeout: 60_000 }, async () => {
     const g = await seedGuild(hub);
     const m = await richMember(g);
     const file = join(tempDir(), "members.json");
@@ -612,17 +669,21 @@ describe("review 1 High 2: restore-replay keeps the 15-minute grace; the hub reo
     // Inside the grace (one minute old, and again at exactly 15 minutes): restore-replay applies nothing, appends
     // nothing, and reopen is refused (the orphan is left alone).
     for (const now of [at + MIN, at + ORPHAN_GRACE_MS]) {
-      const rr = await restoreReplay(await deps(), now);
+      const rr = await restoreReplay(await deps(), now, HUB_REACHABLE);
+      expect([rr.graceMs, rr.check.graceMs]).toEqual([ORPHAN_GRACE_MS, ORPHAN_GRACE_MS]);
       expect([rr.applied.fullApplied, rr.applied.healed, rr.applied.youngOrphans, rr.applied.findings]).toEqual([0, 0, 1, []]);
       expect([rr.check.youngOrphans, rr.check.outstanding, rr.check.canReopen, rr.canReopen]).toEqual([1, 0, false, false]);
-      expect((await reopenCheck(await deps(), now)).canReopen).toBe(false);
+      expect((await reopenCheck(await deps(), now, HUB_REACHABLE)).canReopen).toBe(false);
+      // Stated closed, the reopen check (a dry run) counts the same orphan as outstanding, not young: still refused.
+      const closedCheck = await reopenCheck(await deps(), now, HUB_CLOSED);
+      expect([closedCheck.graceMs, closedCheck.outstanding, closedCheck.youngOrphans, closedCheck.canReopen]).toEqual([RESTORE_GRACE_MS, 1, 0, false]);
       expect(await present()).toEqual([1, 4]);
       expect(await cycle(g, m)).toEqual([["requested", null]]);
       // A cron tick keeps the same grace and leaves it alone, so no tick flips reopening: the member, Discord ID
       // included, is still present and the check still refuses.
       const tick = await scheduledTick(await deps(), now);
       expect([tick.replay.fullApplied, tick.replay.healed, tick.replay.youngOrphans]).toEqual([0, 0, 1]);
-      expect((await reopenCheck(await deps(), now)).canReopen).toBe(false);
+      expect((await reopenCheck(await deps(), now, HUB_REACHABLE)).canReopen).toBe(false);
       expect(await present()).toEqual([1, 4]);
       expect(await cycle(g, m)).toEqual([["requested", null]]);
     }
@@ -630,17 +691,17 @@ describe("review 1 High 2: restore-replay keeps the 15-minute grace; the hub reo
     // One millisecond past the grace: restore-replay applies it, verifies it and heals it with one completed; then
     // reopening is allowed.
     const now = at + ORPHAN_GRACE_MS + 1;
-    const rr = await restoreReplay(await deps(), now);
+    const rr = await restoreReplay(await deps(), now, HUB_REACHABLE);
     expect([rr.applied.fullApplied, rr.applied.healed, rr.applied.youngOrphans, rr.applied.findings]).toEqual([1, 1, 0, []]);
     expect([rr.check.outstanding, rr.check.youngOrphans, rr.check.findings, rr.check.canReopen, rr.canReopen]).toEqual([0, 0, [], true, true]);
     expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(true);
     expect(await present()).toEqual([0, 0]);
     expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
     // Healed once: running it again appends nothing and reopen stays allowed.
-    const again = await restoreReplay(await deps(), now + MIN);
+    const again = await restoreReplay(await deps(), now + MIN, HUB_REACHABLE);
     expect([again.applied.fullApplied, again.applied.healed, again.canReopen]).toEqual([0, 0, true]);
     expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
-    expect((await reopenCheck(await deps(), now)).canReopen).toBe(true);
+    for (const state of [HUB_REACHABLE, HUB_CLOSED]) expect((await reopenCheck(await deps(), now, state)).canReopen).toBe(true);
   });
 
   it("a completed group-off brought back by a restore: reopen is refused until restore-replay; the check then verifies the group off; a later re-grant does not block reopening", async () => {
@@ -652,24 +713,136 @@ describe("review 1 High 2: restore-replay keeps the 15-minute grace; the hub reo
     expect((await revoke(g, m)).status).toBe(200);
     await restoreMembers(hub.d1.members, file);
     const rows = await guildRows(g.guildId);
-    const before = await reopenCheck(await deps(), hub.now + MIN);
+    const before = await reopenCheck(await deps(), hub.now + MIN, HUB_CLOSED);
     expect([before.canReopen, before.outstanding]).toEqual([false, 1]);
     // The check is a dry run: it changed nothing.
     expect(await guildRows(g.guildId)).toEqual(rows);
     expect(await activeConsent(g, m, KIND)).toBe(1);
-    const rr = await restoreReplay(await deps(), hub.now + MIN);
+    const rr = await restoreReplay(await deps(), hub.now + MIN, HUB_CLOSED);
     expect([rr.applied.groupsApplied, rr.check.outstanding, rr.check.findings, rr.canReopen]).toEqual([1, 0, [], true]);
     expect([await activeConsent(g, m, KIND), await sectionsOf(g, m, KIND), await activeConsent(g, m, OTHER)]).toEqual([0, 0, 1]);
     // The member re-grants later: their newer choice stands and does not block reopening.
     hub.now = T0 + 30 * MIN;
     expect((await hub.signed(m.device, g.guildId, "POST", "/v1/consent/grant", grantBody)).status).toBe(200);
-    const after = await reopenCheck(await deps(), hub.now);
+    const after = await reopenCheck(await deps(), hub.now, HUB_CLOSED);
     expect([after.canReopen, after.superseded]).toEqual([true, 1]);
   });
 
   it("canReopen (pure) refuses any outstanding cycle, verifier finding, deferral or orphan left alone", () => {
     expect(canReopen(emptyReplay())).toBe(true);
     for (const bad of [{ outstanding: 1 }, { youngOrphans: 1 }, { deferred: true }, { findings: ["member.member_id: 1 row(s) remain"] }]) expect(canReopen({ ...emptyReplay(), ...bad })).toBe(false);
+  });
+});
+
+describe("H-07d: zero-grace operator restore-replay while the hub is closed (Kitguide Lead 5:38 AM CT option A, confirmed 2:38 PM CT)", () => {
+  /** A young orphan after a restore: the request's members batch committed, its `completed` append was lost, and a prompt restore brought the rows back. */
+  async function youngOrphanAfterRestore(kind: "full-member" | "group-off") {
+    const g = await seedGuild(hub);
+    const m = await richMember(g);
+    const file = join(tempDir(), "members.json");
+    await snapshotMembers(hub.d1.members, file);
+    hub.now = T0 + 5 * MIN;
+    const lost = recordingForgetLog(true);
+    const req = kind === "full-member" ? await hub.sign(m.device, g.guildId, "POST", "/v1/me/forget", {}) : await hub.sign(m.device, g.guildId, "POST", "/v1/consent/revoke", grantBody);
+    expect((await hub.call(req, undefined, lost.db as never)).status).toBe(500);
+    const group = kind === "full-member" ? null : KIND;
+    expect(await cycle(g, m)).toEqual([["requested", group]]);
+    await restoreMembers(hub.d1.members, file);
+    return { g, m, group, at: hub.now };
+  }
+
+  it.each(["full-member", "group-off"] as const)("acceptance 1 and 2: a young %s orphan after a restore: a cron tick applies nothing, appends nothing and reopen stays refused; restore-replay with the hub closed applies it at once, heals it once, verifies it, and canReopen is true in the same run", async (kind) => {
+    const { g, m, group, at } = await youngOrphanAfterRestore(kind);
+    const ctx = { guildId: g.guildId, memberId: m.memberId };
+    const footprint = () => memberFootprint(hub.d1.members, ctx);
+    const restored = await footprint();
+    const verified = () => (group === null ? verifyMemberForgotten(hub.d1.members, ctx) : verifyGroupOff(hub.d1.members, { ...ctx, consentGroup: group }, restored));
+    expect((await verified()).ok).toBe(false);
+    const events = await allEvents();
+    const now = at + MIN;
+
+    // The live cron on the same state keeps the 15-minute grace: nothing applied, nothing appended, reopen refused.
+    const tick = await scheduledTick(await deps(), now);
+    expect([tick.replay.fullApplied, tick.replay.groupsApplied, tick.replay.healed, tick.replay.youngOrphans, tick.replay.findings]).toEqual([0, 0, 0, 1, []]);
+    expect(await allEvents()).toBe(events);
+    expect(await footprint()).toEqual(restored);
+    for (const state of [HUB_CLOSED, HUB_REACHABLE]) expect((await reopenCheck(await deps(), now, state)).canReopen).toBe(false);
+    expect(await footprint()).toEqual(restored);
+    expect(await cycle(g, m)).toEqual([["requested", group]]);
+
+    // Operator restore-replay, the hub stated closed (no request reaches the Worker): zero grace, one minute after.
+    const rr = await restoreReplay(await deps(), now, HUB_CLOSED);
+    expect([rr.graceMs, rr.check.graceMs]).toEqual([RESTORE_GRACE_MS, RESTORE_GRACE_MS]);
+    expect([rr.applied.fullApplied, rr.applied.groupsApplied, rr.applied.healed, rr.applied.youngOrphans, rr.applied.findings]).toEqual(group === null ? [1, 0, 1, 0, []] : [0, 1, 1, 0, []]);
+    expect([rr.check.outstanding, rr.check.youngOrphans, rr.check.findings, rr.check.canReopen, rr.canReopen]).toEqual([0, 0, [], true, true]);
+    expect(await verified()).toEqual({ ok: true, findings: [] });
+    expect(await cycle(g, m)).toEqual([["requested", group], ["completed", group]]);
+    expect(await allEvents()).toBe(events + 1);
+    if (group === null) expect(await discordCount(g, m)).toBe(0);
+    else expect([await activeConsent(g, m, KIND), await sectionsOf(g, m, KIND), await activeConsent(g, m, OTHER), await sectionsOf(g, m, OTHER), await discordCount(g, m)]).toEqual([0, 0, 1, 1, 4]);
+
+    // Healed once: restore-replay again and a later cron tick apply nothing and append nothing.
+    const again = await restoreReplay(await deps(), now + MIN, HUB_CLOSED);
+    expect([again.applied.fullApplied, again.applied.groupsApplied, again.applied.healed, again.canReopen]).toEqual([0, 0, 0, true]);
+    const later = await scheduledTick(await deps(), now + 2 * MIN);
+    expect([later.replay.fullApplied, later.replay.groupsApplied, later.replay.healed, later.replay.youngOrphans]).toEqual([0, 0, 0, 0]);
+    expect(await allEvents()).toBe(events + 1);
+  });
+
+  it("acceptance 5: a guild status of closed is not a closed hub: guard v2 still admits a self-forget there (a forget in flight), and restore-replay stated reachable keeps the grace in that closed guild; only the closed-hub statement takes zero grace", async () => {
+    const { g, m, at } = await youngOrphanAfterRestore("full-member");
+    const leaver = await addMember(hub, g.guildId);
+    await hub.raw("UPDATE guild SET status = 'closed' WHERE guild_id = ?", g.guildId);
+    // A request still reaches the Worker in a closed guild: a self-forget is admitted and runs.
+    expect((await selfForget(g, leaver)).status).toBe(200);
+    expect(await cycle(g, leaver)).toEqual([["requested", null], ["completed", null]]);
+    const events = await allEvents();
+    const reachable = await restoreReplay(await deps(), at + MIN, HUB_REACHABLE);
+    expect([reachable.graceMs, reachable.applied.fullApplied, reachable.applied.healed, reachable.applied.youngOrphans, reachable.canReopen]).toEqual([ORPHAN_GRACE_MS, 0, 0, 1, false]);
+    expect((await reopenCheck(await deps(), at + MIN, HUB_REACHABLE)).canReopen).toBe(false);
+    expect(await allEvents()).toBe(events);
+    expect(await discordCount(g, m)).toBe(4);
+    // The operator's statement that no request reaches the Worker is what takes the zero-grace path.
+    const closed = await restoreReplay(await deps(), at + MIN, HUB_CLOSED);
+    expect([closed.graceMs, closed.applied.fullApplied, closed.applied.healed, closed.applied.findings, closed.canReopen]).toEqual([RESTORE_GRACE_MS, 1, 1, [], true]);
+    expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
+  });
+
+  it("acceptance 4: a self-forget whose `requested` restore-replay has already applied (the closed-hub premise broken for this one request) forgets the member nothing twice and appends nothing; a later retry is refused and appends nothing", async () => {
+    const g = await seedGuild(hub);
+    const m = await richMember(g);
+    const ctx = { guildId: g.guildId, memberId: m.memberId };
+    hub.now = T0 + 5 * MIN;
+    const forgetCompletes = () => hub.count("SELECT count(*) AS n FROM audit WHERE guild_id = ? AND action = 'forget_complete'", g.guildId);
+    const memberTombstones = () => hub.count("SELECT count(*) AS n FROM tombstone WHERE guild_id = ? AND kind = 'member'", g.guildId);
+    // The request's `requested` has landed; restore-replay runs (zero grace, the same millisecond) before its members batch.
+    let seen: [string, string | null][] | undefined;
+    let rr: Awaited<ReturnType<typeof restoreReplay>> | undefined;
+    const racing = recordingD1(hub.d1.members, async (sqls) => {
+      if (rr || !sqls.includes(QUERIES.memberForget.sql)) return;
+      seen = await cycle(g, m);
+      rr = await restoreReplay(await deps(), hub.now, HUB_CLOSED);
+    }).db;
+    const res = await hub.call(await hub.sign(m.device, g.guildId, "POST", "/v1/me/forget", {}), racing);
+    expect(seen).toEqual([["requested", null]]);
+    expect([rr?.graceMs, rr?.applied.fullApplied, rr?.applied.healed, rr?.applied.findings, rr?.canReopen]).toEqual([RESTORE_GRACE_MS, 1, 1, [], true]);
+    // The request's own batch is refused (its device went with the member): no receipt, and nothing forgotten twice.
+    expect(res.status).toBe(401);
+    expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
+    expect([await forgetCompletes(), await memberTombstones()]).toEqual([1, 1]);
+    expect((await verifyMemberForgotten(hub.d1.members, ctx)).ok).toBe(true);
+
+    // A retry: refused before forget_log (the device is gone); nothing appended, nothing forgotten again.
+    const events = await allEvents();
+    hub.now += MIN;
+    expect((await selfForget(g, m)).status).toBe(401);
+    expect(await allEvents()).toBe(events);
+    expect([await forgetCompletes(), await memberTombstones()]).toEqual([1, 1]);
+    // The apply is idempotent: restore-replay again applies nothing and appends nothing.
+    const again = await restoreReplay(await deps(), hub.now, HUB_CLOSED);
+    expect([again.applied.fullApplied, again.applied.healed, again.canReopen]).toEqual([0, 0, true]);
+    expect(await allEvents()).toBe(events);
+    expect(await forgetCompletes()).toBe(1);
   });
 });
 

@@ -10,11 +10,20 @@
 // cycle (consent_group NULL: the full-member forget; a catalog key: that group turned off), planCycles decides:
 //   * A `completed` cycle is re-applied at once: it already finished, so a member (or a group) present again can only
 //     have come back from a backup. No grace window.
-//   * An orphan cycle (its latest event is `requested`, no later `completed`) is applied only once that `requested` is
-//     older than the 15-minute grace window (opts.graceMs, ORPHAN_GRACE_MS on every path: the live cron sweep in
-//     src/forget/purge.ts scheduledTick, and operator restore-replay below), so no path races a forget or revoke still
-//     in flight. A younger orphan is left alone: nothing applied, nothing appended. Applying an orphan errs toward
-//     forgetting (Kitguide Lead option B, 2026-12-06; H-07b High ruling): the member, or an officer, asked for it.
+//   * An orphan cycle (its latest event is `requested`, no later `completed`) is applied once it is past the run's grace
+//     (opts.graceMs, always explicit, one of two windows):
+//       - ORPHAN_GRACE_MS (15 minutes): the live cron sweep (src/forget/purge.ts scheduledTick) always, and operator
+//         restore-replay and the reopen check while any request can reach the Worker. The orphan is applied only once
+//         that `requested` is older than 15 minutes, so it never races a forget or revoke still in flight; a younger
+//         orphan is left alone: nothing applied, nothing appended.
+//       - RESTORE_GRACE_MS (0; Kitguide Lead ruling 2026-12-06 5:38 AM CT, option A, confirmed 2:38 PM CT, H-07d):
+//         operator restore-replay and the reopen check only, and only when the operator states the hub is closed
+//         (HUB_CLOSED). Closed means no request reaches the Worker: then no forget can be in flight, so every orphan is
+//         applied at once, whatever its age. A guild status of `closed` is not enough: guard v2 still admits
+//         `self_forget` in a closed guild, so replay never reads guild status as this signal. replayGuild refuses zero
+//         grace without HUB_CLOSED, and with any of the cron's options (budget, resume, purge).
+//     Applying an orphan errs toward forgetting (Kitguide Lead option B, 2026-12-06; H-07b High ruling): the member, or
+//     an officer, asked for it.
 //   * Applying: a full-member forget runs memberForgetCalls (src/forget/member.ts: every member-keyed row of every
 //     FORGET_MANIFEST delete_rows table, the member row with its Discord ID and linked-role columns last, then the
 //     hashed member tombstone and one forget_complete audit row with no actor or subject) in one batch. It supersedes
@@ -75,12 +84,20 @@
 // and the log keeps one open `requested` (an officer removal of that id still heals it, src/routes/forget.ts).
 //
 // Who runs it: the scheduled handler (src/index.ts scheduled -> src/forget/purge.ts scheduledTick) every tick, within
-// its statement budget, with the 15-minute grace; and, after a member-D1 restore, restoreReplay (operator-run while the
-// hub is closed, always before reopening, with the same 15-minute grace; no route reaches it). The hub reopens only when
-// canReopen is true: reopenCheck, a dry run with the same grace that applies nothing, finds every forget applied and
-// verified and no orphan left alone (docs/restore-policy.md); after a restore with a young orphan, the operator runs
-// restore-replay again once the grace has passed. Tests
-// call replayGuild / replayAll / restoreReplay / reopenCheck with an injected clock.
+// its statement budget, always with the 15-minute grace; and, after a member-D1 restore, restoreReplay (operator-run
+// while the hub is closed, always before reopening; no route reaches it), with zero grace when the operator states the
+// hub is closed (HUB_CLOSED) and the 15-minute grace otherwise. The hub reopens only when canReopen is true:
+// reopenCheck, a dry run with the same grace that applies nothing, finds every forget applied and verified and no
+// orphan left alone (docs/restore-policy.md). With the hub closed, a young orphan is applied in the same restore-replay
+// run; stated reachable, it keeps canReopen false until a restore-replay past its grace. A cron tick never applies a
+// young orphan, so it never makes canReopen true. Tests call replayGuild / replayAll / restoreReplay / reopenCheck with
+// an injected clock.
+//
+// A forget that was in flight when restore-replay applied its `requested` (the closed-hub premise broken for one
+// request) is not applied twice: restore-replay deleted the member and their devices and appended the one `completed`,
+// so that request's own members batch is refused by the signed-write guard (no device) and appends nothing, and a retry
+// cannot authenticate (test/integration/forget-replay.test.ts, H-07d acceptance 4). The caller gets an error instead
+// of a receipt; the member is forgotten once.
 import { lookupHash, type HubKeys } from "../crypto/at-rest.ts";
 import { newHubId, toHex } from "../crypto/encoding.ts";
 import type { D1Database } from "../db/d1.ts";
@@ -91,8 +108,36 @@ import { FORGET_MANIFEST } from "./manifest.ts";
 import { memberForgetCalls } from "./member.ts";
 import { verifyGroupOff, verifyMemberForgotten } from "./verify.ts";
 
-/** The grace window on every path (the cron and restore-replay): an orphan `requested` this young or younger is left alone (it may be in flight). */
+/**
+ * The 15-minute grace window: the live cron always, and restore-replay and the reopen check while any request can reach
+ * the Worker. An orphan `requested` this young or younger is left alone (it may be in flight).
+ */
 export const ORPHAN_GRACE_MS = 15 * 60 * 1000;
+/**
+ * Restore-replay's grace while the hub is closed (Kitguide Lead ruling 2026-12-06 5:38 AM CT, option A, confirmed
+ * 2:38 PM CT): none. No request reaches the Worker, so nothing is in flight. Never the cron's.
+ */
+export const RESTORE_GRACE_MS = 0;
+
+/**
+ * The operator's statement of the hub's state, required by restoreReplay and reopenCheck. Closed means no request
+ * reaches the Worker (none arrives and none is still running). A guild status of `closed` is not enough: guard v2 still
+ * admits `self_forget` in a closed guild, so a forget can be in flight while any request can reach the Worker. Closing
+ * the hub is an operator step (the H-10 runbook); replay never infers it from the database.
+ */
+export interface HubState {
+  readonly noRequestReachesWorker: boolean;
+}
+/** The hub is closed: no request reaches the Worker. Restore-replay and the reopen check use RESTORE_GRACE_MS. */
+export const HUB_CLOSED: HubState = Object.freeze({ noRequestReachesWorker: true });
+/** A request can reach the Worker: restore-replay and the reopen check keep ORPHAN_GRACE_MS. */
+export const HUB_REACHABLE: HubState = Object.freeze({ noRequestReachesWorker: false });
+
+/** Pure: the hub is stated closed (strictly noRequestReachesWorker === true; checked at run time, so any other value, a guild status included, is not). */
+const hubClosed = (hub: unknown): boolean => typeof hub === "object" && hub !== null && !Array.isArray(hub) && (hub as { noRequestReachesWorker?: unknown }).noRequestReachesWorker === true;
+
+/** Pure: restore-replay's and the reopen check's grace: RESTORE_GRACE_MS only when the hub is closed, else ORPHAN_GRACE_MS. */
+export const restoreGraceMs = (hub: HubState): number => (hubClosed(hub) ? RESTORE_GRACE_MS : ORPHAN_GRACE_MS);
 /** Guild ids per guild-cursor page (one statement each). */
 export const GUILD_PAGE = 100;
 
@@ -115,10 +160,13 @@ export interface GuildPurge {
 
 export interface ReplayOptions {
   /**
-   * The orphan grace, always explicit: ORPHAN_GRACE_MS (the cron, restore-replay and the reopen check). An orphan is
-   * applied only when now - at > graceMs; a younger one is left alone.
+   * The orphan grace, always explicit: ORPHAN_GRACE_MS (the cron always; restore-replay and the reopen check while a
+   * request can reach the Worker), where an orphan is applied only when now - at > graceMs; or RESTORE_GRACE_MS (0;
+   * restore-replay and the reopen check with `hub` HUB_CLOSED only), where every orphan is applied whatever its age.
    */
   readonly graceMs: number;
+  /** Required with RESTORE_GRACE_MS: the operator's statement that the hub is closed (HUB_CLOSED). */
+  readonly hub?: HubState;
   /** Run the verifier after each apply (default true). */
   readonly verify?: boolean;
   /** The statement budget (default: none). */
@@ -176,11 +224,12 @@ export interface PlanEvent {
 
 /**
  * Pure: the cycles of one member's events (in event order) at `now`, with the run's orphan grace. Only `requested` and
- * `completed` count (nothing writes `replayed` or `verified`). An orphan is due only when now - at > graceMs (older
- * than the grace window).
+ * `completed` count (nothing writes `replayed` or `verified`). With ORPHAN_GRACE_MS an orphan is due only when
+ * now - at > graceMs (older than the grace window); with RESTORE_GRACE_MS (the closed hub's restore-replay) every
+ * orphan is due, whatever its age (stamped now, or ahead of this run's clock). Any other grace throws.
  */
 export function planCycles(events: readonly PlanEvent[], now: number, graceMs: number): CyclePlan[] {
-  if (!Number.isSafeInteger(graceMs)) throw new TypeError("replay: graceMs must be an integer (ORPHAN_GRACE_MS)");
+  if (graceMs !== ORPHAN_GRACE_MS && graceMs !== RESTORE_GRACE_MS) throw new TypeError("replay: graceMs must be ORPHAN_GRACE_MS or RESTORE_GRACE_MS");
   const cycles = new Map<string | null, { completedAt: number | null; latest: PlanEvent | null }>();
   for (const e of events) {
     if (e.action !== "requested" && e.action !== "completed") continue;
@@ -191,7 +240,7 @@ export function planCycles(events: readonly PlanEvent[], now: number, graceMs: n
   }
   return [...cycles].map(([consentGroup, c]) => {
     const orphan = c.latest?.action === "requested";
-    const due = orphan && now - (c.latest?.at ?? now) > graceMs;
+    const due = orphan && (graceMs === RESTORE_GRACE_MS || now - (c.latest?.at ?? now) > graceMs);
     const at = [c.completedAt, due ? (c.latest?.at ?? null) : null].filter((x): x is number => x !== null);
     return { consentGroup, applyAt: at.length ? Math.max(...at) : null, healOrphan: due, youngOrphan: orphan && !due };
   });
@@ -421,9 +470,11 @@ async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Arr
  * keyed-hash order (from the stored member cursor with opts.resume). With a budget, it stops before a step the budget
  * cannot cover and stores the hash position of the first member it did not finish (deferred: the next run carries on;
  * every step is idempotent); a finished pass deletes the stored cursor. Throws if the guild's member list fills
- * MAX_LIMIT (fail closed: never skip a member).
+ * MAX_LIMIT (fail closed: never skip a member), and, before any statement, if zero grace is asked for without the
+ * closed-hub statement or with any of the cron's options (assertZeroGraceAllowed).
  */
 export async function replayGuild(deps: ReplayDeps, guildId: string, now: number, opts: ReplayOptions): Promise<ReplayResult> {
+  assertZeroGraceAllowed(opts);
   const budget = opts.budget ?? new StatementBudget(Infinity);
   const out = emptyReplay();
   const tenant = deps.tenant.withClock(fixedClock(now));
@@ -501,8 +552,20 @@ export async function replayGuild(deps: ReplayDeps, guildId: string, now: number
   return out;
 }
 
+/**
+ * Zero grace is restore-replay's only, and only with the hub closed: it needs opts.hub HUB_CLOSED and none of the cron's
+ * options (a budget, a cursor resume, a purge), so the live cron (scheduledTick, which passes all three) can never take
+ * it. Throws before any statement.
+ */
+function assertZeroGraceAllowed(opts: ReplayOptions): void {
+  if (opts.graceMs !== RESTORE_GRACE_MS) return;
+  if (!hubClosed(opts.hub)) throw new Error("replay: zero grace only while the hub is closed (no request reaches the Worker)");
+  if (opts.budget !== undefined || opts.resume || opts.purge !== undefined) throw new Error("replay: zero grace is restore-replay's, never the cron's (no budget, resume or purge)");
+}
+
 /** Replay every guild of the member D1 (the guild cursor, a page at a time), with no budget. */
 export async function replayAll(deps: ReplayDeps, now: number, opts: Omit<ReplayOptions, "budget" | "purge" | "resume">): Promise<ReplayResult & { guilds: number }> {
+  assertZeroGraceAllowed(opts);
   const out = emptyReplay();
   let guilds = 0;
   for (let after: string | null = null; ; ) {
@@ -518,51 +581,59 @@ export async function replayAll(deps: ReplayDeps, now: number, opts: Omit<Replay
   return { ...out, guilds };
 }
 
-/** reopenCheck's verdict: a dry run over every guild (counts only) and whether the hub may reopen. */
-export type ReopenCheck = ReplayResult & { guilds: number; canReopen: boolean };
+/** reopenCheck's verdict: a dry run over every guild (counts only), the grace it used and whether the hub may reopen. */
+export type ReopenCheck = ReplayResult & { guilds: number; graceMs: number; canReopen: boolean };
 
 /**
- * Pure: the reopen rule (Lead ruling, review 1 High 2). True only when a dry run over every guild with the 15-minute
- * grace finished (nothing deferred), found no due cycle unapplied or unhealed, no orphan left alone (a young orphan
- * `requested` blocks reopening until the grace has passed and restore-replay has applied it), and a clean verifier
- * (every group cycle that is off was verified). A superseded group cycle (the member re-granted after that forget) is
- * the member's newer choice and does not block reopening.
+ * Pure: the reopen rule (Lead ruling, review 1 High 2). True only when a dry run over every guild finished (nothing
+ * deferred), found no due cycle unapplied or unhealed, no orphan left alone (a young orphan `requested` blocks
+ * reopening until restore-replay has applied it), and a clean verifier (every group cycle that is off was verified). A
+ * superseded group cycle (the member re-granted after that forget) is the member's newer choice and does not block
+ * reopening.
  */
 export function canReopen(check: ReplayResult): boolean {
   return !check.deferred && check.findings.length === 0 && check.outstanding === 0 && check.youngOrphans === 0;
 }
 
 /**
- * The reopen check (no route reaches it): a dry run of restore-replay over every guild and member at `now` with the
- * same 15-minute grace (ORPHAN_GRACE_MS). It applies, heals and stores nothing. canReopen is false while any forget is
- * unapplied or unverified or any orphan is left alone, so it stays false after a restore until restoreReplay has run
- * past every orphan's grace.
+ * The reopen check (no route reaches it): a dry run of restore-replay over every guild and member at `now`, with the
+ * grace restoreGraceMs(hub) gives: RESTORE_GRACE_MS (0) when the operator states the hub is closed (HUB_CLOSED: no
+ * request reaches the Worker), where an unapplied orphan of any age counts as outstanding; ORPHAN_GRACE_MS otherwise,
+ * where a young orphan counts as left alone. Either way it applies, heals and stores nothing, and canReopen is false
+ * while any forget, a young orphan included, is unapplied or unverified.
  */
-export async function reopenCheck(deps: ReplayDeps, now: number): Promise<ReopenCheck> {
-  const check = await replayAll(deps, now, { graceMs: ORPHAN_GRACE_MS, verify: true, dryRun: true });
-  return { ...check, canReopen: canReopen(check) };
+export async function reopenCheck(deps: ReplayDeps, now: number, hub: HubState): Promise<ReopenCheck> {
+  const graceMs = restoreGraceMs(hub);
+  const check = await replayAll(deps, now, { graceMs, hub, verify: true, dryRun: true });
+  return { ...check, graceMs, canReopen: canReopen(check) };
 }
 
 /** What restoreReplay did: the applying pass, then the reopen check. Counts only. */
 export interface RestoreReplayResult {
-  /** The applying pass (every guild, every member, the 15-minute grace, each apply verified). */
+  /** The grace both passes used: RESTORE_GRACE_MS with the hub closed, ORPHAN_GRACE_MS otherwise. */
+  readonly graceMs: number;
+  /** The applying pass (every guild, every member, each apply verified). */
   readonly applied: ReplayResult & { guilds: number };
-  /** reopenCheck right after it. */
+  /** reopenCheck right after it, with the same hub state. */
   readonly check: ReopenCheck;
   /** The hub may reopen: the applying pass had no deferral and no finding, and the check passed. */
   readonly canReopen: boolean;
 }
 
 /**
- * Operator restore-replay (RULINGS #5; Lead ruling, review 1 High 2). Run after every member-D1 restore, while the hub
- * is closed, and always before reopening: every guild from its first member (a stored cursor is ignored, then
- * cleared), every completed cycle applied at once and every orphan `requested` older than the 15-minute grace
- * (ORPHAN_GRACE_MS, as the cron) applied and healed, each apply verified; then reopenCheck. A younger orphan is left
- * alone and canReopen stays false; the operator runs restore-replay again once the grace has passed (at most 15 minutes
- * of extra closed time). The hub stays closed until canReopen is true.
+ * Operator restore-replay (RULINGS #5; Lead rulings 2026-12-06 5:38 AM CT option A, confirmed 2:38 PM CT). Run after
+ * every member-D1 restore, while the hub is closed, and always before reopening: every guild from its first member (a
+ * stored cursor is ignored, then cleared), every completed cycle applied at once, each apply verified; then
+ * reopenCheck with the same hub state. Orphans:
+ *   - hub HUB_CLOSED (no request reaches the Worker; a guild status of `closed` is not enough): RESTORE_GRACE_MS, every
+ *     orphan `requested` applied and healed at once, whatever its age, so canReopen can be true in this same run;
+ *   - otherwise (a request can reach the Worker): ORPHAN_GRACE_MS, as the cron; a younger orphan is left alone and
+ *     canReopen stays false until a later run past its grace.
+ * The hub stays closed until canReopen is true.
  */
-export async function restoreReplay(deps: ReplayDeps, now: number): Promise<RestoreReplayResult> {
-  const applied = await replayAll(deps, now, { graceMs: ORPHAN_GRACE_MS, verify: true });
-  const check = await reopenCheck(deps, now);
-  return { applied, check, canReopen: !applied.deferred && applied.findings.length === 0 && check.canReopen };
+export async function restoreReplay(deps: ReplayDeps, now: number, hub: HubState): Promise<RestoreReplayResult> {
+  const graceMs = restoreGraceMs(hub);
+  const applied = await replayAll(deps, now, { graceMs, hub, verify: true });
+  const check = await reopenCheck(deps, now, hub);
+  return { graceMs, applied, check, canReopen: !applied.deferred && applied.findings.length === 0 && check.canReopen };
 }
