@@ -18,6 +18,8 @@ import { normalisePairingCode, newPairingCode, PAIRING_TTL_MS } from "../../src/
 import { toBase64Url } from "../../src/crypto/encoding.ts";
 import { addPending, callbackRequest, createInvite, MIN, openHub, post, recordingD1, seedGuild, addMember, startFlow, TestDevice, type Hub, type Recorded } from "../helpers-hub.ts";
 import { ROOT } from "../helpers.ts";
+import { commitHeartbeat, commitUpload, UPLOAD_SLOT_MS, type UploadSection } from "../../src/routes/upload.ts";
+import { REPLAY_STATEMENTS, type Signer } from "../../src/auth/device-key.ts";
 import { SCALED } from "../helpers-limits.ts";
 
 const T0 = 1_800_000_000_000;
@@ -31,7 +33,7 @@ const bytes = (n: number) => {
   for (let i = 0; i < n; i += 32) out.set(det(Math.min(32, n - i)), i);
   return out;
 };
-const SEED = { guilds: 2, members_per_guild: 5, per_member: "1 device, 1 consent, 2 contact opt-ins, 1 consented section", clock: "T0 + 100 ms", per_guild: "3 invites, 3 tombstones, 10 audit rows", forget_events: 2, member_0: "1 expired request_nonce row", guild_0: "2 expired invite counters (client and guild; H-04d fixup 0), 1 expired oauth_state row (H-04c), 1 live oauth_state row (H-04d)" };
+const SEED = { guilds: 2, members_per_guild: 5, per_member: "1 device, 1 consent, 2 contact opt-ins, 1 consented section", clock: "T0 + 100 ms", per_guild: "3 invites, 3 tombstones, 10 audit rows", forget_events: 2, member_0: "1 expired request_nonce row", member_3: "an upload slot that ended at T0 (H-05b1)", guild_0: "2 expired invite counters (client and guild; H-04d fixup 0), 1 expired oauth_state row (H-04c), 1 live oauth_state row (H-04d)" };
 /** H-04d: the live state the callback statement cases read and take (fixed bytes, like the H-04c seed rows). */
 const LIVE_STATE = { state_hash: new Uint8Array(32).fill(10), browser_hash: new Uint8Array(32).fill(11) };
 /** A client key for the H-04c statement cases (fixed bytes: see the seed note in beforeAll). */
@@ -89,6 +91,8 @@ beforeAll(async () => {
   }
   await d1.members.prepare("INSERT INTO oauth_state (guild_id, state_hash, browser_hash, invite_id, scope_set, created_at, expires_at) VALUES (?, ?, ?, NULL, 'identify', ?, ?)").bind(g0, new Uint8Array(32).fill(8), new Uint8Array(32).fill(9), T0 - 20 * 60_000, T0 - 11 * 60_000).run();
   await d1.members.prepare("INSERT INTO oauth_state (guild_id, state_hash, browser_hash, invite_id, scope_set, created_at, expires_at) VALUES (?, ?, ?, NULL, 'identify', ?, ?)").bind(g0, LIVE_STATE.state_hash, LIVE_STATE.browser_hash, T0, T0 + 10 * 60_000).run();
+  // H-05b1: member 3 of guild 0 took an upload slot that has ended (for the heartbeat case).
+  await d1.members.prepare("UPDATE member SET upload_slot_end = ? WHERE guild_id = ? AND member_id = ?").bind(T0, g0, guilds[0]?.members[3] ?? "").run();
   for (let i = 0; i < SEED.forget_events; i++) await appendForgetEvent(d1.forgetLog, { receiptId: newId(), guildKeyHash: bytes(32), memberKeyHash: bytes(32), action: "requested", at: T0 });
 });
 afterAll(() => d1?.dispose());
@@ -100,6 +104,9 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>][] 
   const G = { guildId: g.guildId };
   const M = { guildId: g.guildId, memberId: g.members[0] ?? "" };
   const fresh = { guildId: g.guildId, memberId: newId() };
+  const M1 = { guildId: g.guildId, memberId: g.members[1] ?? "" };
+  const M2 = { guildId: g.guildId, memberId: g.members[2] ?? "" };
+  const M3 = { guildId: g.guildId, memberId: g.members[3] ?? "" };
   const hmac = bytes(32);
   const inv = g.invites[1] ?? { id: "", code: bytes(32) };
   const second = newId();
@@ -168,6 +175,16 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>][] 
     ["pairClaimClear", "pair: clear the member's claim row", M, {}],
     // H-04e part B (appended): GET /v1/devices/me's device read (revoked or not; devices[0] was revoked above).
     ["deviceStatus", "devices/me pre-read by (guild, device id), revoked or not", G, { device_id: g.devices[0] }],
+    // H-05b1 (appended): the upload batch's own statements, on member 1 (whose device, devices[1], is unrevoked) and its
+    // seeded section; the slot on member 2 (its other section refreshed by the slot trigger); the heartbeat on member 3,
+    // whose slot the seed ended (it refreshes member 3's one live, covered section).
+    ["deviceUploadMark", "upload: the device's first timestamp mark (trigger passes)", M1, { device_id: g.devices[1], upload_ts: T0 + 100 }],
+    ["uploadClaim", "upload: consent covers, the stored older row is deleted, the claim is never stored", M1, { kind: "addons.inventory", consent_group: "addons.inventory", catalog_version: 1, section_version: 1, observed_at: T0 + 12, observed_sub_ns: 5 }],
+    ["sectionStore", "upload: store the section from the consent row (no conflict after the claim's delete)", M1, { kind: "addons.inventory", observed_at: T0 + 12, observed_sub_ns: 5, expires_at: T0 + 100 + RETENTION_MS, content_hash: bytes(32), body: JSON.stringify({ kind: "addons.inventory", entries: [] }), consent_group: "addons.inventory", catalog_version: 1, section_version: 1 }],
+    ["memberUploadSlot", "upload: take a free slot; the slot trigger refreshes the member's 1 other live, covered section", M2, { upload_slot_end: T0 + 100 + 15 * 60_000 }],
+    ["uploadClaimClear", "upload: clear the claims (none stored: 0 rows)", M1, {}],
+    ["sectionReceipt", "upload: read back the member's live, covered sections (1)", M1, {}],
+    ["memberHeartbeatSlot", "heartbeat: take a free slot; the slot trigger refreshes the member's 1 live, covered section", M3, { upload_slot_end: T0 + 100 + 15 * 60_000 }],
   ];
 }
 
@@ -181,7 +198,8 @@ describe("budget rows", () => {
     for (const [name, what, ctx, params] of cases()) {
       nowMs = T0 + 100;
       const r = await db.query(ctx, name, params as never);
-      expect([name, r.changes > 0 || r.rows.length > 0]).toEqual([name, true]);
+      // H-05b1: the upload claim is never stored, so its clear deletes nothing by design.
+      expect([name, r.changes > 0 || r.rows.length > 0 || name === "uploadClaimClear"]).toEqual([name, true]);
       statements[`members.${name}`] = { case: what, rows_read: r.rowsRead, rows_written: r.rowsWritten };
     }
     const f = await appendForgetEvent(d1.forgetLog, { receiptId: newId(), guildKeyHash: bytes(32), memberKeyHash: bytes(32), action: "completed", at: T0 });
@@ -191,6 +209,7 @@ describe("budget rows", () => {
     const callbacks = await measureCallbacks();
     const pairs = await measurePairs();
     const deviceMe = await measureDeviceMe();
+    const uploads = await measureUploads();
     const limiter = await measureLimiterAtCaps();
     const attackDay = await measureAttackDay(limiter);
     const doc = {
@@ -203,6 +222,7 @@ describe("budget rows", () => {
       oauth_callbacks: callbacks,
       device_pairs: pairs,
       device_me: deviceMe,
+      uploads,
       limiter_at_caps: limiter,
       attack_day: attackDay,
     };
@@ -214,6 +234,15 @@ describe("budget rows", () => {
       expect(c.request.rows_written).toBeLessThanOrEqual(40);
       expect(c.request.rows_read).toBeLessThanOrEqual(80);
     }
+    console.log(`budget-rows: uploads: ${Object.entries(uploads.paths).map(([k, v]) => `${k} ${JSON.stringify(v.request)}`).join(", ")}; H-10: ${uploads.h10_handoff.at_ceiling.arithmetic}`);
+    // H-05b1 (Kitguide Lead ruling R3): measurement only, no cap. A refusal rolls its batch back: it writes nothing but
+    // a frozen guild's one refusal audit (ADR 0002, freeze).
+    for (const [k, v] of Object.entries(uploads.refusals)) expect([k, v.batch.rows_written, v.request.rows_written]).toEqual([k, 0, k === "guild_frozen" || k === "heartbeat_frozen_first_in_slot" ? 4 : 0]);
+    // Rulings F1/F2: a heartbeat in a used slot writes nothing, its replay row included. F4: a repeat refused heartbeat
+    // in a frozen guild, same device and slot, writes nothing either.
+    expect(uploads.paths.heartbeat_used_slot.request).toEqual({ rows_read: 0, rows_written: 0 });
+    expect(uploads.refusals.heartbeat_frozen_repeat_in_slot.request.rows_written).toBe(0);
+    console.log(`budget-rows: freeze audits: heartbeat first in slot ${String(uploads.freeze_audits.heartbeat_rows_written_first_in_slot)}, repeat ${String(uploads.freeze_audits.heartbeat_rows_written_repeat_in_slot)}, per device/day ${JSON.stringify(uploads.freeze_audits.heartbeat_per_device_per_day)}; frozen upload per refused request ${String(uploads.freeze_audits.upload_rows_written_per_refused_request)} (unbounded: ${JSON.stringify(uploads.freeze_audits.upload_unbounded_at_worker_request_cap)})`);
     console.log(`budget-rows: devices/me: active ${JSON.stringify(deviceMe.active)}, revoked ${JSON.stringify(deviceMe.revoked)}`);
     expect(deviceMe.active.rows_written + deviceMe.revoked.rows_written).toBe(0);
     // H-04e fixup 2 (Kitguide Lead rulings 2026-12-03 9:59 PM CT: pair_day 75; every day cap at its worst path): every
@@ -260,16 +289,21 @@ const sum = (rs: readonly Recorded[]): Rows => ({
 });
 const add = (a: Rows, b: Rows): Rows => ({ rows_read: a.rows_read + b.rows_read, rows_written: a.rows_written + b.rows_written });
 
-/** Split one route request's recorded statements into pre-read, guard, route writes, trim. */
+/**
+ * Split one route request's recorded statements into pre-read, guard, route writes, trim. The guard follows the
+ * declared replay-class prefix (REPLAY_STATEMENTS; empty on the admin routes measured here), counted as route writes.
+ */
 function split(log: readonly Recorded[]) {
   const batch = log.filter((r) => r.batch !== null);
-  const guard = batch[0];
+  const replaySqls: readonly string[] = REPLAY_STATEMENTS.map((n) => QUERIES[n].sql);
+  const at = batch.findIndex((r) => !replaySqls.includes(r.sql));
+  const guard = batch[at];
   const trim = batch.at(-1);
   if (!guard?.sql.startsWith("INSERT INTO request_nonce") || !trim?.sql.startsWith("DELETE FROM request_nonce") || trim.meta?.changes !== 1) throw new Error("unexpected signed batch");
   const pre = sum(log.filter((r) => r.batch === null));
   const g = sum([guard]);
   const t = sum([trim]);
-  return { pre_read: pre, guard: g, route_writes: sum(batch.slice(1, -1)), trim: t, batch: sum(batch), request: sum(log), overhead: add(add(pre, g), t) };
+  return { pre_read: pre, guard: g, route_writes: sum([...batch.slice(0, at), ...batch.slice(at + 1, -1)]), trim: t, batch: sum(batch), request: sum(log), overhead: add(add(pre, g), t) };
 }
 
 /**
@@ -316,6 +350,100 @@ async function measureSignedWrites() {
         share_of_free_rows_read_pct: pct(per.rows_read, H10.free_rows_read),
         share_of_free_rows_written_pct: pct(per.rows_written, H10.free_rows_written),
         h10_thresholds_pct: { rows_read: H10.read_pct, rows_written: H10.written_pct },
+      },
+    };
+  } finally {
+    await hub.dispose();
+  }
+}
+
+// ---- uploads (H-05b1): rows per commitUpload / commitHeartbeat path (Kitguide Lead ruling R3: measurement only) ----
+
+/**
+ * One member uploading one section (catalog v1 has one kind), path by path, through the unmounted commitUpload and
+ * commitHeartbeat on a recording D1. Steady state: each later write comes 16 minutes after the one before, so its
+ * batch trims the previous nonce row. D1 reports no meta for an aborted batch, and an abort rolls every write back:
+ * a refusal's batch is recorded as 0/0 and only its follow-up statements (the throttle's slot read, a freeze's audit)
+ * are counted.
+ */
+async function measureUploads() {
+  const hub = await openHub();
+  try {
+    const g = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    const KIND = "addons.inventory";
+    await hub.tenant.query({ guildId: g.guildId, memberId: m.memberId }, "consentGrant", { consent_group: KIND, audience: "guild", catalog_version: 1, section_version: 1, granted_at: T0 });
+    const clock = { now: () => hub.now };
+    const keys = await importHubKeys(hub.secrets);
+    const sec = (ms: number, kind = KIND): UploadSection => ({ kind, consentGroup: kind, catalogVersion: 1, sectionVersion: 1, observedAt: new Date(ms).toISOString(), contentHash: bytes(32), body: JSON.stringify({ kind, entries: [] }) });
+    const signer = (ts = hub.now): Signer => ({ guildId: g.guildId, memberId: m.memberId, deviceId: m.device.deviceId, timestamp: ts, body: new Uint8Array(), requestHash: bytes(32) });
+    const names = new Map<string, string>(Object.entries(QUERIES).map(([n, q]) => [q.sql, n]));
+    const run = async (expectCode: string | null, fn: (d: { tenant: Tenant; clock: typeof clock; keys: typeof keys }) => Promise<unknown>) => {
+      const rec = recordingD1(hub.d1.members);
+      const err = await fn({ tenant: new Tenant(rec.db, clock), clock, keys }).then(() => null, (e: unknown) => (e as { code?: string }).code ?? String(e));
+      expect(err).toBe(expectCode);
+      const batches = [...new Set(rec.log.map((r) => r.batch).filter((b): b is number => b !== null))];
+      const first = rec.log.filter((r) => r.batch === batches[0]);
+      return {
+        batch: sum(first),
+        follow_up: sum(rec.log.filter((r) => !first.includes(r))),
+        request: sum(rec.log),
+        statements: first.map((r) => `${names.get(r.sql) ?? "?"} ${r.meta ? `${r.meta.rows_read}/${r.meta.rows_written}` : "aborted"}`),
+      };
+    };
+    const first_upload = await run(null, (d) => commitUpload(d, signer(), [sec(T0)]));
+    hub.now += 16 * MIN;
+    const stored = await run(null, (d) => commitUpload(d, signer(), [sec(T0 + 1)]));
+    hub.now += 16 * MIN;
+    const kept_newer = await run(null, (d) => commitUpload(d, signer(), [sec(T0)]));
+    hub.now += 16 * MIN;
+    const heartbeat_free_slot = await run(null, (d) => commitHeartbeat(d, signer()));
+    hub.now += 2 * MIN;
+    const heartbeat_used_slot = await run(null, (d) => commitHeartbeat(d, signer()));
+    hub.now += 2 * MIN;
+    const upload_throttled = await run("upload_throttled", (d) => commitUpload(d, signer(), [sec(T0 + 2)]));
+    hub.now += UPLOAD_SLOT_MS;
+    const mark = hub.now;
+    const consent_required = await run("consent_required", (d) => commitUpload(d, signer(), [sec(T0 + 2), sec(T0 + 2, "synth.none")]));
+    await commitUpload({ tenant: hub.tenant, clock }, signer(mark + 1), [sec(T0 + 2)]);
+    hub.now += 16 * MIN;
+    const auth_replayed_below_mark = await run("auth_replayed", (d) => commitUpload(d, signer(mark), [sec(T0 + 3)]));
+    await hub.raw("UPDATE guild SET status = 'frozen' WHERE guild_id = ?", g.guildId);
+    const guild_frozen = await run("guild_frozen", (d) => commitUpload(d, signer(), [sec(T0 + 3)]));
+    // Ruling F4: a frozen guild's refused heartbeats, first of the device's 15-minute slot and a repeat in it.
+    hub.now += MIN;
+    const heartbeat_frozen_first_in_slot = await run("guild_frozen", (d) => commitHeartbeat(d, signer()));
+    hub.now += MIN;
+    const heartbeat_frozen_repeat_in_slot = await run("guild_frozen", (d) => commitHeartbeat(d, signer()));
+    const paths = { first_upload, stored, kept_newer, heartbeat_free_slot, heartbeat_used_slot };
+    const slotsPerDay = (24 * 60 * MIN) / UPLOAD_SLOT_MS;
+    const frozenHeartbeatDay = slotsPerDay * heartbeat_frozen_first_in_slot.request.rows_written;
+    const frozenUploadDay = FREE.worker_requests * guild_frozen.request.rows_written;
+    const worst = Math.max(first_upload.request.rows_written, stored.request.rows_written, kept_newer.request.rows_written);
+    const perDay = H10.members * H10.writes_per_member_per_day;
+    const pct = (rows: number) => Math.round((rows * perDay * 10_000) / H10.free_rows_written) / 100;
+    const at = (rows: number) => ({ rows_written_per_upload: rows, rows_written_per_day: rows * perDay, share_of_free_rows_written_pct: pct(rows), arithmetic: `${H10.members} members x ${H10.writes_per_member_per_day} slots/day x ${rows} rows = ${rows * perDay} rows written = ${pct(rows)}% of ${H10.free_rows_written}` });
+    return {
+      case: "one member, one section (catalog v1 has one kind), through commitUpload / commitHeartbeat (unmounted; H-05b2 mounts the route and adds its pre-reads). batch: the one signedBatch [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim] (the device mark, a declared replay statement, precedes the guard; heartbeat: [guard, memberHeartbeatSlot, trim]); steady state trims the previous write's nonce row. Refusals: the aborted batch writes nothing and D1 reports no meta for it (0/0); follow_up is the throttle's slot read or a freeze's refusal audit",
+      paths,
+      refusals: { upload_throttled, consent_required, auth_replayed_below_mark, guild_frozen, heartbeat_frozen_first_in_slot, heartbeat_frozen_repeat_in_slot },
+      freeze_audits: {
+        note: "Kitguide Lead rulings F1-F4 (2026-12-04 9:12 AM CT). A heartbeat in a used slot writes 0 rows (paths.heartbeat_used_slot: the throttle trigger rolls its whole batch back, replay row included), so a member's writing requests are capped at 96 slots a day. In a frozen guild a refused heartbeat is audited once per device per 15-minute slot of the hub clock: the first writes a refused_request marker (keyed hash of device and slot index) and one frozen_write_refused audit row; every later one in that slot fails the marker's insert and writes 0 rows, with no extra read. A refused UPLOAD in a frozen guild is still audited once per distinct signed request (unchanged in b1, reported for H-10): not bounded by the hub; only the Workers Free request cap bounds it.",
+        heartbeat_rows_written_first_in_slot: heartbeat_frozen_first_in_slot.request.rows_written,
+        heartbeat_rows_written_repeat_in_slot: heartbeat_frozen_repeat_in_slot.request.rows_written,
+        heartbeat_per_device_per_day: { slots: slotsPerDay, rows_written: frozenHeartbeatDay, share_of_free_rows_written_pct: Math.round((frozenHeartbeatDay * 10_000) / FREE.d1_rows_written) / 100 },
+        upload_rows_written_per_refused_request: guild_frozen.request.rows_written,
+        upload_unbounded_at_worker_request_cap: { requests_per_day: FREE.worker_requests, rows_written: frozenUploadDay, share_of_free_rows_written_pct: Math.round((frozenUploadDay * 10_000) / FREE.d1_rows_written) / 100 },
+      },
+      h10_handoff: {
+        note: "Kitguide Lead ruling R3 (2026-12-04): no upload day cap and no limiter bucket in H-05; attack_day (49,299) is unchanged. Uploads are member activity, owned by H-10's budget. One upload or heartbeat per member per 15-minute slot = 96 a day. At b2's ceiling of 10 written rows per upload, 24 members write 23.0% of the D1 Free daily writes, over H-10's 20% target: H-10 must hold the target at 8 rows per upload or get a ruling. Measured here (at_measured_worst): the stored replace is the worst success path, 9 rows (guard 2, device mark 1, the claim's delete of the older row 1, insert 3, slot 1, nonce trim 1), 20.7% at 24 members; an in-place replace instead of delete + insert would make it 7 (not done: b1 keeps the approved design).",
+        members: H10.members,
+        slots_per_member_per_day: H10.writes_per_member_per_day,
+        uploads_per_day: perDay,
+        at_ceiling: at(10),
+        at_target: at(8),
+        at_measured_worst: at(worst),
+        h10_target_pct: H10.written_pct,
       },
     };
   } finally {

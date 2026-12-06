@@ -34,8 +34,8 @@ describe("declared statements", () => {
     else expect(stmt.sql).toMatch(/\bWHERE\b.*\bmember_id = \?/);
   });
 
-  it("declares no DELETE but the expiry trims, the OAuth state take and the pair batch's code take and claim clear (forget and purge are H-07) and never selects Discord ciphertext outside memberGetDiscord", () => {
-    expect(entries.filter(([, s]) => s.sql.startsWith("DELETE")).map(([n]) => n)).toEqual(["requestNonceTrim", "attemptCountTrim", "oauthStateTake", "oauthStateTrim", "pairingTake", "pairClaimClear"]);
+  it("declares no DELETE but the expiry trims, the OAuth state take, the pair batch's code take and claim clear and the upload batch's claim clear (forget and purge are H-07) and never selects Discord ciphertext outside memberGetDiscord", () => {
+    expect(entries.filter(([, s]) => s.sql.startsWith("DELETE")).map(([n]) => n)).toEqual(["requestNonceTrim", "attemptCountTrim", "oauthStateTake", "oauthStateTrim", "pairingTake", "pairClaimClear", "uploadClaimClear"]);
     const enc = entries.filter(([, s]) => s.sql.startsWith("SELECT") && /_enc\b/.test(s.sql)).map(([n]) => n);
     expect(enc).toEqual(["memberGetDiscord"]);
   });

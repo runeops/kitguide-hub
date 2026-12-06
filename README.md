@@ -32,7 +32,9 @@ D1 (H-03): the member and `forget_log` D1 schemas as numbered, forward-only migr
 
 Enroll (H-04): Discord `identify` OAuth start and callback, officer invite and approve routes, per-device Ed25519 keys with signed requests, device pairing (one active device per member) and `GET /v1/devices/me`. Discord IDs are encrypted at rest. The App-lane contract is [docs/device-auth.md](docs/device-auth.md).
 
-Not built yet: upload, read, my-sharing, forget and meta routes, the kill switch, `/kit`, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
+Upload decision (H-05a, H-05b1): exact catalog stamps (`src/validate/stamp.ts`) and member migration 0007's one atomic upload batch (consent, newest wins, the 15-minute slot shared with the heartbeat, a per-device timestamp mark). `commitUpload` and `commitHeartbeat` in `src/routes/upload.ts` are exported but **not mounted**: `POST /v1/upload` stays unrouted until H-05b2 (the heartbeat route is H-05c).
+
+Not built yet: the upload route itself (H-05b2), consent grant and heartbeat routes (H-05c), read, my-sharing, forget and meta routes, the kill switch, `/kit`, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
 
 Rules: `docs/KITGUIDE.md` (pinned project reference), then `docs/MODULE.md` (hub lane rules).
 

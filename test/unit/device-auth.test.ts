@@ -72,6 +72,8 @@ describe("guard requirements (Kitguide Lead ruling 2026-12-03 #3)", () => {
       self_forget: { minRole: "member", memberStatuses: "active_pending_suspended", onFreeze: "allow" },
       unfreeze: { minRole: "officer", memberStatuses: "active", onFreeze: "allow" },
       device_pair: { minRole: "member", memberStatuses: "active_pending", onFreeze: "refuse" },
+      upload: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
+      heartbeat: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
     });
     for (const r of Object.values(SIGNED_ACTIONS)) expect(MEMBER_STATUS_SETS).toContain(r.memberStatuses);
   });
@@ -90,6 +92,10 @@ describe("abort → error code", () => {
     ["kg_approve_missing", 404, "member_not_found"],
     ["kg_approve_active", 409, "already_active"],
     ["kg_approve_not_pending", 409, "member_suspended"],
+    // H-05b1 (member migration 0007): the device's upload timestamp mark is a replay; consent; the 15-minute slot.
+    ["kg_upload_sequence", 401, "auth_replayed"],
+    ["kg_upload_consent", 403, "consent_required"],
+    ["kg_upload_throttle", 429, "upload_throttled"],
   ])("%s → %i %s", (token, status, code) => {
     expect(guardError(d1(token, "SQLITE_CONSTRAINT_TRIGGER"))).toMatchObject({ status, code });
   });
@@ -102,7 +108,7 @@ describe("abort → error code", () => {
   });
 
   it("any other error is not a guard error (it propagates as a 500)", () => {
-    for (const msg of ["UNIQUE constraint failed: invite.guild_id, invite.code_hash", "CHECK constraint failed: request_nonce", "kg_guard_unknown", "kg_policy_keep", "network"]) {
+    for (const msg of ["UNIQUE constraint failed: invite.guild_id, invite.code_hash", "CHECK constraint failed: request_nonce", "kg_guard_unknown", "kg_upload_unknown", "kg_policy_keep", "network"]) {
       expect([msg, guardError(d1(msg, "SQLITE_CONSTRAINT"))]).toEqual([msg, null]);
     }
     expect(guardError("kg_guard_device")).toBeNull();

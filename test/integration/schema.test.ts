@@ -46,6 +46,7 @@ function validRow(table: string): Record<string, string | number | null | Uint8A
     else if (spec.class === "section_json") row[col] = JSON.stringify({ kind: "addons.inventory", entries: [] });
     else if (spec.class === "time_ms") row[col] = col === "expires_at" ? T0 + 1000 : T0;
     else if (spec.class === "version" || spec.class === "limit" || spec.class === "count") row[col] = 1;
+    else if (spec.class === "sub_ms_ns") row[col] = 0;
     else row[col] = bytes(32);
   }
   // H-04b: a nonce row names a real device (foreign key + guard) and lives at least 10 minutes; a policy row's
@@ -60,8 +61,8 @@ const insertSql = (table: string, row: Record<string, unknown>) =>
 const insert = (table: string, row: Record<string, string | number | null | Uint8Array>) => sqlError(d1.members, insertSql(table, row), ...Object.values(row));
 
 describe("member D1 schema", () => {
-  it("has the H-03 tables, H-04b's, H-04c's and H-04d's (the forget manifest is checked separately)", () => {
-    expect(members.tables.map((t) => t.name).sort()).toEqual(["attempt", "attempt_counter", "audit", "consent", "contact_consent", "device", "guard_policy", "guild", "invite", "member", "oauth_state", "pair_claim", "pairing", "request_nonce", "section", "tombstone"]);
+  it("has the H-03 tables, H-04b's, H-04c's, H-04d's, H-04e's and H-05b1's (the forget manifest is checked separately)", () => {
+    expect(members.tables.map((t) => t.name).sort()).toEqual(["attempt", "attempt_counter", "audit", "consent", "contact_consent", "device", "guard_policy", "guild", "invite", "member", "oauth_state", "pair_claim", "pairing", "request_nonce", "section", "tombstone", "upload_claim"]);
   });
 
   it("every tenant table has guild_id NOT NULL and an index leading with it", () => {
@@ -104,22 +105,27 @@ describe("member D1 schema", () => {
   // H-04e: pair_claim's BEFORE INSERT guard (member migration 0006) refuses any row without a live pairing code, and
   // pair_claim is never updated. Its column CHECKs are probed with the guard switched off by ADR 0001's replacement
   // procedure (an empty v2 row enabled, then v1 disabled; restored after), on this throwaway D1 only. The guard
-  // itself is tested in test/integration/pair.test.ts.
+  // itself is tested in test/integration/pair.test.ts. H-05b1: upload_claim's BEFORE INSERT guard (member migration
+  // 0007) refuses a row without an active consent and otherwise never stores it (RAISE(IGNORE)); probed the same way.
+  // The guard is tested in test/integration/upload-transaction.test.ts.
+  const GUARDED: Readonly<Record<string, string>> = { pair_claim: "pair_claim_guard", upload_claim: "upload_claim_guard" };
   const guardOff = async <T>(table: string, fn: () => Promise<T>): Promise<T> => {
-    if (table !== "pair_claim") return fn();
-    await d1.members.prepare("INSERT OR IGNORE INTO guard_policy (policy, version, state) VALUES ('pair_claim_guard', 2, 'enabled')").run();
-    await d1.members.prepare("UPDATE guard_policy SET state = 'enabled' WHERE policy = 'pair_claim_guard' AND version = 2").run();
-    await d1.members.prepare("UPDATE guard_policy SET state = 'disabled' WHERE policy = 'pair_claim_guard' AND version = 1").run();
+    const policy = GUARDED[table];
+    if (policy === undefined) return fn();
+    await d1.members.prepare("INSERT OR IGNORE INTO guard_policy (policy, version, state) VALUES (?, 2, 'enabled')").bind(policy).run();
+    await d1.members.prepare("UPDATE guard_policy SET state = 'enabled' WHERE policy = ? AND version = 2").bind(policy).run();
+    await d1.members.prepare("UPDATE guard_policy SET state = 'disabled' WHERE policy = ? AND version = 1").bind(policy).run();
     try {
       return await fn();
     } finally {
-      await d1.members.prepare("UPDATE guard_policy SET state = 'enabled' WHERE policy = 'pair_claim_guard' AND version = 1").run();
-      await d1.members.prepare("UPDATE guard_policy SET state = 'disabled' WHERE policy = 'pair_claim_guard' AND version = 2").run();
+      await d1.members.prepare("UPDATE guard_policy SET state = 'enabled' WHERE policy = ? AND version = 1").bind(policy).run();
+      await d1.members.prepare("UPDATE guard_policy SET state = 'disabled' WHERE policy = ? AND version = 2").bind(policy).run();
     }
   };
 
   it("a valid row inserts into every table (the probes below start from it)", async () => {
     expect(await insert("pair_claim", validRow("pair_claim"))).toMatch(/kg_pair_code/);
+    expect(await insert("upload_claim", validRow("upload_claim"))).toMatch(/kg_upload_consent/);
     for (const t of Object.keys(MEMBERS)) expect([t, await guardOff(t, () => insert(t, validRow(t)))]).toEqual([t, null]);
   });
 

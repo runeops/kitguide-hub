@@ -47,6 +47,16 @@
 // Device pairing (H-04e; src/routes/pair.ts): pairingFind is the pre-read; then one batch [pairClaim (member
 // migration 0006's guard), pairingTake, deviceRevokeAll, deviceInsert, requestNonceInsert (device_pair), auditInsert,
 // attemptUncount x2, pairClaimClear]. pairingTake and pairClaimClear are DELETEs scoped to the member.
+// Upload (H-05b1; src/routes/upload.ts commitUpload, unmounted until H-05b2): one signedBatch("upload") with no
+// deciding pre-read [deviceUploadMark, requestNonceInsert, uploadClaim x N, sectionStore x N, memberUploadSlot,
+// uploadClaimClear, sectionReceipt, requestNonceTrim] (the device mark, a declared replay statement, precedes the guard;
+// REPLAY_STATEMENTS in src/auth/device-key.ts). Member migration 0007's triggers decide inside it: the device's
+// timestamp high-water mark (deviceUploadMark), consent and newest-wins (uploadClaim, never stored), the 15-minute
+// slot (memberUploadSlot), and the slot's refresh of the member's other live, covered sections. The heartbeat
+// (commitHeartbeat, mounted by H-05c) is [requestNonceInsert, memberHeartbeatSlot, requestNonceTrim]: the same
+// throttle trigger fires on memberHeartbeatSlot, so in a used slot the whole batch rolls back (zero rows, the replay
+// row included) and commitHeartbeat answers the refusal as a no-op success (Kitguide Lead rulings F1/F2).
+// uploadClaimClear is a DELETE scoped to the member (the claim table is empty at rest).
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member";
@@ -95,7 +105,7 @@ export const QUERIES = {
   },
   memberGet: {
     scope: "member",
-    sql: "SELECT member_id, role, status, last_upload_at, created_at, updated_at FROM member WHERE guild_id = ? AND member_id = ?",
+    sql: "SELECT member_id, role, status, last_upload_at, upload_slot_end, created_at, updated_at FROM member WHERE guild_id = ? AND member_id = ?",
     binds: ["guild_id", "member_id"],
   },
   memberSetDiscord: {
@@ -132,6 +142,30 @@ export const QUERIES = {
     sql: "UPDATE member SET status = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
     binds: ["status", "updated_at", "guild_id", "member_id"],
   },
+  /**
+   * H-05b1 upload batch: take the member's 15-minute slot. member migration 0007's member_upload_throttle_v1 aborts
+   * (kg_upload_throttle) while the last slot has not ended; member_slot_refresh_v1 refreshes the member's other live,
+   * covered sections at `now` (updated_at). upload_slot_end is the caller's now + UPLOAD_SLOT_MS.
+   */
+  memberUploadSlot: {
+    scope: "member",
+    sql: "UPDATE member SET last_upload_at = ?, upload_slot_end = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
+    binds: ["now", "upload_slot_end", "now", "guild_id", "member_id"],
+  },
+  /**
+   * H-05b1 heartbeat (mounted by H-05c): take the member's slot. member migration 0007's member_upload_throttle_v1 fires
+   * on it too and aborts (kg_upload_throttle) while the last slot has not ended at `now` (updated_at), rolling back the
+   * whole heartbeat batch, nonce row included: commitHeartbeat answers that as a no-op success (rulings F1/F2). A slot
+   * that ended, or was never taken (0, migration 0007's default, e.g. a member whose sections were carried forward from
+   * before it), is free: member_slot_refresh_v1 refreshes the member's live, covered sections at `now`, never an
+   * expired or uncovered one.
+   */
+  memberHeartbeatSlot: {
+    scope: "member",
+    sql: "UPDATE member SET upload_slot_end = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
+    binds: ["upload_slot_end", "now", "guild_id", "member_id"],
+  },
+  /** H-03; no route uses it (uploads take the slot with memberUploadSlot). member migration 0007's throttle applies to it too. */
   memberMarkUpload: {
     scope: "member",
     sql: "UPDATE member SET last_upload_at = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
@@ -168,6 +202,17 @@ export const QUERIES = {
     scope: "member",
     sql: "UPDATE device SET revoked_at = ? WHERE guild_id = ? AND member_id = ? AND revoked_at IS NULL",
     binds: ["now", "guild_id", "member_id"],
+  },
+  /**
+   * H-05b1 upload batch: the signing device's strict timestamp high-water mark (ruling R2). member migration 0007's
+   * device_upload_sequence_v1 aborts (kg_upload_sequence) unless upload_ts is after the mark. A declared replay
+   * statement, run just BEFORE the guard, so a below-mark replay answers auth_replayed before the guard's codes;
+   * revoked_at IS NULL keeps a revoked device's answer the guard's auth_invalid.
+   */
+  deviceUploadMark: {
+    scope: "member",
+    sql: "UPDATE device SET upload_ts = ? WHERE guild_id = ? AND member_id = ? AND device_id = ? AND revoked_at IS NULL",
+    binds: ["upload_ts", "guild_id", "member_id", "device_id"],
   },
   deviceRevoke: {
     scope: "member",
@@ -238,6 +283,23 @@ export const QUERIES = {
     scope: "member",
     sql: `UPDATE section SET refreshed_at = ?, expires_at = ? WHERE guild_id = ? AND member_id = ? AND expires_at > ? AND ${CONSENT_GUARD}`,
     binds: ["now", "expires_at", "guild_id", "member_id", "now"],
+  },
+  /**
+   * H-05b1 upload batch, after this section's uploadClaim: the section from its member's active consent row (0 rows
+   * without one; the claim has already aborted the batch in that case). The claim deleted any stored row that was
+   * expired, under other versions, or not newer, so a conflict means a strictly newer, live row survived: kept_newer,
+   * and only its expiry is refreshed (body, hash, stamp and received_at stay).
+   */
+  sectionStore: {
+    scope: "member",
+    sql: "INSERT INTO section (guild_id, member_id, kind, section_version, catalog_version, consent_group, observed_at, observed_sub_ns, received_at, refreshed_at, expires_at, content_hash, body) SELECT guild_id, member_id, ?, section_version, catalog_version, consent_group, ?, ?, ?, ?, ?, ?, ? FROM consent WHERE guild_id = ? AND member_id = ? AND consent_group = ? AND catalog_version = ? AND section_version = ? AND revoked_at IS NULL ON CONFLICT (guild_id, member_id, kind) DO UPDATE SET refreshed_at = excluded.refreshed_at, expires_at = excluded.expires_at",
+    binds: ["kind", "observed_at", "observed_sub_ns", "now", "now", "expires_at", "content_hash", "body", "guild_id", "member_id", "consent_group", "catalog_version", "section_version"],
+  },
+  /** H-05b1 upload batch: the read-back the receipt is built from (the member's live, covered sections, as stored). */
+  sectionReceipt: {
+    scope: "member",
+    sql: `SELECT kind, observed_at, observed_sub_ns, received_at, expires_at FROM section WHERE guild_id = ? AND member_id = ? AND expires_at > ? AND ${CONSENT_GUARD}`,
+    binds: ["guild_id", "member_id", "now"],
   },
   sectionGet: {
     scope: "member",
@@ -371,6 +433,22 @@ export const QUERIES = {
   pairClaimClear: {
     scope: "member",
     sql: "DELETE FROM pair_claim WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+
+  /**
+   * H-05b1: the upload's per-section consent and newest-wins carrier (member migration 0007's upload_claim_guard_v1:
+   * kg_upload_consent, then the stored row's delete when expired, re-versioned or not newer). Never stored.
+   */
+  uploadClaim: {
+    scope: "member",
+    sql: "INSERT INTO upload_claim (guild_id, member_id, kind, consent_group, catalog_version, section_version, observed_at, observed_sub_ns, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    binds: ["guild_id", "member_id", "kind", "consent_group", "catalog_version", "section_version", "observed_at", "observed_sub_ns", "now"],
+  },
+  /** H-05b1: the upload batch's claim clear (the claim is never stored; this keeps the table empty at rest regardless). */
+  uploadClaimClear: {
+    scope: "member",
+    sql: "DELETE FROM upload_claim WHERE guild_id = ? AND member_id = ?",
     binds: ["guild_id", "member_id"],
   },
 

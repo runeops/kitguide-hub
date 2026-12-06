@@ -7,8 +7,11 @@
 //
 // W1 (one transaction): requireSigner is a pre-read. It finds the device's public key and checks the signature,
 // and it decides nothing else. Every state-changing signed route writes through signedBatch: ONE D1 batch
-// [request_nonce insert as the signer, ...route writes, trim of the signer's expired rows]. Member migration
-// 0003's request_nonce_guard_v1 trigger aborts the whole batch unless, inside that transaction, the device is
+// [...declared replay statements, request_nonce insert as the signer (the guard), ...route writes, trim of the signer's
+// expired rows]. One batch; only declared replay-class statements (REPLAY_STATEMENTS: today the upload's device mark)
+// may precede the guard (Kitguide Lead ruling 2026-12-04 10:33 AM CT #1), so a replay answers before the guard's codes
+// inside the batch; atomicity is unchanged.
+// Member migration 0003's request_nonce_guard_v1 trigger aborts the whole batch unless, inside that transaction, the device is
 // still the signer's unrevoked device and the action's requirements (bound on the row from SIGNED_ACTIONS)
 // still hold; the row's keys abort a replay. So a device revoked or replaced, a member suspended or demoted, or
 // a guild frozen after the pre-read writes nothing.
@@ -16,10 +19,12 @@
 // Freeze (Kitguide Lead ruling 2026-12-03 #3): in a frozen guild every signed write is refused except the
 // freeze-exempt actions (self_forget, unfreeze). A refusal is audited by a separate, bounded write after the
 // abort (the aborted batch rolled back): one audit row per distinct signed request, no IDs other than the
-// signer's hub member id, no body.
+// signer's hub member id, no body. A caller may bound it further with a RefusalMarker: the heartbeat's makes it
+// one audit row per device per 15-minute slot (Kitguide Lead ruling F4, 2026-12-04).
 import { lookupHash, type HubKeys } from "../crypto/at-rest.ts";
 import { concatBytes, fromBase64, sha256, toHex, utf8Bytes } from "../crypto/encoding.ts";
 import type { MEMBER_STATUS_SETS, SIGNED_ACTION_KINDS } from "../db/columns.ts";
+import type { QueryName } from "../db/queries.ts";
 import { ID_RE, type Call, type MemberCall, type QueryResult, type Tenant, type TenantContext } from "../db/tenant.ts";
 import { HttpError, readBody } from "../http.ts";
 import type { Clock } from "../time.ts";
@@ -56,7 +61,8 @@ export interface Requirement {
 
 /**
  * Requirements per action kind. Routes name an action; they never pass requirements themselves. self_forget
- * (H-07) and unfreeze (H-08) are mounted by no route yet; tests drive them through signedBatch.
+ * (H-07), unfreeze (H-08), upload (H-05b1's commitUpload; mounted by H-05b2) and heartbeat (H-05b1's
+ * commitHeartbeat; mounted by H-05c) are mounted by no route yet; tests drive them through signedBatch.
  */
 export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   invite_member: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
@@ -66,6 +72,10 @@ export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   unfreeze: { minRole: "officer", memberStatuses: "active", onFreeze: "allow" },
   /** H-04e: the pair request's own replay row, written by src/routes/pair.ts after the new device row (not signedBatch). */
   device_pair: { minRole: "member", memberStatuses: "active_pending", onFreeze: "refuse" },
+  /** H-05b1: share sections (an active member; refused while frozen, KG §2 upload freeze). */
+  upload: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
+  /** H-05b1: keep the member's live sections from expiring; shares the upload's 15-minute slot (ruling R4). */
+  heartbeat: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
 };
 
 export interface SignedParts {
@@ -171,7 +181,7 @@ export async function requireSigner(request: Request, deps: SignerDeps, bodyLimi
   return { guildId: req.guildId, memberId, deviceId: req.deviceId, timestamp: req.timestamp, body: req.body, requestHash };
 }
 
-/** The guard statement: `signer`'s request_nonce row with `action`'s requirements. signedBatch puts it first. */
+/** The guard statement: `signer`'s request_nonce row with `action`'s requirements. signedBatch puts it right after the declared replay statements. */
 export function guardCall(signer: Signer, action: SignedAction, now: number): MemberCall {
   const r = SIGNED_ACTIONS[action];
   return {
@@ -190,7 +200,7 @@ export function guardCall(signer: Signer, action: SignedAction, now: number): Me
   };
 }
 
-/** RAISE tokens of member migration 0003's triggers → the stable error each one means. */
+/** RAISE tokens of member migrations 0003 and 0007's triggers → the stable error each one means. */
 const ABORTS: Readonly<Record<string, readonly [number, string]>> = {
   kg_guard_device: [401, "auth_invalid"],
   kg_guard_closed: [403, "guild_closed"],
@@ -201,10 +211,17 @@ const ABORTS: Readonly<Record<string, readonly [number, string]>> = {
   kg_approve_missing: [404, "member_not_found"],
   kg_approve_active: [409, "already_active"],
   kg_approve_not_pending: [409, "member_suspended"],
+  // H-05b1 (member migration 0007; docs/adr/0002-signed-writes.md "H-05b1"). A timestamp at or below the device's last
+  // accepted upload's is a replay (ruling R2). The throttle is upload_throttled; H-05b2's route answers it 429 with
+  // Retry-After (src/routes/upload.ts UploadThrottled carries the seconds left). The same token aborts a heartbeat in
+  // a used slot, and commitHeartbeat answers that as a no-op success (false), never an error (rulings F1/F2).
+  kg_upload_sequence: [401, "auth_replayed"],
+  kg_upload_consent: [403, "consent_required"],
+  kg_upload_throttle: [429, "upload_throttled"],
 };
 /** Either replay key of request_nonce: the request hash, or the device's timestamp. */
 const REPLAY = /\bUNIQUE constraint failed: request_nonce\.guild_id, request_nonce\.(?:request_hash|member_id, request_nonce\.device_id, request_nonce\.request_ts)\b/;
-const TOKEN = /\bkg_(?:guard|approve)_[a-z_]+\b/;
+const TOKEN = /\bkg_(?:guard|approve|upload)_[a-z_]+\b/;
 const REFUSAL_SEEN = /\bUNIQUE constraint failed: tombstone\.guild_id, tombstone\.kind, tombstone\.key_hash\b/;
 
 const errorText = (e: unknown): string => (e instanceof Error ? `${e.message}\n${e.cause instanceof Error ? e.cause.message : ""}` : "");
@@ -219,16 +236,28 @@ export function guardError(e: unknown): HttpError | null {
 }
 
 /**
- * Audit a write refused because the guild is frozen. Runs after the aborted batch, as its own batch: a
- * refused_request tombstone keyed by the request hash, then one frozen_write_refused audit row (actor = the
- * signer's hub member id; no device id, hash, body or Discord ID). The tombstone's key makes it once per distinct
- * signed request: a replay or a parallel copy of the same refused request fails the insert and adds nothing.
+ * A wider dedup key for a freeze refusal's audit than the request hash (Kitguide Lead ruling F4). `key` (a keyed hash,
+ * 32 bytes) is computed only when a freeze refusal is audited; its tombstone lives until `expiresAt`, which must be
+ * after the refusal's clock reading. commitHeartbeat's keys (device, 15-minute slot): one audit per device per slot.
  */
-async function auditFrozenRefusal(deps: Pick<SignerDeps, "tenant" | "clock">, signer: Signer): Promise<void> {
+export interface RefusalMarker {
+  readonly key: () => Promise<Uint8Array>;
+  readonly expiresAt: number;
+}
+
+/**
+ * Audit a write refused because the guild is frozen. Runs after the aborted batch, as its own batch: a
+ * refused_request tombstone keyed by the request hash (or the caller's RefusalMarker), then one frozen_write_refused
+ * audit row (actor = the signer's hub member id; no device id, hash, body or Discord ID). The tombstone's key makes it
+ * once per distinct signed request (or once per marker key): a replay, a parallel copy or, under a marker, any later
+ * refusal with the same key fails the insert, rolls the audit back and writes nothing. No read comes first.
+ */
+async function auditFrozenRefusal(deps: Pick<SignerDeps, "tenant" | "clock">, signer: Signer, marker?: RefusalMarker): Promise<void> {
   const now = deps.clock.now();
+  const key = marker ? await marker.key() : signer.requestHash;
   try {
     await deps.tenant.batch({ guildId: signer.guildId }, [
-      ["tombstoneAdd", { kind: "refused_request", key_hash: signer.requestHash, expires_at: now + NONCE_TTL_MS }],
+      ["tombstoneAdd", { kind: "refused_request", key_hash: key, expires_at: marker ? marker.expiresAt : now + NONCE_TTL_MS }],
       ["auditInsert", { at: now, actor_member_id: signer.memberId, action: "frozen_write_refused", subject_member_id: null }],
     ]);
   } catch (e) {
@@ -237,22 +266,55 @@ async function auditFrozenRefusal(deps: Pick<SignerDeps, "tenant" | "clock">, si
 }
 
 /**
- * Run a signed write: ONE D1 batch [guard, ...calls, trim], in the signer's guild. If the guard or a trigger
- * aborts, nothing in the batch is written and this throws the matching HttpError (401 auth_invalid /
- * auth_replayed, 403 …, 404 / 409 for approve); any other error propagates (500). A guild_frozen refusal is
- * audited first. Returns the results of `calls` only.
+ * The only statements that may precede the guard in a signed batch (Kitguide Lead ruling 2026-12-04 10:33 AM CT #1):
+ * replay checks whose triggers refuse only with auth_replayed. deviceUploadMark: the device's Kitguide-Timestamp
+ * high-water mark (ruling R2, member migration 0007's kg_upload_sequence). Its WHERE holds revoked_at IS NULL, so a
+ * revoked device's mark matches no row and the guard still answers auth_invalid.
  */
-export async function signedBatch(deps: Pick<SignerDeps, "tenant" | "clock">, signer: Signer, action: SignedAction, ctx: TenantContext, calls: readonly (Call | MemberCall)[]): Promise<QueryResult[]> {
+export const REPLAY_STATEMENTS: readonly QueryName[] = ["deviceUploadMark"];
+
+/** What a route hands signedBatch: the freeze audit's marker, and its replay-class statements. */
+export interface ProbeOpts {
+  /** Bounds a freeze refusal's audit (one per marker key). */
+  readonly marker?: RefusalMarker;
+  /**
+   * Replay checks other than the guard row's own keys, each a REPLAY_STATEMENTS statement (the upload's
+   * deviceUploadMark). signedBatch runs them BEFORE the guard, so a replay answers before the guard's codes and is
+   * never audited as a freeze refusal. Each must not depend on the guard row.
+   */
+  readonly replay?: readonly (Call | MemberCall)[];
+}
+
+/** The declared replay prefix of `opts`; throws (a 500, before any D1 call) on any other statement. */
+function replayPrefix(opts: ProbeOpts): readonly (Call | MemberCall)[] {
+  const replay = opts.replay ?? [];
+  for (const c of replay) {
+    const [name] = "call" in c ? c.call : c;
+    if (!REPLAY_STATEMENTS.includes(name)) throw new Error("signed write: only a declared replay statement may precede the guard");
+  }
+  return replay;
+}
+
+/**
+ * Run a signed write: ONE D1 batch [...opts.replay, guard, ...calls, trim], in the signer's guild. Only declared
+ * replay statements (REPLAY_STATEMENTS) may precede the guard: a replay answers auth_replayed before the guard's codes
+ * and is never audited, even if the guard changed after the pre-read. If a replay statement, the guard or a trigger
+ * aborts, nothing in the batch is written and this throws the matching HttpError (401 auth_invalid / auth_replayed,
+ * 403 …, 404 / 409 for approve); any other error propagates (500). A guild_frozen refusal is audited first (once per
+ * request, or once per `opts.marker` key). Returns the results of `calls` only.
+ */
+export async function signedBatch(deps: Pick<SignerDeps, "tenant" | "clock">, signer: Signer, action: SignedAction, ctx: TenantContext, calls: readonly (Call | MemberCall)[], opts: ProbeOpts = {}): Promise<QueryResult[]> {
   if (ctx.guildId !== signer.guildId) throw new Error("signed write: the batch must be in the signer's guild");
+  const replay = replayPrefix(opts);
   let results: QueryResult[];
   try {
-    results = await deps.tenant.batch(ctx, [guardCall(signer, action, deps.clock.now()), ...calls, { memberId: signer.memberId, call: ["requestNonceTrim", {}] }]);
+    results = await deps.tenant.batch(ctx, [...replay, guardCall(signer, action, deps.clock.now()), ...calls, { memberId: signer.memberId, call: ["requestNonceTrim", {}] }]);
   } catch (e) {
     const mapped = guardError(e);
     if (!mapped) throw e;
-    if (mapped.code === "guild_frozen") await auditFrozenRefusal(deps, signer);
+    if (mapped.code === "guild_frozen") await auditFrozenRefusal(deps, signer, opts.marker);
     throw mapped;
   }
-  if (results[0]?.changes !== 1) throw new Error("signed write: guard row not written");
-  return results.slice(1, -1);
+  if (results[replay.length]?.changes !== 1) throw new Error("signed write: guard row not written");
+  return results.slice(replay.length + 1, -1);
 }

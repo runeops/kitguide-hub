@@ -36,7 +36,7 @@ export const FORGET_MANIFEST = {
     action: "delete_rows",
     memberKeys: ["member_id"],
     discordColumns: [],
-    note: "Device public keys. Also removed by ON DELETE CASCADE from member.",
+    note: "Device public keys, and (H-05b1) the device's last accepted upload timestamp. Also removed by ON DELETE CASCADE from member.",
   },
   invite: {
     action: "delete_rows",
@@ -60,13 +60,13 @@ export const FORGET_MANIFEST = {
     action: "delete_rows",
     memberKeys: ["member_id"],
     discordColumns: [],
-    note: "Latest-only shared sections (D-024). Also removed by ON DELETE CASCADE from member, and with their consent group when it is revoked (migration 0002).",
+    note: "Latest-only shared sections (D-024), with the exact stamp (H-05b1: observed_at ms plus observed_sub_ns). Also removed by ON DELETE CASCADE from member, and with their consent group when it is revoked (migration 0002).",
   },
   tombstone: {
     action: "keep_hashed",
     memberKeys: [],
     discordColumns: [],
-    note: "Hashed keys only. Forget adds a member tombstone to block stale uploads; expired rows are trimmed here (H-07), never in forget_log. H-04b adds refused_request rows (a keyed hash of a signed request refused under a freeze, so its audit row is written once). H-04d fixup 2 adds budget_lockout rows (a plain digest of the day budget's bucket and UTC day, so the guild's start_budget_exhausted audit row is written once a day; no member, client or request data).",
+    note: "Hashed keys only. Forget adds a member tombstone to block stale uploads; expired rows are trimmed here (H-07), never in forget_log. H-04b adds refused_request rows (a keyed hash of a signed request refused under a freeze, so its audit row is written once; H-05b1 ruling F4: a refused heartbeat's row is instead a keyed hash of its device and 15-minute slot index, expiring when the slot ends, so it is audited once per device per slot). H-04d fixup 2 adds budget_lockout rows (a plain digest of the day budget's bucket and UTC day, so the guild's start_budget_exhausted audit row is written once a day; no member, client or request data).",
   },
   guard_policy: {
     action: "no_member_data",
@@ -109,6 +109,12 @@ export const FORGET_MANIFEST = {
     memberKeys: ["member_id"],
     discordColumns: [],
     note: "H-04e pair guard carrier: the member id, the typed code's keyed hash, the new device id and a time. Written and deleted inside the same pair batch, so it is empty at rest. No Discord data. Also removed by ON DELETE CASCADE from member.",
+  },
+  upload_claim: {
+    action: "delete_rows",
+    memberKeys: ["member_id"],
+    discordColumns: [],
+    note: "H-05b1 upload carrier: the member id, a section kind, its consent group and versions, the section's stamp and a time. Offered once per uploaded section and never stored (member migration 0007's guard ends in RAISE(IGNORE)), and cleared by the same upload batch, so it is empty at rest. No Discord data. Also removed by ON DELETE CASCADE from member.",
   },
   audit: {
     action: "delete_rows",

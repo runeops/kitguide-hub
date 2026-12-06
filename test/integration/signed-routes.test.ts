@@ -1,8 +1,9 @@
 // W1 at run time (H-04b acceptance 1): every mounted signed write route makes exactly one state-changing D1
-// batch, whose first statement is the guard (requestNonceInsert) and last the trim; everything outside that
-// batch is a SELECT. The only second batch is the documented freeze-refusal audit, after the guard aborted.
+// batch, in which only declared replay-class statements (REPLAY_STATEMENTS: the upload's device mark) may precede the
+// guard (requestNonceInsert), and whose last statement is the trim; everything outside that batch is a SELECT. The only second batch is the documented freeze-refusal audit, after the guard aborted.
 // Also the /v1 router: methods, unknown paths, fail-closed dependencies, and security headers.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { REPLAY_STATEMENTS } from "../../src/auth/device-key.ts";
 import { QUERIES } from "../../src/db/queries.ts";
 import worker, { handle, SIGNED_ROUTES } from "../../src/index.ts";
 import { addPending, HOST, openHub, recordingD1, seedGuild, type Hub, type Seeded } from "../helpers-hub.ts";
@@ -21,12 +22,12 @@ const FIXTURES: Record<string, () => Promise<unknown>> = {
   "/v1/admin/approve": async () => ({ member_id: await addPending(hub, g.guildId) }),
 };
 
-describe("W1: one state-changing batch per signed write, guard first", () => {
+describe("W1: one state-changing batch per signed write; only declared replay-class statements precede the guard", () => {
   it("every mounted signed route has a fixture here", () => {
     expect(Object.keys(FIXTURES).sort()).toEqual(Object.keys(SIGNED_ROUTES).sort());
   });
 
-  it.each(Object.keys(SIGNED_ROUTES))("%s: one batch [requestNonceInsert, …, requestNonceTrim]; only SELECTs outside it", async (path) => {
+  it.each(Object.keys(SIGNED_ROUTES))("%s: one batch [declared replay statements, requestNonceInsert, …, requestNonceTrim]; only SELECTs outside it", async (path) => {
     const fixture = FIXTURES[path];
     if (!fixture) throw new Error("no fixture");
     const [method] = SIGNED_ROUTES[path] ?? [];
@@ -36,9 +37,14 @@ describe("W1: one state-changing batch per signed write, guard first", () => {
     const batches = new Set(rec.log.map((r) => r.batch).filter((b) => b !== null));
     expect(batches.size).toBe(1);
     const batch = rec.log.filter((r) => r.batch !== null);
-    expect(batch[0]?.sql).toBe(QUERIES.requestNonceInsert.sql);
+    // Only declared replay-class statements may precede the guard (Lead ruling 10:33 AM CT #1): the upload's device
+    // mark, so a below-mark replay answers auth_replayed before the guard's codes. Every other route: none.
+    const guard = batch.findIndex((r) => r.sql === QUERIES.requestNonceInsert.sql);
+    const prefix = batch.slice(0, guard).map((r) => r.sql);
+    expect(prefix).toEqual(path === "/v1/upload" ? [QUERIES.deviceUploadMark.sql] : []);
+    for (const sql of prefix) expect(REPLAY_STATEMENTS.map((n) => QUERIES[n].sql)).toContain(sql);
     expect(batch.at(-1)?.sql).toBe(QUERIES.requestNonceTrim.sql);
-    expect(batch.length).toBeGreaterThan(2);
+    expect(batch.length).toBeGreaterThan(guard + 2);
     for (const r of rec.log.filter((x) => x.batch === null)) expect(r.sql).toMatch(/^SELECT /);
   });
 

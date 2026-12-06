@@ -7,6 +7,14 @@ export interface Clock {
   now(): number;
 }
 
+/**
+ * A clock stopped at `t`: one reading of the injected clock, reused for a whole call (H-05b1 fixup: commitUpload and
+ * commitHeartbeat bind every time, and answer every time, from that one reading).
+ */
+export function fixedClock(t: number): Clock {
+  return { now: () => t };
+}
+
 /** Earliest plausible "now" (2026-01-01T00:00:00Z): anything before it is a broken or zeroed clock. */
 export const MIN_NOW_MS = Date.UTC(2026, 0, 1);
 /** Latest plausible "now" (2100-01-01T00:00:00Z), well inside the schema's time range. */

@@ -433,6 +433,9 @@ function checkValue(stmt: string, bind: string, spec: ColumnSpec | null, v: unkn
     case "count":
       // H-04d: a counter starts at 1 (its first attempt); after that it moves only by a counter step in SQL.
       return v === 1 ? 1 : bad("bad_value", "must be 1 (a counter's first attempt)");
+    case "sub_ms_ns":
+      // H-05b1: nanoseconds past a stamp's millisecond (src/validate/stamp.ts subMsNs).
+      return Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 999_999 ? (v as number) : bad("bad_value", "must be an integer 0..999999");
     case "ciphertext":
       return isBytes(v) ? v : bad("binary_only", "takes bytes only");
     case "discord_hmac":
@@ -462,6 +465,15 @@ export class Tenant {
   constructor(db: D1Database, clock: Clock) {
     this.#db = db;
     this.#clock = clock;
+  }
+
+  /**
+   * The same database on another clock (H-05b1 fixup). A call that must store and answer one time pins one clock
+   * reading for its whole run (src/time.ts fixedClock), so every `now` bind equals the time it computed from. This
+   * Tenant is unchanged.
+   */
+  withClock(clock: Clock): Tenant {
+    return new Tenant(this.#db, clock);
   }
 
   /** Run one declared statement for this tenant. */

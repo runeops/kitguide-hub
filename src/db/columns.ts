@@ -27,6 +27,8 @@ export type ColumnClass =
   | "limit"
   /** INTEGER: an attempt count in one window (H-04d), 0..65535; bound only as 1, by a counter row's first attempt. */
   | "count"
+  /** INTEGER: nanoseconds past a document stamp's epoch millisecond (H-05b1; src/validate/stamp.ts subMsNs), 0..999999. */
+  | "sub_ms_ns"
   /** BLOB: AES-GCM envelope of a Discord ID or token (D-025, H-04). Column name ends in _enc. */
   | "ciphertext"
   /** BLOB: 32-byte keyed hash of a Discord ID, for lookups (D-025). Column name ends in _hmac. */
@@ -47,6 +49,7 @@ export const CLASS_TYPE: Readonly<Record<ColumnClass, ColumnType>> = {
   rowid: "INTEGER",
   limit: "INTEGER",
   count: "INTEGER",
+  sub_ms_ns: "INTEGER",
   ciphertext: "BLOB",
   discord_hmac: "BLOB",
   hash32: "BLOB",
@@ -99,13 +102,14 @@ export const AUDIT_ACTIONS = [
 ] as const;
 /**
  * Signed-write action kinds (H-04b; request_nonce.action). Their guard requirements live in
- * src/auth/device-key.ts SIGNED_ACTIONS. self_forget (H-07) and unfreeze (H-08) have no route yet.
+ * src/auth/device-key.ts SIGNED_ACTIONS. self_forget (H-07) and unfreeze (H-08) have no route yet; nor have upload
+ * (H-05b1's commitUpload, mounted by H-05b2) and heartbeat (H-05b1's commitHeartbeat, mounted by H-05c).
  */
-export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair"] as const;
+export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat"] as const;
 /** Allowed signer statuses for a signed write (request_nonce.member_statuses): statuses joined by "_". */
 export const MEMBER_STATUS_SETS = ["active", "active_pending_suspended", "active_pending"] as const;
-/** guard_policy rows (member migrations 0003, 0004, 0005): one per trigger family, versioned. */
-export const GUARD_POLICIES = ["guard_policy_rules", "request_nonce_guard", "approve_needs_pending", "oauth_state_guard", "invite_redeem_guard", "pairing_guard", "pair_claim_guard"] as const;
+/** guard_policy rows (member migrations 0003 to 0007): one per trigger family, versioned. */
+export const GUARD_POLICIES = ["guard_policy_rules", "request_nonce_guard", "approve_needs_pending", "oauth_state_guard", "invite_redeem_guard", "pairing_guard", "pair_claim_guard", "upload_claim_guard", "upload_sequence", "upload_throttle", "upload_slot_refresh"] as const;
 /**
  * Attempt-limiter buckets (H-04c; attempt_counter.bucket since H-04d): failed invite codes, and every OAuth start;
  * "oauth_day" (H-04d fixup 2) holds the oauth bucket's UTC-day budget counters (a bucket of its own, so a day row
@@ -131,6 +135,7 @@ const time = (nullable = false): ColumnSpec => ({ class: "time_ms", nullable });
 const version: ColumnSpec = { class: "version", nullable: false };
 const hash32: ColumnSpec = { class: "hash32", nullable: false };
 const catalogKey: ColumnSpec = { class: "catalog_key", nullable: false };
+const subMsNs: ColumnSpec = { class: "sub_ms_ns", nullable: false };
 const oneOf = (values: readonly string[]): ColumnSpec => ({ class: "enum", nullable: false, values });
 const codeEnum = (values: readonly string[]): ColumnSpec => ({ class: "code_enum", nullable: false, values });
 
@@ -150,6 +155,8 @@ export const COLUMNS = {
       updated_at: time(),
       /** H-04d: keyed hash (domain "discord-login") of the Discord ID, for login lookup only; never the raw ID. */
       discord_login_hmac: { class: "discord_hmac", nullable: true },
+      /** H-05b1: end of the member's current 15-minute upload/heartbeat slot (member migration 0007); 0 = never taken, free. */
+      upload_slot_end: time(),
     },
     device: {
       guild_id: id(),
@@ -159,6 +166,8 @@ export const COLUMNS = {
       public_key: { class: "public_key", nullable: false },
       created_at: time(),
       revoked_at: time(true),
+      /** H-05b1: the device's last accepted upload Kitguide-Timestamp, its strict high-water mark (ruling R2). */
+      upload_ts: time(true),
     },
     invite: {
       guild_id: id(),
@@ -202,6 +211,8 @@ export const COLUMNS = {
       expires_at: time(),
       content_hash: hash32,
       body: { class: "section_json", nullable: false },
+      /** H-05b1: ns past observed_at's millisecond, so (observed_at, observed_sub_ns) is the exact v1 stamp. */
+      observed_sub_ns: subMsNs,
     },
     tombstone: {
       guild_id: id(),
@@ -275,6 +286,18 @@ export const COLUMNS = {
       member_id: id(),
       code_hash: hash32,
       device_id: id(),
+      created_at: time(),
+    },
+    /** H-05b1: the upload's consent and newest-wins carrier, offered per section and never stored (empty at rest). */
+    upload_claim: {
+      guild_id: id(),
+      member_id: id(),
+      kind: catalogKey,
+      consent_group: catalogKey,
+      catalog_version: version,
+      section_version: version,
+      observed_at: time(),
+      observed_sub_ns: subMsNs,
       created_at: time(),
     },
     audit: {
