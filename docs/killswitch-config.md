@@ -47,12 +47,16 @@ UTF-8 JSON, one object, no byte-order mark, no duplicate keys, closed:
 | Field | Required | Value |
 |---|---|---|
 | `format` | yes | `"guildhub-config"` |
-| `schema_version` | yes | `1` |
-| `sequence` | yes | positive safe integer (1 to 2^53 - 1); raised by the operator on every new config |
+| `schema_version` | yes | `1`, written as a plain integer literal |
+| `sequence` | yes | positive safe integer (1 to 2^53 - 1), written as a plain integer literal; raised by the operator on every new config |
 | `issued_at` | yes | `"YYYY-MM-DDTHH:MM:SSZ"`, UTC, a real calendar instant, no fractions or offsets; informational |
 | `min_app_version` | no | canonical `MAJOR.MINOR.PATCH`: decimal, no leading zeros, at most 9 digits each, not `0.0.0`. Absent means this config sets no floor; `null` is refused |
 | `reader_kill_list` | yes | array of at most 64 reader ids, strictly ascending (sorted by code unit, no duplicates); may be empty |
 | `upload_freeze` | yes | `true` or `false` |
+
+Every number literal in the payload is a plain integer: digits only, no fraction and no exponent. `1.0`, `1e0` and
+`1.0000000000000001` are refused as `schema` even though a JSON parser would read them as the integer 1; the check is
+made on the received text, not on the parsed value.
 
 A reader id is lower-case and dotted, at most 64 characters: two or more segments, each a lower-case letter followed by
 lower-case letters, digits, `_` or `-` (for example `addons.inventory`).
@@ -81,6 +85,9 @@ if (r.ok) { apply(r.config); persist(r.config.sequence); } else { keepCurrentRul
   absent floor, an empty list or `false` lift only what an earlier config set, never the App's built-in rules.
 - `issued_at` is not compared with any clock; freshness rests on `sequence` alone.
 - The library keeps no state, logs nothing and makes no network call.
+- `verifyConfig` never throws and never rejects. A runtime that lacks WebCrypto (SHA-256, Ed25519 import and verify),
+  `TextEncoder`/`TextDecoder`, `atob`/`btoa` or `String.prototype.isWellFormed`, or where one of them fails, gets
+  `verify_unavailable`.
 
 ## Error codes
 
@@ -97,8 +104,8 @@ the first failure answers.
 | `malformed_signature` | `signature` is not canonical base64 of exactly 64 bytes (truncated, too long, wrong type) |
 | `wrong_key` | `key_id` is not the pinned key's id: signed by another key, such as the updater key, that names itself |
 | `bad_signature` | the signature does not verify under the pinned key over the domain-separated received bytes: a changed payload, a changed signature, a missing or foreign prefix, or another key's signature carrying the pinned key's id |
-| `verify_unavailable` | the runtime could not import the pinned key for Ed25519 verify (no Ed25519 support, or an unusable key) |
-| `schema` | the payload breaks the closed schema: unknown or missing field, wrong type, bad sequence, version, timestamp, reader id or list order, list too long |
+| `verify_unavailable` | the runtime lacks a primitive the verifier needs (checked right after the options), the key-id hash failed, the runtime could not import the pinned key for Ed25519 verify (no Ed25519 support, or an unusable key), or any other platform call threw |
+| `schema` | the payload breaks the closed schema: unknown or missing field, wrong type, a number literal with a fraction or exponent, bad sequence, version, timestamp, reader id or list order, list too long |
 | `stale_sequence` | a valid config whose `sequence` is lower than `lastSequence` |
 
 `wrong_key` is reported only when the key id tells the keys apart. A different key's signature under the pinned key's

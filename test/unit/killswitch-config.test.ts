@@ -3,7 +3,7 @@
 // only in this test. Nothing here is a real key, id or name.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { checkBindings } from "../../scripts/check-bindings.mjs";
 import { checkBundleDeps, specifiers } from "../../scripts/check-bundle-deps.mjs";
 import {
@@ -238,6 +238,28 @@ describe("acceptance 4: sequence and replay", () => {
   it("a big integer literal beyond 2^53 is schema even when it rounds to a safe-looking value", async () => {
     const text = JSON.stringify(basePayload()).replace('"sequence":7', '"sequence":9007199254740993');
     expect(await verifyConfig(await wire(enc.encode(text)), opts())).toEqual(refused("schema"));
+  });
+
+  it.each([
+    ["1.0000000000000001"], ["9007199254740990.9"], ["7.0"], ["7.00"], ["7e0"], ["7E0"], ["7e+0"], ["70e-1"], ["0.7e1"], ["1.0"],
+  ])("a sequence literal %s that JSON.parse would round to a safe integer is schema", async (lit) => {
+    expect(JSON.parse(lit)).toSatisfy(Number.isSafeInteger);
+    const text = JSON.stringify(basePayload()).replace('"sequence":7', `"sequence":${lit}`);
+    expect(text).toContain(lit);
+    expect(await verifyConfig(await wire(enc.encode(text)), opts())).toEqual(refused("schema"));
+  });
+
+  it.each([["1.0"], ["1e0"], ["10e-1"], ["1.0000000000000001"]])("a schema_version literal %s is schema", async (lit) => {
+    const text = JSON.stringify(basePayload()).replace('"schema_version":1', `"schema_version":${lit}`);
+    expect(text).toContain(lit);
+    expect(await verifyConfig(await wire(enc.encode(text)), opts())).toEqual(refused("schema"));
+  });
+
+  it("dots and e's inside strings, true/false and whitespace around integers are not mistaken for inexact numbers", async () => {
+    const text =
+      '{ "format" : "guildhub-config", "schema_version" : 1 , "sequence" :\n7 , "issued_at" : "2026-12-06T12:00:00Z", "min_app_version" : "1.4.0", "reader_kill_list" : ["a1e.b2e", "addons.v2e"], "upload_freeze" : true }';
+    const r = await verifyConfig(await wire(enc.encode(text)), opts());
+    expect(r).toEqual({ ok: true, config: { sequence: 7, issued_at: "2026-12-06T12:00:00Z", min_app_version: "1.4.0", reader_kill_list: ["a1e.b2e", "addons.v2e"], upload_freeze: true } });
   });
 
   it("a missing sequence is schema", async () => {
@@ -526,6 +548,51 @@ describe("fail closed without echoing input", () => {
       "bad_options", "bad_signature", "malformed", "malformed_signature", "missing_signature", "schema", "stale_sequence", "too_large", "verify_unavailable", "wrong_family", "wrong_key",
     ]);
     for (const c of CONFIG_CODES) expect(c).toMatch(/^[a-z]+(_[a-z]+)*$/);
+  });
+
+  describe("a missing or failing platform primitive is verify_unavailable, never a throw or rejection", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+    const realSubtle = (): typeof crypto.subtle => globalThis.crypto.subtle;
+    const subtleWith = (over: Partial<Record<"digest" | "importKey" | "verify", unknown>>): { subtle: object } => {
+      const s = realSubtle();
+      return { subtle: { digest: s.digest.bind(s), importKey: s.importKey.bind(s), verify: s.verify.bind(s), ...over } };
+    };
+    const cases: Array<[string, () => void]> = [
+      ["no crypto global", () => vi.stubGlobal("crypto", undefined)],
+      ["crypto without subtle", () => vi.stubGlobal("crypto", {})],
+      ["no subtle.digest", () => vi.stubGlobal("crypto", subtleWith({ digest: undefined }))],
+      ["subtle.digest throws", () => vi.stubGlobal("crypto", subtleWith({ digest: () => { throw new TypeError("x"); } }))],
+      ["subtle.digest rejects", () => vi.stubGlobal("crypto", subtleWith({ digest: () => Promise.reject(new TypeError("x")) }))],
+      ["subtle.importKey throws", () => vi.stubGlobal("crypto", subtleWith({ importKey: () => { throw new TypeError("x"); } }))],
+      ["subtle.verify missing", () => vi.stubGlobal("crypto", subtleWith({ verify: undefined }))],
+      ["no TextEncoder", () => vi.stubGlobal("TextEncoder", undefined)],
+      ["no TextDecoder", () => vi.stubGlobal("TextDecoder", undefined)],
+      ["no atob", () => vi.stubGlobal("atob", undefined)],
+      ["no btoa", () => vi.stubGlobal("btoa", undefined)],
+      ["no String.prototype.isWellFormed", () => Reflect.deleteProperty(String.prototype, "isWellFormed")],
+    ];
+    const wellFormed = Object.getOwnPropertyDescriptor(String.prototype, "isWellFormed");
+    afterEach(() => {
+      if (wellFormed && !Object.getOwnPropertyDescriptor(String.prototype, "isWellFormed")) Object.defineProperty(String.prototype, "isWellFormed", wellFormed);
+    });
+    it.each(cases)("%s", async (_name, stub) => {
+      const text = await wire(basePayload());
+      const bytes = enc.encode(text);
+      stub();
+      for (const input of [text, bytes]) {
+        await expect(verifyConfig(input, opts())).resolves.toEqual(refused("verify_unavailable"));
+      }
+    });
+
+    it("options whose getters throw do not make verifyConfig reject", async () => {
+      const text = await wire(basePayload());
+      const hostile = Object.defineProperty({}, "trustedKey", { get: () => { throw new Error("zq7marker"); } }) as never;
+      const r = await verifyConfig(text, hostile);
+      expect(r.ok).toBe(false);
+      expect(JSON.stringify(r)).not.toContain("zq7marker");
+    });
   });
 
   it("an all-zero trusted key (not a usable Ed25519 key) fails closed", async () => {

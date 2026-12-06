@@ -5,11 +5,13 @@
 // trusted public key is the caller's argument. The contract (byte format, recipe, bounds, codes) is
 // docs/killswitch-config.md.
 //
-// Order (each gate stops at its first failure): options -> size -> wire document (UTF-8, no BOM, JSON object,
-// no duplicate keys) -> wire `format` member (wrong_family) -> closed wire fields -> signature shape -> payload size
-// -> key id (wrong_key) -> Ed25519 over DOMAIN_SEPARATION || the exact received payload bytes (bad_signature) ->
-// payload parse (same strictness) -> payload family -> closed payload schema -> replay (stale_sequence).
-// Nothing from the payload is read before its signature checks. Results carry a code only, never input text.
+// Order (each gate stops at its first failure): options -> platform (verify_unavailable) -> size -> wire document
+// (UTF-8, no BOM, JSON object, no duplicate keys) -> wire `format` member (wrong_family) -> closed wire fields ->
+// signature shape -> payload size -> key id (wrong_key) -> Ed25519 over DOMAIN_SEPARATION || the exact received
+// payload bytes (bad_signature) -> payload parse (same strictness) -> payload family -> integer-only number literals
+// and the closed payload schema -> replay (stale_sequence).
+// Nothing from the payload is read before its signature checks. Results carry a code only, never input text, and
+// verifyConfig never throws: an unexpected platform failure anywhere is verify_unavailable.
 
 export const CONFIG_FORMAT = "guildhub-config";
 export const CONFIG_SCHEMA_VERSION = 1;
@@ -99,17 +101,24 @@ function fromBase64(s: string): Uint8Array<ArrayBuffer> | null {
   let bin: string;
   try {
     bin = atob(s);
+    if (btoa(bin) !== s) return null;
   } catch {
     return null;
   }
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return btoa(bin) === s ? out : null;
+  return out;
 }
 
-/** Object members in the JSON text: ':' outside strings (same method as the share validator). */
-function rawMembers(text: string): number {
-  let n = 0;
+/**
+ * One pass over JSON text that JSON.parse already accepted. `members`: ':' outside strings (same method as the share
+ * validator). `inexact`: some number literal has a fraction or an exponent ('.' outside strings, or 'e'/'E' right after
+ * a digit; true/false put 'u'/'s' before their 'e'). JSON.parse rounds such literals, so 1.0000000000000001 would come
+ * out as the integer 1; the lexeme is the only place the fraction is still visible.
+ */
+function scanText(text: string): { members: number; inexact: boolean } {
+  let members = 0;
+  let inexact = false;
   let inString = false;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
@@ -117,9 +126,14 @@ function rawMembers(text: string): number {
       if (c === 0x5c) i++;
       else if (c === 0x22) inString = false;
     } else if (c === 0x22) inString = true;
-    else if (c === 0x3a) n++;
+    else if (c === 0x3a) members++;
+    else if (c === 0x2e) inexact = true;
+    else if (c === 0x65 || c === 0x45) {
+      const p = text.charCodeAt(i - 1);
+      if (p >= 0x30 && p <= 0x39) inexact = true;
+    }
   }
-  return n;
+  return { members, inexact };
 }
 
 /** Keys in all parsed objects. Iterative, so deep nesting cannot overflow the stack. */
@@ -139,8 +153,11 @@ function parsedMembers(root: Json): number {
   return n;
 }
 
-/** Strict UTF-8 JSON object: no BOM, no invalid bytes, no duplicate keys. null when any of that fails. */
-function parseObject(bytes: Uint8Array): JsonObject | null {
+/**
+ * Strict UTF-8 JSON object: no BOM, no invalid bytes, no duplicate keys. null when any of that fails. `inexact` is
+ * true when any number literal in the text was written with a fraction or an exponent (see scanText).
+ */
+function parseObject(bytes: Uint8Array): { value: JsonObject; inexact: boolean } | null {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null;
   let text: string;
   let parsed: Json;
@@ -151,7 +168,8 @@ function parseObject(bytes: Uint8Array): JsonObject | null {
     return null;
   }
   if (!isObject(parsed)) return null;
-  return rawMembers(text) === parsedMembers(parsed) ? parsed : null;
+  const { members, inexact } = scanText(text);
+  return members === parsedMembers(parsed) ? { value: parsed, inexact } : null;
 }
 
 function isRealInstant(s: string): boolean {
@@ -189,7 +207,7 @@ function narrowing(p: JsonObject): NarrowingConfig | null {
   return Object.freeze({ sequence, issued_at, min_app_version: floor, reader_kill_list: Object.freeze(ids), upload_freeze });
 }
 
-/** The key id for a raw 32-byte Ed25519 public key (see KEY_ID_DOMAIN). */
+/** The key id for a raw 32-byte Ed25519 public key (see KEY_ID_DOMAIN). Rejects without WebCrypto; verifyConfig guards it. */
 export async function configKeyId(publicKey: Uint8Array): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", concat(new TextEncoder().encode(KEY_ID_DOMAIN), publicKey)));
   let hex = "";
@@ -197,15 +215,43 @@ export async function configKeyId(publicKey: Uint8Array): Promise<string> {
   return hex;
 }
 
+/** Everything verifyConfig needs from the platform is present (checked up front so a gap is never misreported). */
+function platformReady(): boolean {
+  const c: unknown = typeof crypto === "undefined" ? undefined : crypto;
+  const subtle: unknown = typeof c === "object" && c !== null ? (c as { subtle?: unknown }).subtle : undefined;
+  if (typeof subtle !== "object" || subtle === null) return false;
+  const s = subtle as { digest?: unknown; importKey?: unknown; verify?: unknown };
+  return (
+    typeof s.digest === "function" &&
+    typeof s.importKey === "function" &&
+    typeof s.verify === "function" &&
+    typeof TextEncoder === "function" &&
+    typeof TextDecoder === "function" &&
+    typeof atob === "function" &&
+    typeof btoa === "function" &&
+    typeof "".isWellFormed === "function"
+  );
+}
+
 /**
  * Verifies one signed config wire document against the caller's pinned key and last accepted sequence.
- * Fails closed: any doubt returns a code and no config. Persist `config.sequence` only after `ok`.
+ * Fails closed: any doubt returns a code and no config. Never throws or rejects: a missing or failing platform
+ * primitive is `verify_unavailable`. Persist `config.sequence` only after `ok`.
  */
 export async function verifyConfig(input: string | Uint8Array | ArrayBuffer, options: VerifyOptions): Promise<VerifyResult> {
+  try {
+    return await verifyUnguarded(input, options);
+  } catch {
+    return fail("verify_unavailable");
+  }
+}
+
+async function verifyUnguarded(input: unknown, options: VerifyOptions): Promise<VerifyResult> {
   const trustedKey: unknown = options?.trustedKey;
   const lastSequence: unknown = options?.lastSequence;
   if (!(trustedKey instanceof Uint8Array) || trustedKey.length !== 32) return fail("bad_options");
   if (!isSeq(lastSequence) || lastSequence < 0) return fail("bad_options");
+  if (!platformReady()) return fail("verify_unavailable");
 
   let bytes: Uint8Array;
   if (typeof input === "string") {
@@ -217,7 +263,7 @@ export async function verifyConfig(input: string | Uint8Array | ArrayBuffer, opt
   else return fail("malformed");
   if (bytes.length > MAX_DOCUMENT_BYTES) return fail("too_large");
 
-  const wire = parseObject(bytes);
+  const wire = parseObject(bytes)?.value;
   if (!wire) return fail("malformed");
   if (hasOwn(wire, "format")) return fail("wrong_family"); // a share, exchange or bare config document
   for (const k of Object.keys(wire)) if (!WIRE_KEYS.has(k)) return fail("malformed");
@@ -230,7 +276,9 @@ export async function verifyConfig(input: string | Uint8Array | ArrayBuffer, opt
   if (!sig || sig.length !== 64) return fail("malformed_signature");
   if (payload.length > MAX_PAYLOAD_BYTES) return fail("too_large");
 
-  if (keyId !== (await configKeyId(trustedKey))) return fail("wrong_key");
+  const expectedId = await settle(() => configKeyId(trustedKey), null);
+  if (expectedId === null) return fail("verify_unavailable");
+  if (keyId !== expectedId) return fail("wrong_key");
   const key = await settle(() => crypto.subtle.importKey("raw", new Uint8Array(trustedKey), { name: "Ed25519" }, false, ["verify"]), null);
   if (!key) return fail("verify_unavailable");
   const signed = concat(new TextEncoder().encode(DOMAIN_SEPARATION), payload);
@@ -238,8 +286,10 @@ export async function verifyConfig(input: string | Uint8Array | ArrayBuffer, opt
 
   const doc = parseObject(payload);
   if (!doc) return fail("malformed");
-  if (doc.format !== CONFIG_FORMAT) return fail("wrong_family");
-  const config = narrowing(doc);
+  if (doc.value.format !== CONFIG_FORMAT) return fail("wrong_family");
+  // Every payload number (schema_version, sequence) must be a plain integer literal: no fraction, no exponent.
+  if (doc.inexact) return fail("schema");
+  const config = narrowing(doc.value);
   if (!config) return fail("schema");
   if (config.sequence < lastSequence) return fail("stale_sequence");
   return Object.freeze({ ok: true, config });
