@@ -40,11 +40,11 @@ describe("docs/restore-policy.md (RULINGS #5)", () => {
     ["the signed offline export fallback", "replay from Nathan's signed offline export instead"],
     ["run the verifier", "Run the verifier."],
     ["no reopen in the gap", "Do not reopen in the gap where forgotten rows have reappeared"],
-    // Kitguide Lead ruling 2026-12-06 5:38 AM CT (review 1 High 2, option A): the narrowed wording.
+    // Kitguide Lead ruling 2026-12-06 2:38 PM CT: H-07c keeps the 15-minute grace on every path.
     ["the hub stays closed until every forget is applied and verified", "Keep the hub closed from the restore until every forget is applied and verified."],
     ["restore-replay always runs before reopen", "Restore-replay always runs before reopen."],
-    ["restore-replay applies every orphan requested at once", "every orphan `requested` (no later `completed`) at once, whatever its age"],
-    ["grace only on the live cron", "The 15-minute grace window applies only to the live cron sweep"],
+    ["an orphan requested is applied only once older than the 15-minute grace", "every orphan `requested` (no later `completed`) once it is older than the 15-minute grace window"],
+    ["restore-replay uses the same 15-minute grace as the live cron", "Restore-replay uses the same 15-minute grace window as the live cron sweep"],
     ["the 15-minute grace window", "older than the 15-minute grace window"],
     ["reopen only on canReopen", "Reopen only when restore-replay reports `canReopen`: every forget applied and verified."],
   ])("states %s", (_fact, text) => {

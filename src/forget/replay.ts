@@ -10,14 +10,11 @@
 // cycle (consent_group NULL: the full-member forget; a catalog key: that group turned off), planCycles decides:
 //   * A `completed` cycle is re-applied at once: it already finished, so a member (or a group) present again can only
 //     have come back from a backup. No grace window.
-//   * An orphan cycle (its latest event is `requested`, no later `completed`) is applied once that `requested` is older
-//     than the run's grace (opts.graceMs; Kitguide Lead ruling 2026-12-06 5:38 AM CT, review 1 High 2, option A):
-//       - the live cron sweep (src/forget/purge.ts scheduledTick) passes ORPHAN_GRACE_MS (15 minutes), so it never
-//         races a forget or revoke still in flight; a younger orphan is left alone: nothing applied, nothing appended;
-//       - operator restore-replay (restoreReplay below) passes RESTORE_GRACE_MS (0): it applies every orphan at once,
-//         whatever its age. That is safe because the hub is closed during a restore, so no forget can be in flight.
-//     Applying an orphan errs toward forgetting (Kitguide Lead option B, 2026-12-06; H-07b High ruling): the member, or
-//     an officer, asked for it.
+//   * An orphan cycle (its latest event is `requested`, no later `completed`) is applied only once that `requested` is
+//     older than the 15-minute grace window (opts.graceMs, ORPHAN_GRACE_MS on every path: the live cron sweep in
+//     src/forget/purge.ts scheduledTick, and operator restore-replay below), so no path races a forget or revoke still
+//     in flight. A younger orphan is left alone: nothing applied, nothing appended. Applying an orphan errs toward
+//     forgetting (Kitguide Lead option B, 2026-12-06; H-07b High ruling): the member, or an officer, asked for it.
 //   * Applying: a full-member forget runs memberForgetCalls (src/forget/member.ts: every member-keyed row of every
 //     FORGET_MANIFEST delete_rows table, the member row with its Discord ID and linked-role columns last, then the
 //     hashed member tombstone and one forget_complete audit row with no actor or subject) in one batch. It supersedes
@@ -25,9 +22,13 @@
 //     member as subject)] in one batch; member migration 0002's trigger deletes that group's sections in the same
 //     statement. Nothing else of the member is touched: the member row, devices, other groups, Discord and linked-role
 //     columns.
-//   * A group-off is re-applied only to a consent row granted at or before the forget it replays (granted_at <= the
-//     event's at). A later grant is the member's newer choice (a re-grant after a revoke), so it stands: the cycle is
-//     "superseded", nothing is applied, and an orphan stays open until the member's next revoke finishes it. (A
+//   * A group-off is re-applied only to a consent row the forget it replays still outranks. The tie rule (Kitguide Lead
+//     ruling 2026-12-06 2:38 PM CT): a completed cycle applies only to a grant strictly before its time (granted_at <
+//     at), so at equal times the completed revoke yields to the standing grant (a re-grant stamped the same millisecond
+//     as its revoke stands); a due orphan applies to a grant at or before its `requested` (granted_at <= at), so at
+//     equal times it still applies (errs toward forgetting). A later grant is the member's newer choice (a re-grant
+//     after a revoke), so it stands: the cycle is "superseded", nothing is applied, and an orphan stays open until the
+//     member's next revoke finishes it. (A
 //     full-member forget has no such case: a member who comes back enrolls again under a new member id.) Review 1
 //     Medium 1: the pre-read's verdict is re-checked inside the revoke batch. consentRevokeReplay revokes only while the
 //     row still has the granted_at the pre-read saw (an equality pin, stricter than granted_at <= at), so a re-grant
@@ -75,8 +76,10 @@
 //
 // Who runs it: the scheduled handler (src/index.ts scheduled -> src/forget/purge.ts scheduledTick) every tick, within
 // its statement budget, with the 15-minute grace; and, after a member-D1 restore, restoreReplay (operator-run while the
-// hub is closed, always before reopening; no route reaches it). The hub reopens only when canReopen is true: reopenCheck,
-// a dry run with no grace that applies nothing, finds every forget applied and verified (docs/restore-policy.md). Tests
+// hub is closed, always before reopening, with the same 15-minute grace; no route reaches it). The hub reopens only when
+// canReopen is true: reopenCheck, a dry run with the same grace that applies nothing, finds every forget applied and
+// verified and no orphan left alone (docs/restore-policy.md); after a restore with a young orphan, the operator runs
+// restore-replay again once the grace has passed. Tests
 // call replayGuild / replayAll / restoreReplay / reopenCheck with an injected clock.
 import { lookupHash, type HubKeys } from "../crypto/at-rest.ts";
 import { newHubId, toHex } from "../crypto/encoding.ts";
@@ -88,10 +91,8 @@ import { FORGET_MANIFEST } from "./manifest.ts";
 import { memberForgetCalls } from "./member.ts";
 import { verifyGroupOff, verifyMemberForgotten } from "./verify.ts";
 
-/** The live cron's grace window: an orphan `requested` younger than this is left alone (it may be in flight). */
+/** The grace window on every path (the cron and restore-replay): an orphan `requested` this young or younger is left alone (it may be in flight). */
 export const ORPHAN_GRACE_MS = 15 * 60 * 1000;
-/** Restore-replay's grace (Lead ruling, review 1 High 2, option A): none. The hub is closed, nothing is in flight. */
-export const RESTORE_GRACE_MS = 0;
 /** Guild ids per guild-cursor page (one statement each). */
 export const GUILD_PAGE = 100;
 
@@ -114,8 +115,8 @@ export interface GuildPurge {
 
 export interface ReplayOptions {
   /**
-   * The orphan grace, always explicit: ORPHAN_GRACE_MS for the live cron, RESTORE_GRACE_MS (0) for restore-replay. An
-   * orphan is applied when now - at > graceMs; with 0, every orphan is applied whatever its age.
+   * The orphan grace, always explicit: ORPHAN_GRACE_MS (the cron, restore-replay and the reopen check). An orphan is
+   * applied only when now - at > graceMs; a younger one is left alone.
    */
   readonly graceMs: number;
   /** Run the verifier after each apply (default true). */
@@ -175,11 +176,11 @@ export interface PlanEvent {
 
 /**
  * Pure: the cycles of one member's events (in event order) at `now`, with the run's orphan grace. Only `requested` and
- * `completed` count (nothing writes `replayed` or `verified`). An orphan is due when graceMs <= 0 (restore-replay:
- * every orphan, whatever its age) or now - at > graceMs (the cron: older than the grace window).
+ * `completed` count (nothing writes `replayed` or `verified`). An orphan is due only when now - at > graceMs (older
+ * than the grace window).
  */
 export function planCycles(events: readonly PlanEvent[], now: number, graceMs: number): CyclePlan[] {
-  if (!Number.isSafeInteger(graceMs)) throw new TypeError("replay: graceMs must be an integer (ORPHAN_GRACE_MS or RESTORE_GRACE_MS)");
+  if (!Number.isSafeInteger(graceMs)) throw new TypeError("replay: graceMs must be an integer (ORPHAN_GRACE_MS)");
   const cycles = new Map<string | null, { completedAt: number | null; latest: PlanEvent | null }>();
   for (const e of events) {
     if (e.action !== "requested" && e.action !== "completed") continue;
@@ -190,7 +191,7 @@ export function planCycles(events: readonly PlanEvent[], now: number, graceMs: n
   }
   return [...cycles].map(([consentGroup, c]) => {
     const orphan = c.latest?.action === "requested";
-    const due = orphan && (graceMs <= 0 || now - (c.latest?.at ?? now) > graceMs);
+    const due = orphan && now - (c.latest?.at ?? now) > graceMs;
     const at = [c.completedAt, due ? (c.latest?.at ?? null) : null].filter((x): x is number => x !== null);
     return { consentGroup, applyAt: at.length ? Math.max(...at) : null, healOrphan: due, youngOrphan: orphan && !due };
   });
@@ -226,7 +227,7 @@ export interface ReplayResult {
   youngOrphans: number;
   /** Dry run only: due cycles found unapplied or unhealed (a present member with a due forget counts once). */
   outstanding: number;
-  /** Group cycles not applied because the consent was granted after the forget (the member's newer choice). */
+  /** Group cycles not applied because the consent was granted after the forget, or at a completed forget's time (the member's newer choice). */
   superseded: number;
   /** Statements run (both D1s; the verifier included). */
   statements: number;
@@ -312,9 +313,17 @@ export const groupApplyStatements = (groups: number, heals: number, verify: bool
 export const memberWorstCase = (groups: number): number => Math.max(FULL_APPLY_STATEMENTS + VERIFY_MEMBER_STATEMENTS + groups + 1, groupApplyStatements(groups, groups, true));
 
 /**
+ * Pure: an active grant at `grantedAt` stands against the group cycle (the tie rule, Kitguide Lead ruling 2026-12-06
+ * 2:38 PM CT). A completed cycle yields at equal times (>=: a re-grant stamped the same millisecond as its completed
+ * revoke stands); a due orphan does not (>: at equal times it still applies, erring toward forgetting).
+ */
+const supersededBy = (grantedAt: number, p: CyclePlan & { applyAt: number }): boolean => (p.healOrphan ? grantedAt > p.applyAt : grantedAt >= p.applyAt);
+
+/**
  * Dry run (reopenCheck): count what is due, apply and heal nothing. A present member with a due full-member forget is
- * outstanding; a group cycle is outstanding while its consent is still active from a grant at or before the forget, or
- * while it is an orphan without its `completed`; a group that is off is verified (verifyGroupOff). Unbudgeted.
+ * outstanding; a group cycle is outstanding while its consent is still active from a grant the forget outranks
+ * (supersededBy), or while it is an orphan without its `completed`; a group that is off is verified (verifyGroupOff).
+ * Unbudgeted.
  */
 async function checkMember(r: RunCtx, memberId: string, plans: readonly CyclePlan[]): Promise<void> {
   r.out.youngOrphans += plans.filter((p) => p.youngOrphan).length;
@@ -331,7 +340,7 @@ async function checkMember(r: RunCtx, memberId: string, plans: readonly CyclePla
     const row = consents.find((c) => c["consent_group"] === p.consentGroup);
     const grantedAt = row?.["granted_at"];
     const active = row !== undefined && row["revoked_at"] === null && typeof grantedAt === "number";
-    if (active && grantedAt > p.applyAt) {
+    if (active && supersededBy(grantedAt, p)) {
       r.out.superseded++;
       continue;
     }
@@ -375,7 +384,7 @@ async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Arr
     const row = consents.find((c) => c["consent_group"] === p.consentGroup);
     const grantedAt = row?.["granted_at"];
     const active = row !== undefined && row["revoked_at"] === null && typeof grantedAt === "number";
-    if (active && grantedAt > p.applyAt) {
+    if (active && supersededBy(grantedAt, p)) {
       r.out.superseded++;
       continue;
     }
@@ -513,28 +522,30 @@ export async function replayAll(deps: ReplayDeps, now: number, opts: Omit<Replay
 export type ReopenCheck = ReplayResult & { guilds: number; canReopen: boolean };
 
 /**
- * Pure: the reopen rule (Lead ruling, review 1 High 2). True only when a dry run over every guild with grace 0 finished
- * (nothing deferred), found no due cycle unapplied or unhealed (a young orphan `requested` included), no orphan left
- * alone, and a clean verifier (every group cycle that is off was verified). A superseded group cycle (the member
- * re-granted after that forget) is the member's newer choice and does not block reopening.
+ * Pure: the reopen rule (Lead ruling, review 1 High 2). True only when a dry run over every guild with the 15-minute
+ * grace finished (nothing deferred), found no due cycle unapplied or unhealed, no orphan left alone (a young orphan
+ * `requested` blocks reopening until the grace has passed and restore-replay has applied it), and a clean verifier
+ * (every group cycle that is off was verified). A superseded group cycle (the member re-granted after that forget) is
+ * the member's newer choice and does not block reopening.
  */
 export function canReopen(check: ReplayResult): boolean {
   return !check.deferred && check.findings.length === 0 && check.outstanding === 0 && check.youngOrphans === 0;
 }
 
 /**
- * The reopen check (no route reaches it): a dry run of restore-replay over every guild and member at `now` with no
- * grace. It applies, heals and stores nothing. canReopen is false while any forget is unapplied or unverified, so it
- * stays false after a restore until restoreReplay has run.
+ * The reopen check (no route reaches it): a dry run of restore-replay over every guild and member at `now` with the
+ * same 15-minute grace (ORPHAN_GRACE_MS). It applies, heals and stores nothing. canReopen is false while any forget is
+ * unapplied or unverified or any orphan is left alone, so it stays false after a restore until restoreReplay has run
+ * past every orphan's grace.
  */
 export async function reopenCheck(deps: ReplayDeps, now: number): Promise<ReopenCheck> {
-  const check = await replayAll(deps, now, { graceMs: RESTORE_GRACE_MS, verify: true, dryRun: true });
+  const check = await replayAll(deps, now, { graceMs: ORPHAN_GRACE_MS, verify: true, dryRun: true });
   return { ...check, canReopen: canReopen(check) };
 }
 
 /** What restoreReplay did: the applying pass, then the reopen check. Counts only. */
 export interface RestoreReplayResult {
-  /** The applying pass (every guild, every member, grace 0, each apply verified). */
+  /** The applying pass (every guild, every member, the 15-minute grace, each apply verified). */
   readonly applied: ReplayResult & { guilds: number };
   /** reopenCheck right after it. */
   readonly check: ReopenCheck;
@@ -543,13 +554,15 @@ export interface RestoreReplayResult {
 }
 
 /**
- * Operator restore-replay (RULINGS #5; Lead ruling, review 1 High 2, option A). Run after every member-D1 restore,
- * while the hub is closed, and always before reopening: every guild from its first member (a stored cursor is ignored,
- * then cleared), every completed cycle and every orphan `requested` applied at once whatever its age
- * (RESTORE_GRACE_MS), each apply verified; then reopenCheck. The hub stays closed until canReopen is true.
+ * Operator restore-replay (RULINGS #5; Lead ruling, review 1 High 2). Run after every member-D1 restore, while the hub
+ * is closed, and always before reopening: every guild from its first member (a stored cursor is ignored, then
+ * cleared), every completed cycle applied at once and every orphan `requested` older than the 15-minute grace
+ * (ORPHAN_GRACE_MS, as the cron) applied and healed, each apply verified; then reopenCheck. A younger orphan is left
+ * alone and canReopen stays false; the operator runs restore-replay again once the grace has passed (at most 15 minutes
+ * of extra closed time). The hub stays closed until canReopen is true.
  */
 export async function restoreReplay(deps: ReplayDeps, now: number): Promise<RestoreReplayResult> {
-  const applied = await replayAll(deps, now, { graceMs: RESTORE_GRACE_MS, verify: true });
+  const applied = await replayAll(deps, now, { graceMs: ORPHAN_GRACE_MS, verify: true });
   const check = await reopenCheck(deps, now);
   return { applied, check, canReopen: !applied.deferred && applied.findings.length === 0 && check.canReopen };
 }
