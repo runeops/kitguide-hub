@@ -2,9 +2,12 @@
 //
 // forget_log (a separate D1, never restored) holds keyed hashes only, so it cannot be read back into ids. Replay walks
 // the other way: it lists the members present in the member D1 (memberListAll, per guild), hashes each guild id
-// ("forget-guild") and member id ("forget-member") as the routes did, and reads those members' events
-// (memberEventsPage in src/forget/log.ts, SELECT only, paged). For each member and each cycle (consent_group NULL: the
-// full-member forget; a catalog key: that group turned off), planCycles (pure) decides:
+// ("forget-guild") and member id ("forget-member") as the routes did, and reads those members' cycles
+// (memberCycleSummary in src/forget/log.ts: one SELECT per chunk of up to 50 members, whatever their history's length;
+// per member and cycle the latest `requested`/`completed` event and the max `completed` time; Fable round 3 re-plan,
+// Medium (ii)). summaryEvents (pure) turns each summarised cycle into at most two events, and planCycles (pure,
+// unchanged) plans from them exactly as from the full history (a property test pins it). For each member and each
+// cycle (consent_group NULL: the full-member forget; a catalog key: that group turned off), planCycles decides:
 //   * A `completed` cycle is re-applied at once: it already finished, so a member (or a group) present again can only
 //     have come back from a backup. No grace window.
 //   * An orphan cycle (its latest event is `requested`, no later `completed`) is applied once that `requested` is older
@@ -55,9 +58,16 @@
 // The budget (review 1 High 1). A tick checks each step's cost before it starts it and always keeps CURSOR_WRITE free,
 // so it can store where it stopped. APPLY_RESERVE is one full-member forget with its verification and one heal, the
 // expensive step: the cron's purge for a guild is skipped when the guild already has a stored cursor (a deferred
-// replay) or when the guild has replay work and the budget cannot cover the purge plus APPLY_RESERVE. A guild that
-// resumes from its cursor reads only its cursor, its member list and one events page before that member's apply, so a
-// tick that starts with it always fits one apply-and-verify (test/integration/forget-replay.test.ts pins the figures).
+// replay) or when its first chunk holds work that needs the reserve (needsReserve: a due full-member forget or a due
+// orphan; Fable round 3 re-plan, High (i')) and the budget cannot cover the purge plus APPLY_RESERVE. A completed
+// group cycle (every ordinary revoke leaves one) is not such work: re-applying it costs at most one consent read, its
+// revoke and verification. That skip is bounded by the forced-purge floor in src/forget/purge.ts (High (iii)): on
+// alternate leading ticks the leading guild's purge runs first, whatever replay holds. A guild that resumes from its
+// cursor reads only its cursor, its member list and one summary before that member's apply, so a leading tick that does
+// not force the purge always fits one apply-and-verify (test/integration/forget-replay.test.ts pins the figures, and a
+// guard test pins that the catalog's group count fits one member's worst case, memberWorstCase). Carried to H-10:
+// budgeting a member's group cycles one by one, and the summary's read of every forget event of the chunk's members
+// on every pass (rows read grow with history; statements do not).
 //
 // What replay cannot reach: an orphan `requested` whose member is no longer in the member D1 (the forget committed but
 // its `completed` append failed). Its hashes match no present member, so replay never sees it; the data is already gone,
@@ -73,7 +83,7 @@ import { newHubId, toHex } from "../crypto/encoding.ts";
 import type { D1Database } from "../db/d1.ts";
 import { MAX_LIMIT, type Call, type Tenant } from "../db/tenant.ts";
 import { fixedClock } from "../time.ts";
-import { appendForgetEvent, MEMBER_EVENTS_MAX_MEMBERS, MEMBER_EVENTS_PAGE, memberEventsPage, type ForgetLogAction } from "./log.ts";
+import { appendForgetEvent, MEMBER_EVENTS_MAX_MEMBERS, memberCycleSummary, type CycleSummary, type ForgetLogAction } from "./log.ts";
 import { FORGET_MANIFEST } from "./manifest.ts";
 import { memberForgetCalls } from "./member.ts";
 import { verifyGroupOff, verifyMemberForgotten } from "./verify.ts";
@@ -114,7 +124,7 @@ export interface ReplayOptions {
   readonly budget?: StatementBudget;
   /** Start at the guild's stored member cursor (the cron). Default false: start at the first member. */
   readonly resume?: boolean;
-  /** The cron's purge for the guild (scheduledTick); run at most once, after the first events page. */
+  /** The cron's purge for the guild (scheduledTick); run at most once, after the first cycle summary. */
   readonly purge?: GuildPurge;
   /**
    * Check only (reopenCheck): apply, heal and store nothing; count every cycle that is due as outstanding, and verify
@@ -186,6 +196,19 @@ export function planCycles(events: readonly PlanEvent[], now: number, graceMs: n
   });
 }
 
+/**
+ * Pure: one member's summarised cycles (memberCycleSummary rows, in first-event order) as planCycles events, at most two
+ * per cycle: a `completed` at the cycle's max completed time (when it has one), then, when the latest event is a
+ * `requested`, that `requested`. planCycles keeps only the max completed time and the latest event per cycle, so it plans
+ * the same from these as from the full history.
+ */
+export function summaryEvents(rows: readonly Pick<CycleSummary, "consentGroup" | "completedAt" | "latestAction" | "latestAt">[]): PlanEvent[] {
+  return rows.flatMap((c): PlanEvent[] => {
+    const done: PlanEvent[] = c.completedAt === null ? [] : [{ consentGroup: c.consentGroup, action: "completed", at: c.completedAt }];
+    return c.latestAction === "requested" ? [...done, { consentGroup: c.consentGroup, action: "requested", at: c.latestAt }] : done;
+  });
+}
+
 /** Pure: a keyed hash's position in keyed-hash order, its first two bytes big-endian (0..65535). The member cursor. */
 export const hashPosition = (h: Uint8Array): number => ((h[0] ?? 0) << 8) | (h[1] ?? 0);
 
@@ -242,7 +265,7 @@ export const FULL_APPLY_STATEMENTS = memberForgetCalls("0".repeat(32), 0, new Ui
 export const APPLY_RESERVE = FULL_APPLY_STATEMENTS + VERIFY_MEMBER_STATEMENTS + 1;
 /** Kept free at every step: the statement that stores (or clears) the guild's member cursor. */
 export const CURSOR_WRITE = 1;
-/** What a guild costs before its first apply: its cursor, its member list and one events page. */
+/** What a guild costs before its first apply: its cursor, its member list and one cycle summary (one per chunk). */
 export const GUILD_READS = 3;
 
 interface RunCtx {
@@ -271,8 +294,22 @@ async function heal(r: RunCtx, memberKeyHash: Uint8Array, consentGroup: string |
   r.out.healed++;
 }
 
-/** Pure: the member's plan has something to apply or heal. */
-const hasWork = (plans: readonly CyclePlan[]) => plans.some((p) => p.applyAt !== null || p.healOrphan);
+/**
+ * Pure: the member's plan holds work that needs APPLY_RESERVE (Fable round 3 re-plan, High (i')): a due full-member
+ * forget (a completed one, or a due orphan) or a due orphan of any cycle. A completed group cycle alone does not: it is
+ * what every ordinary revoke leaves, and re-applying it is cheap (groupApplyStatements).
+ */
+export const needsReserve = (plans: readonly CyclePlan[]) => plans.some((p) => (p.consentGroup === null && p.applyAt !== null) || p.healOrphan);
+
+/** Pure: the most a member's group cycles can cost (replayMember's check): one consent read, then per group its revoke, its verification and its heal. */
+export const groupApplyStatements = (groups: number, heals: number, verify: boolean): number => (groups ? 1 + groups * (2 + (verify ? VERIFY_GROUP_STATEMENTS : 0)) + heals : 0);
+
+/**
+ * Pure: one member's worst case with `groups` consent groups, verified: a full-member forget healing every cycle (the
+ * full one and each group's), or every group re-applied and healed. The guard test pins that the catalog's group count
+ * keeps it within a leading tick.
+ */
+export const memberWorstCase = (groups: number): number => Math.max(FULL_APPLY_STATEMENTS + VERIFY_MEMBER_STATEMENTS + groups + 1, groupApplyStatements(groups, groups, true));
 
 /**
  * Dry run (reopenCheck): count what is due, apply and heal nothing. A present member with a due full-member forget is
@@ -329,8 +366,7 @@ async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Arr
     return true;
   }
   const groups = plans.filter((p): p is CyclePlan & { consentGroup: string; applyAt: number } => p.consentGroup !== null && p.applyAt !== null);
-  const worst = groups.length ? 1 + groups.length * (2 + (r.verify ? VERIFY_GROUP_STATEMENTS : 0)) + heals.length : 0;
-  if (!fits(r, worst)) return false;
+  if (!fits(r, groupApplyStatements(groups.length, heals.length, r.verify))) return false;
   r.out.youngOrphans += plans.filter((p) => p.youngOrphan).length;
   if (!groups.length) return true;
   const consents = (await r.tenant.query(ctx, "consentList", {})).rows;
@@ -401,11 +437,11 @@ export async function replayGuild(deps: ReplayDeps, guildId: string, now: number
     return { ...out, deferred: true };
   };
   let purgeDecided = opts.purge === undefined;
-  /** The cron's purge, once, unless the guild is heavy with replay (a stored cursor, or work the purge would starve). */
-  const maybePurge = async (work: boolean): Promise<void> => {
+  /** The cron's purge, once, unless the guild is heavy with replay (a stored cursor, or reserve work the purge would starve). */
+  const maybePurge = async (reserve: boolean): Promise<void> => {
     if (purgeDecided || !opts.purge) return;
     purgeDecided = true;
-    const heavy = stored !== null || (work && !fits(r, opts.purge.statements + APPLY_RESERVE));
+    const heavy = stored !== null || (reserve && !fits(r, opts.purge.statements + APPLY_RESERVE));
     if (heavy || !fits(r, opts.purge.statements)) return;
     await opts.purge.run();
     spend(r, opts.purge.statements);
@@ -423,27 +459,22 @@ export async function replayGuild(deps: ReplayDeps, guildId: string, now: number
   }));
   const members = all.filter((m) => m.position >= resumeAt).sort((a, b) => (a.hex < b.hex ? -1 : a.hex > b.hex ? 1 : 0));
 
-  // 3. Per chunk of members: their events (paged), then each member's plan.
+  // 3. Per chunk of members: one cycle summary (one statement, however long their history), then each member's plan.
   for (let i = 0; i < members.length; i += MEMBER_EVENTS_MAX_MEMBERS) {
     const chunk = members.slice(i, i + MEMBER_EVENTS_MAX_MEMBERS);
     const first = chunk[0];
     if (!first) break;
-    const byMember = new Map<string, PlanEvent[]>();
-    for (let after = 0; ; ) {
-      if (!fits(r, 1)) return deferAt(first.position);
-      const page = await memberEventsPage(deps.forgetLog, r.guildKeyHash, chunk.map((m) => m.hash), after, MEMBER_EVENTS_PAGE);
-      spend(r, 1);
-      for (const e of page) {
-        const k = toHex(e.memberKeyHash);
-        byMember.set(k, [...(byMember.get(k) ?? []), e]);
-      }
-      const last = page.at(-1);
-      if (page.length < MEMBER_EVENTS_PAGE || !last) break;
-      after = last.eventId;
+    if (!fits(r, 1)) return deferAt(first.position);
+    const summary = await memberCycleSummary(deps.forgetLog, r.guildKeyHash, chunk.map((m) => m.hash));
+    spend(r, 1);
+    const byMember = new Map<string, CycleSummary[]>();
+    for (const c of summary) {
+      const k = toHex(c.memberKeyHash);
+      byMember.set(k, [...(byMember.get(k) ?? []), c]);
     }
     out.members += chunk.length;
-    const plans = chunk.map((m) => planCycles(byMember.get(m.hex) ?? [], now, opts.graceMs));
-    await maybePurge(plans.some(hasWork));
+    const plans = chunk.map((m) => planCycles(summaryEvents(byMember.get(m.hex) ?? []), now, opts.graceMs));
+    await maybePurge(plans.some(needsReserve));
     for (const [j, m] of chunk.entries()) {
       const plan = plans[j] ?? [];
       if (!plan.length) continue;

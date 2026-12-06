@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { applyMigrations, MIGRATION_DIRS } from "../../scripts/apply-migrations.mjs";
 import * as log from "../../src/forget/log.ts";
+import { ORPHAN_GRACE_MS, planCycles, RESTORE_GRACE_MS, summaryEvents, type PlanEvent } from "../../src/forget/replay.ts";
 import { fakeSnowflake } from "../fake-discord.ts";
 import { bytes, localD1s, newId, sqlError, type LocalD1s } from "../helpers-d1.ts";
 import { tempDir } from "../helpers.ts";
@@ -65,11 +66,11 @@ describe("forget_log", () => {
 
   it("log.ts exposes one append and (H-07a, option B; H-07b; H-07c) three SELECT-only lookups and replay's SQL builder; none can UPDATE or DELETE", () => {
     const fns = Object.entries(log).filter(([, v]) => typeof v === "function").map(([k]) => k).sort();
-    expect(fns).toEqual(["appendForgetEvent", "latestGroupEvent", "latestMemberEvent", "memberEventsPage", "memberEventsSql"]);
-    // H-07c: replay's read, for 1..MEMBER_EVENTS_MAX_MEMBERS member hashes: a SELECT of one guild's events, paged.
+    expect(fns).toEqual(["appendForgetEvent", "latestGroupEvent", "latestMemberEvent", "memberCycleSummary", "memberCycleSummarySql"]);
+    // H-07c: replay's read, for 1..MEMBER_EVENTS_MAX_MEMBERS member hashes: one SELECT per chunk (the cycle summary).
     for (const n of [1, log.MEMBER_EVENTS_MAX_MEMBERS]) {
-      expect(log.memberEventsSql(n)).toMatch(/^SELECT event_id, member_key_hash, consent_group, action, at FROM forget_event WHERE guild_key_hash = \? AND member_key_hash IN \(\?(, \?)*\) AND event_id > \? ORDER BY event_id LIMIT \?$/);
-      expect(log.memberEventsSql(n)).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE)\b|;/);
+      expect(log.memberCycleSummarySql(n)).toMatch(/^SELECT /);
+      expect(log.memberCycleSummarySql(n)).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|PRAGMA|ATTACH)\b|;/i);
     }
     expect(log.LATEST_MEMBER_EVENT_SQL).toMatch(/^SELECT receipt_id, action, at FROM forget_event WHERE member_key_hash = \? AND guild_key_hash = \? AND consent_group IS NULL ORDER BY event_id DESC LIMIT 1$/);
     expect(log.LATEST_MEMBER_EVENT_SQL).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE)\b|;/);
@@ -199,6 +200,93 @@ describe("forget_log migration 0002: consent_group (H-07a)", () => {
       expect(await applyMigrations(fresh.forgetLog as never, MIGRATION_DIRS.forget_log)).toEqual([]);
     } finally {
       await fresh.dispose();
+    }
+  });
+});
+
+describe("memberCycleSummary (H-07c, Fable round 3 re-plan Medium (ii)): one SELECT per chunk", () => {
+  it("SQL shape pinned: SELECT only, one guild hash, n member hashes and a limit as its only binds, LIMIT MEMBER_SUMMARY_CAP", async () => {
+    expect(log.memberCycleSummarySql(2)).toBe(
+      "SELECT s.member_key_hash, s.consent_group, s.first_id, s.completed_at, e.action AS latest_action, e.at AS latest_at FROM (" +
+        "SELECT member_key_hash, consent_group, MIN(event_id) AS first_id, MAX(event_id) AS last_id, MAX(CASE WHEN action = 'completed' THEN at END) AS completed_at " +
+        "FROM forget_event WHERE guild_key_hash = ? AND member_key_hash IN (?, ?) AND action IN ('requested', 'completed') GROUP BY member_key_hash, consent_group" +
+        ") AS s JOIN forget_event AS e ON e.event_id = s.last_id ORDER BY s.first_id LIMIT ?",
+    );
+    for (const n of [1, 7, log.MEMBER_EVENTS_MAX_MEMBERS]) expect(log.memberCycleSummarySql(n).split("?").length - 1).toBe(n + 2);
+    for (const n of [0, log.MEMBER_EVENTS_MAX_MEMBERS + 1, 1.5]) expect(() => log.memberCycleSummarySql(n)).toThrow(TypeError);
+    expect(log.MEMBER_SUMMARY_CAP).toBeLessThanOrEqual(1000);
+    // The binds, recorded: the guild hash, the member hashes (32 bytes each), then the cap. `.all()` only.
+    const seen: { sql: string; binds: unknown[]; via: string }[] = [];
+    const wrap = (sql: string, binds: unknown[]): ReturnType<typeof d1.forgetLog.prepare> => ({
+      bind: (...v) => wrap(sql, v),
+      run: () => Promise.reject(new Error("no run")),
+      all: () => (seen.push({ sql, binds, via: "all" }), d1.forgetLog.prepare(sql).bind(...(binds as never[])).all()) as never,
+    });
+    const spy = { prepare: (sql: string) => wrap(sql, []), batch: () => Promise.reject(new Error("no batch")) };
+    const before = await snapshot();
+    expect(await log.memberCycleSummary(spy, bytes(32), [bytes(32), bytes(32), bytes(32)])).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+    expect(seen.map((x) => [x.via, x.sql])).toEqual([["all", log.memberCycleSummarySql(3)]]);
+    const binds = seen[0]?.binds ?? [];
+    expect(binds.slice(0, 4).every((b) => b instanceof Uint8Array && b.byteLength === 32)).toBe(true);
+    expect(binds.slice(4)).toEqual([log.MEMBER_SUMMARY_CAP]);
+    // Malformed keys are refused before any statement.
+    await expect(log.memberCycleSummary(spy, bytes(31), [bytes(32)])).rejects.toThrow(TypeError);
+    await expect(log.memberCycleSummary(spy, bytes(32), [bytes(32), newId() as unknown as Uint8Array])).rejects.toThrow(TypeError);
+    expect(seen.length).toBe(1);
+  });
+
+  it("fails closed: a result that reaches MEMBER_SUMMARY_CAP rows throws (never a partial plan), as does an unexpected row", async () => {
+    const row = { member_key_hash: bytes(32), consent_group: null, first_id: 1, completed_at: 5, latest_action: "completed", latest_at: 5 };
+    const fake = (rows: unknown[]) => ({ prepare: () => ({ bind: () => ({ all: () => Promise.resolve({ results: rows, success: true, meta: {} }), run: () => Promise.reject(new Error("no run")) }) }), batch: () => Promise.reject(new Error("no batch")) }) as never;
+    expect(await log.memberCycleSummary(fake(Array.from({ length: log.MEMBER_SUMMARY_CAP - 1 }, () => row)), bytes(32), [bytes(32)])).toHaveLength(log.MEMBER_SUMMARY_CAP - 1);
+    await expect(log.memberCycleSummary(fake(Array.from({ length: log.MEMBER_SUMMARY_CAP }, () => row)), bytes(32), [bytes(32)])).rejects.toThrow(/reached its cap/);
+    for (const bad of [{ ...row, latest_action: "verified" }, { ...row, consent_group: newId() }, { ...row, member_key_hash: bytes(31) }, { ...row, completed_at: null }, { ...row, latest_at: "5" }]) {
+      await expect(log.memberCycleSummary(fake([bad]), bytes(32), [bytes(32)])).rejects.toThrow(/unexpected summary row/);
+    }
+  });
+
+  it("property: planCycles on the summary equals planCycles on the full history, over random histories (NULL and keyed groups, out-of-order times, interleaved replayed/verified, other guilds)", { timeout: 60_000 }, async () => {
+    // A seeded generator, so a failure names a reproducible history.
+    let seed = 0x5eed_07c;
+    const rand = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (((t ^ (t >>> 14)) >>> 0) % n);
+    };
+    const GROUPS = [null, "addons.inventory", "addons.other"] as const;
+    const ACTIONS = ["requested", "completed", "requested", "completed", "replayed", "verified"] as const;
+    const base = 1_800_000_000_000;
+    const MIN = 60_000;
+    const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+    for (let round = 0; round < 60; round++) {
+      const gh = bytes(32);
+      const members = Array.from({ length: 1 + rand(3) }, () => bytes(32));
+      const quiet = bytes(32);
+      const stmts = [];
+      const n = rand(24);
+      for (let i = 0; i < n; i++) {
+        const member = members[rand(members.length)] ?? quiet;
+        const other = rand(8) === 0;
+        stmts.push(d1.forgetLog.prepare(log.APPEND_SQL).bind(newId(), other ? bytes(32) : gh, member, ACTIONS[rand(ACTIONS.length)] ?? "requested", base + (rand(41) - 20) * MIN, GROUPS[rand(GROUPS.length)] ?? null));
+      }
+      if (stmts.length) await d1.forgetLog.batch(stmts);
+      const full = (await d1.forgetLog.prepare("SELECT lower(hex(member_key_hash)) AS m, consent_group, action, at FROM forget_event WHERE guild_key_hash = ? ORDER BY event_id").bind(gh).all<{ m: string; consent_group: string | null; action: PlanEvent["action"]; at: number }>()).results;
+      const summary = await log.memberCycleSummary(d1.forgetLog, gh, [...members, quiet]);
+      expect(summary.length).toBeLessThanOrEqual(members.length * GROUPS.length);
+      for (const m of [...members, quiet]) {
+        const history: PlanEvent[] = full.filter((e) => e.m === hex(m)).map((e) => ({ consentGroup: e.consent_group, action: e.action, at: e.at }));
+        const mine = summary.filter((c) => hex(c.memberKeyHash) === hex(m));
+        const synthetic = summaryEvents(mine);
+        // At most two synthetic events per cycle.
+        expect(synthetic.length).toBeLessThanOrEqual(2 * mine.length);
+        for (const now of [base - 30 * MIN, base, base + 5 * MIN, base + 21 * MIN, base + 60 * MIN]) {
+          for (const grace of [RESTORE_GRACE_MS, ORPHAN_GRACE_MS]) {
+            expect(planCycles(synthetic, now, grace), `round ${String(round)}`).toEqual(planCycles(history, now, grace));
+          }
+        }
+      }
     }
   });
 });

@@ -30,18 +30,30 @@
 // SCHEDULED_TICK_MS (15 minutes, 96 ticks a day) scheduledTick runs at most SCHEDULED_STATEMENT_BUDGET statements:
 //   1. the guild cursor (one statement per GUILD_PAGE guild ids), then the guilds in a rotated order: tick k starts at
 //      guild k mod N, so each guild leads a tick at least once every N ticks;
-//   2. per guild, while the budget covers it: replayGuild (src/forget/replay.ts) with the 15-minute grace (ORPHAN_GRACE_MS)
-//      from the guild's stored member cursor: its cursor, its member list and its first events page; then the purge
-//      batch (PURGE_STATEMENTS statements; each deletes at most PURGE_CAP rows); then the guild's applies.
-// The purge is skipped on a guild heavy with replay (Kitguide Lead ruling 2026-12-06 5:38 AM CT, review 1 High 1): when
-// the guild already has a stored member cursor (a deferred replay), or when its first events page shows replay work and
-// the budget cannot cover the purge plus one apply-and-verify (APPLY_RESERVE). Its expired rows wait for a later tick
-// (reads already hide them). The rest waits for the next tick; every step is idempotent. A guild with nothing to replay
-// costs PURGE_STATEMENTS + GUILD_READS statements, so the 3 guilds of the G1 budget are all visited every tick.
-// An expired row is therefore deleted within one tick of its expiry while its table's backlog in that guild is under
-// PURGE_CAP and the guild has no replay pending; a larger backlog drains PURGE_CAP rows per visit, 48,000 rows per table
-// per guild per day at 96 visits, so it clears well within 24 hours. Each deleted row is one row written, the same rows
-// its expiry would cost at any other time.
+//   2. the forced-purge floor (Fable round 3 re-plan, High (iii); Kitguide Lead ruling 2026-12-06, option A): on
+//      alternate leading ticks (forcedPurgeTick: floor(k / N) even), the leading guild's purge batch runs first, before
+//      its replay and whatever replay holds;
+//   3. per guild, while the budget covers it: replayGuild (src/forget/replay.ts) with the 15-minute grace (ORPHAN_GRACE_MS)
+//      from the guild's stored member cursor: its cursor, its member list and its first cycle summary; then the purge
+//      batch (PURGE_STATEMENTS statements; each deletes at most PURGE_CAP rows) unless step 2 ran it; then the guild's
+//      applies.
+// Otherwise the purge is skipped on a guild heavy with replay (Kitguide Lead ruling 2026-12-06 5:38 AM CT, review 1
+// High 1, narrowed by the floor): when the guild already has a stored member cursor (a deferred replay), or when its
+// first chunk holds work that needs the apply reserve (a due full-member forget or a due orphan; a completed group cycle
+// does not count) and the budget cannot cover the purge plus one apply-and-verify (APPLY_RESERVE). The rest waits for
+// the next tick; every step is idempotent. A guild with nothing to replay costs PURGE_STATEMENTS + GUILD_READS
+// statements, so the 3 guilds of the G1 budget are all visited every tick.
+// The bound: every guild is purged at least once every 2N ticks (two consecutive leading ticks, one of them forced),
+// whatever its replay holds: 90 minutes at N = 3, within 24 hours for N up to 48. On a forced tick the leader has 33
+// statements left after its reads: a restored completed full-member forget (no heal, 32 with its verification) still
+// fits, but an orphan's apply with its heal (APPLY_RESERVE, 33, plus the cursor write) is one short, so it waits for the
+// next leading tick, which does not force the purge and keeps the reserve (a first-chunk apply within 2N ticks; one in a
+// later chunk first needs a tick to reach it, so within 3N). An expired row is
+// therefore deleted within 2N ticks of its expiry while its table's backlog in that guild is under PURGE_CAP (within one
+// tick while the guild has no reserve work pending); a larger backlog drains PURGE_CAP rows per purge: 48,000 rows per
+// table per guild per day when every tick purges it, and never fewer than 96 / (2N) purges a day (16 at N = 3, 8,000
+// rows) whatever replay holds. Each deleted row is one row written, the same rows its expiry would cost at any other
+// time.
 import { ATTEMPT_BUCKETS } from "../db/columns.ts";
 import type { Call, Tenant } from "../db/tenant.ts";
 import { fixedClock } from "../time.ts";
@@ -66,6 +78,9 @@ export function purgeCalls(): Call[] {
   ];
 }
 export const PURGE_STATEMENTS = purgeCalls().length;
+
+/** Pure: tick `tick` (now / SCHEDULED_TICK_MS) of `guilds` guilds forces its leading guild's purge first (floor(tick / N) even). */
+export const forcedPurgeTick = (tick: number, guilds: number): boolean => guilds > 0 && Math.floor(tick / guilds) % 2 === 0;
 
 /** Rows one purge batch deleted (counts only). */
 export interface PurgeResult {
@@ -99,6 +114,10 @@ export interface TickResult {
   readonly purged: PurgeResult;
   /** Visited guilds whose purge was skipped this tick (heavy with replay, or no budget left for it). */
   readonly purgeSkipped: number;
+  /** The leading guild's purge was forced first this tick (the floor). */
+  readonly forced: boolean;
+  /** Statements run this tick (both D1s: the guild cursor, every purge and replay). */
+  readonly statements: number;
   readonly replay: ReplayResult;
   /** The budget ran out before every guild was done; the next tick carries on. */
   readonly deferred: boolean;
@@ -117,20 +136,25 @@ async function allGuilds(tenant: Tenant, budget: StatementBudget): Promise<strin
 }
 
 /**
- * One scheduled tick at `now` (the Worker passes its clock's reading; tests pass a fixed one): per guild in the rotated
- * order, replay from the guild's member cursor with the 15-minute grace, and the purge unless the guild is heavy with
- * replay, within SCHEDULED_STATEMENT_BUDGET (or `budget`).
+ * One scheduled tick at `now` (the Worker passes its clock's reading; tests pass a fixed one): on a forced tick the
+ * leading guild's purge first; then per guild in the rotated order, replay from the guild's member cursor with the
+ * 15-minute grace, and the purge unless it already ran or the guild is heavy with replay, within
+ * SCHEDULED_STATEMENT_BUDGET (or `budget`).
  */
 export async function scheduledTick(deps: ReplayDeps, now: number, budget: StatementBudget = new StatementBudget(SCHEDULED_STATEMENT_BUDGET)): Promise<TickResult> {
+  const before = budget.left;
   const guilds = await allGuilds(deps.tenant, budget);
-  const start = guilds.length ? Math.floor(now / SCHEDULED_TICK_MS) % guilds.length : 0;
+  const tick = Math.floor(now / SCHEDULED_TICK_MS);
+  const start = guilds.length ? tick % guilds.length : 0;
+  const force = forcedPurgeTick(tick, guilds.length);
   const order = [...guilds.slice(start), ...guilds.slice(0, start)];
   const purged = emptyPurge();
   const replay = emptyReplay();
   let visited = 0;
   let purgeSkipped = 0;
   let deferred = false;
-  for (const guildId of order) {
+  let forced = false;
+  for (const [i, guildId] of order.entries()) {
     if (!budget.fits(GUILD_READS + CURSOR_WRITE)) {
       deferred = true;
       break;
@@ -147,7 +171,14 @@ export async function scheduledTick(deps: ReplayDeps, now: number, budget: State
         ran = true;
       },
     };
-    const r = await replayGuild(deps, guildId, now, { graceMs: ORPHAN_GRACE_MS, budget, verify: true, resume: true, purge });
+    // The floor: the leader's purge first on a forced tick, ignoring heavy (it still keeps the guild's reads free).
+    const first = i === 0 && force && budget.fits(PURGE_STATEMENTS + GUILD_READS + CURSOR_WRITE);
+    if (first) {
+      await purge.run();
+      budget.spend(PURGE_STATEMENTS);
+      forced = true;
+    }
+    const r = await replayGuild(deps, guildId, now, { graceMs: ORPHAN_GRACE_MS, budget, verify: true, resume: true, ...(first ? {} : { purge }) });
     visited++;
     if (!ran) purgeSkipped++;
     addReplay(replay, r);
@@ -156,5 +187,5 @@ export async function scheduledTick(deps: ReplayDeps, now: number, budget: State
       break;
     }
   }
-  return { guilds: guilds.length, visited, purged, purgeSkipped, replay, deferred };
+  return { guilds: guilds.length, visited, purged, purgeSkipped, forced, statements: before - budget.left, replay, deferred };
 }

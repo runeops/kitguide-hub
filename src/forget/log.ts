@@ -1,6 +1,6 @@
 // forget_log writer (H-03 append-only writer and types; H-07 uses it). The forget_log D1 is separate and
 // never Time-Travel-restored (RULINGS #5). This module exposes one append (appendForgetEvent, the only write) and,
-// since H-07a, SELECT-only lookups (latestGroupEvent; H-07b latestMemberEvent). Nothing here may UPDATE or DELETE: the database refuses
+// since H-07a, SELECT-only lookups (latestGroupEvent; H-07b latestMemberEvent; H-07c memberCycleSummary). Nothing here may UPDATE or DELETE: the database refuses
 // both (migrations/forget-log triggers), and there is no trim. Events hold hashed keys, an action, a time and a
 // receipt id: no member bodies, no hub ids, no Discord IDs. Errors never echo a value.
 //
@@ -17,11 +17,16 @@
 // same strict write-ahead order: `requested` before its members batch, `completed` only after it commits
 // (src/routes/forget.ts). latestGroupEvent's `consent_group = ?` can never match NULL, so latestMemberEvent is its
 // full-member twin: `consent_group IS NULL`, binding only the two 32-byte keyed hashes. Still SELECT only.
-// H-07c: memberEventsPage is replay's read (src/forget/replay.ts): every event of up to MEMBER_EVENTS_MAX_MEMBERS members
-// of one guild, by their keyed hashes, in event order, a page at a time. SELECT only; it binds the guild hash, the
-// member hashes, an event-id cursor and a limit, and returns event ids, hashes, the consent group, action and time.
+// H-07c: memberCycleSummary is replay's read (src/forget/replay.ts): one SELECT per chunk of up to
+// MEMBER_EVENTS_MAX_MEMBERS members of one guild, by their keyed hashes. Per member hash and consent group it returns
+// the cycle's latest `requested`/`completed` event (action and time), the max `completed` time and the cycle's first
+// event id (so replay sees the cycles in the order the events first named them); `replayed` and `verified` are left
+// out, as planCycles ignores them. A chunk always costs one statement however long the members' history is (Fable
+// round 3 re-plan, Medium (ii)): LIMIT MEMBER_SUMMARY_CAP, and a result that reaches the cap throws (fail closed: never
+// plan from a partial summary). SELECT only; it binds the guild hash, the member hashes and the limit, and returns
+// hashes, the consent group, actions, times and event ids. No migration: forget_event_member (0001) serves it.
 // forget_log holds keyed hashes, which cannot be inverted: replay starts from the members present in the member D1,
-// hashes their ids and asks for their events. There is still no UPDATE, DELETE or trim, and replay's only write is the
+// hashes their ids and asks for their cycles. There is still no UPDATE, DELETE or trim, and replay's only write is the
 // one `completed` that heals an orphan cycle (appendForgetEvent).
 import { FORGET_ACTIONS } from "../db/columns.ts";
 import type { D1Database } from "../db/d1.ts";
@@ -118,43 +123,68 @@ export async function latestMemberEvent(db: D1Database, key: MemberKey): Promise
   return eventRow(r.results[0]);
 }
 
-/** H-07c: at most this many member hashes per memberEventsPage read (binds stay well under D1's 100 per statement). */
+/** H-07c: at most this many member hashes per memberCycleSummary read (binds stay well under D1's 100 per statement). */
 export const MEMBER_EVENTS_MAX_MEMBERS = 50;
-/** H-07c: at most this many events per memberEventsPage read; replay reads the next page after the last event id. */
-export const MEMBER_EVENTS_PAGE = 500;
+/**
+ * H-07c: the row cap of one memberCycleSummary read (its LIMIT). One row per member and cycle: 50 members fill it only
+ * with 20 cycles each, far past the catalog's groups; reaching it throws rather than drop a cycle.
+ */
+export const MEMBER_SUMMARY_CAP = 1000;
 
-/** Pure: replay's read for `n` member hashes (1..MEMBER_EVENTS_MAX_MEMBERS). Binds: guild hash, n member hashes, cursor, limit. */
-export function memberEventsSql(n: number): string {
+/**
+ * Pure: replay's summary read for `n` member hashes (1..MEMBER_EVENTS_MAX_MEMBERS). Binds: guild hash, n member hashes,
+ * limit. Per (member hash, consent group) over `requested`/`completed` events only: the first event id, the latest
+ * event (by event id, joined back for its action and time) and the max `completed` time (NULL: none).
+ */
+export function memberCycleSummarySql(n: number): string {
   if (!Number.isSafeInteger(n) || n < 1 || n > MEMBER_EVENTS_MAX_MEMBERS) throw new TypeError("forget_log: 1 to MEMBER_EVENTS_MAX_MEMBERS member hashes");
-  return `SELECT event_id, member_key_hash, consent_group, action, at FROM forget_event WHERE guild_key_hash = ? AND member_key_hash IN (${Array.from({ length: n }, () => "?").join(", ")}) AND event_id > ? ORDER BY event_id LIMIT ?`;
+  const inList = Array.from({ length: n }, () => "?").join(", ");
+  return (
+    "SELECT s.member_key_hash, s.consent_group, s.first_id, s.completed_at, e.action AS latest_action, e.at AS latest_at FROM (" +
+    "SELECT member_key_hash, consent_group, MIN(event_id) AS first_id, MAX(event_id) AS last_id, MAX(CASE WHEN action = 'completed' THEN at END) AS completed_at " +
+    `FROM forget_event WHERE guild_key_hash = ? AND member_key_hash IN (${inList}) AND action IN ('requested', 'completed') GROUP BY member_key_hash, consent_group` +
+    ") AS s JOIN forget_event AS e ON e.event_id = s.last_id ORDER BY s.first_id LIMIT ?"
+  );
 }
 
-/** One event as replay reads it: no receipt id, no raw id. */
-export interface MemberEvent {
-  readonly eventId: number;
+/** One member's cycle as the summary read returns it: no receipt id, no raw id. */
+export interface CycleSummary {
   readonly memberKeyHash: Uint8Array;
-  /** null: a full-member forget; a catalog key: that group turned off. */
+  /** null: the full-member cycle; a catalog key: that group's. */
   readonly consentGroup: string | null;
-  readonly action: ForgetLogAction;
-  readonly at: number;
+  /** The cycle's first `requested`/`completed` event id (the summary's order). */
+  readonly firstId: number;
+  /** The max `at` of the cycle's `completed` events, or null when it has none. */
+  readonly completedAt: number | null;
+  /** The cycle's latest `requested`/`completed` event (highest event id). */
+  readonly latestAction: "requested" | "completed";
+  readonly latestAt: number;
 }
 
 /**
- * H-07c: one page of the forget_log events of these members of this guild (keyed hashes), oldest first, after event id
- * `after` (0: from the first), at most `limit` (1..MEMBER_EVENTS_PAGE). SELECT only (`.all()`).
+ * H-07c: the cycle summary of these members of this guild (keyed hashes), one row per member hash and consent group,
+ * in first-event order. One SELECT (`.all()`), whatever the history's length; throws when it reaches
+ * MEMBER_SUMMARY_CAP rows (fail closed) or on any unexpected row.
  */
-export async function memberEventsPage(db: D1Database, guildKeyHash: Uint8Array, memberKeyHashes: readonly Uint8Array[], after: number, limit: number = MEMBER_EVENTS_PAGE): Promise<MemberEvent[]> {
+export async function memberCycleSummary(db: D1Database, guildKeyHash: Uint8Array, memberKeyHashes: readonly Uint8Array[]): Promise<CycleSummary[]> {
   if (!(guildKeyHash instanceof Uint8Array) || guildKeyHash.byteLength !== 32) throw new TypeError("forget_log: guildKeyHash must be 32 bytes");
   if (memberKeyHashes.some((h) => !(h instanceof Uint8Array) || h.byteLength !== 32)) throw new TypeError("forget_log: every memberKeyHash must be 32 bytes");
-  if (!Number.isSafeInteger(after) || after < 0) throw new TypeError("forget_log: the cursor must be an event id");
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MEMBER_EVENTS_PAGE) throw new TypeError("forget_log: limit must be 1..MEMBER_EVENTS_PAGE");
-  const r = await db.prepare(memberEventsSql(memberKeyHashes.length)).bind(guildKeyHash, ...memberKeyHashes, after, limit).all<Record<string, unknown>>();
+  const r = await db.prepare(memberCycleSummarySql(memberKeyHashes.length)).bind(guildKeyHash, ...memberKeyHashes, MEMBER_SUMMARY_CAP).all<Record<string, unknown>>();
+  if (r.results.length >= MEMBER_SUMMARY_CAP) throw new Error("forget_log: the cycle summary reached its cap");
   return r.results.map((row) => {
-    const { event_id: eventId, member_key_hash: raw, consent_group: group, action, at } = row;
+    const { member_key_hash: raw, consent_group: group, first_id: firstId, completed_at: completedAt, latest_action: action, latest_at: at } = row;
     const memberKeyHash = Array.isArray(raw) ? Uint8Array.from(raw as number[]) : raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
-    const ok = Number.isSafeInteger(eventId) && memberKeyHash instanceof Uint8Array && memberKeyHash.byteLength === 32 && (group === null || (typeof group === "string" && consentGroupOk(group))) && (FORGET_ACTIONS as readonly unknown[]).includes(action) && Number.isSafeInteger(at);
-    if (!ok) throw new Error("forget_log: unexpected event row");
-    return { eventId: eventId as number, memberKeyHash: memberKeyHash as Uint8Array, consentGroup: group as string | null, action: action as ForgetLogAction, at: at as number };
+    const ok =
+      memberKeyHash instanceof Uint8Array &&
+      memberKeyHash.byteLength === 32 &&
+      (group === null || (typeof group === "string" && consentGroupOk(group))) &&
+      Number.isSafeInteger(firstId) &&
+      (completedAt === null || Number.isSafeInteger(completedAt)) &&
+      (action === "requested" || action === "completed") &&
+      Number.isSafeInteger(at) &&
+      (action !== "completed" || completedAt !== null);
+    if (!ok) throw new Error("forget_log: unexpected summary row");
+    return { memberKeyHash: memberKeyHash as Uint8Array, consentGroup: group as string | null, firstId: firstId as number, completedAt: completedAt as number | null, latestAction: action, latestAt: at as number };
   });
 }
 

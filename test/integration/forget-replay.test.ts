@@ -21,10 +21,11 @@ import { RETENTION_MS } from "../../src/db/columns.ts";
 import { Tenant } from "../../src/db/tenant.ts";
 import { fixedClock } from "../../src/time.ts";
 import { QUERIES } from "../../src/db/queries.ts";
-import { appendForgetEvent, MEMBER_EVENTS_MAX_MEMBERS, memberEventsPage, memberEventsSql } from "../../src/forget/log.ts";
+import { APPEND_SQL, appendForgetEvent, MEMBER_EVENTS_MAX_MEMBERS, MEMBER_SUMMARY_CAP, memberCycleSummarySql } from "../../src/forget/log.ts";
 import { FORGET_MANIFEST } from "../../src/forget/manifest.ts";
-import { PURGE_STATEMENTS, SCHEDULED_STATEMENT_BUDGET, scheduledTick } from "../../src/forget/purge.ts";
-import { APPLY_RESERVE, canReopen, CURSOR_WRITE, emptyReplay, FULL_APPLY_STATEMENTS, GUILD_READS, hashPosition, ORPHAN_GRACE_MS, planCycles, reopenCheck, replayAll, replayGuild, RESTORE_GRACE_MS, restoreReplay, StatementBudget, VERIFY_MEMBER_STATEMENTS, type ReplayDeps } from "../../src/forget/replay.ts";
+import { forcedPurgeTick, PURGE_STATEMENTS, SCHEDULED_STATEMENT_BUDGET, SCHEDULED_TICK_MS, scheduledTick } from "../../src/forget/purge.ts";
+import { APPLY_RESERVE, canReopen, CURSOR_WRITE, emptyReplay, FULL_APPLY_STATEMENTS, groupApplyStatements, GUILD_READS, hashPosition, memberWorstCase, ORPHAN_GRACE_MS, planCycles, reopenCheck, replayAll, replayGuild, RESTORE_GRACE_MS, restoreReplay, StatementBudget, VERIFY_GROUP_STATEMENTS, VERIFY_MEMBER_STATEMENTS, type ReplayDeps } from "../../src/forget/replay.ts";
+import { CONSENT_GROUPS } from "../../src/routes/consent.ts";
 import { memberFootprint, verifyGroupOff, verifyMemberForgotten } from "../../src/forget/verify.ts";
 import { newHubId } from "../../src/crypto/encoding.ts";
 import { ROOT, tempDir } from "../helpers.ts";
@@ -320,10 +321,10 @@ describe("orphan cycles: the 15-minute grace window on the live cron (review 1 H
 });
 
 describe("replay's reads and budget", () => {
-  it("reads forget_log with one SELECT per page of members, binding only keyed hashes, a cursor and a limit; never writes but the heal", async () => {
-    expect(memberEventsSql(2)).toBe("SELECT event_id, member_key_hash, consent_group, action, at FROM forget_event WHERE guild_key_hash = ? AND member_key_hash IN (?, ?) AND event_id > ? ORDER BY event_id LIMIT ?");
-    expect(() => memberEventsSql(0)).toThrow();
-    expect(() => memberEventsSql(MEMBER_EVENTS_MAX_MEMBERS + 1)).toThrow();
+  it("reads forget_log with one SELECT per chunk of members (the cycle summary), binding only keyed hashes and a limit; never writes but the heal", async () => {
+    expect(memberCycleSummarySql(2)).toMatch(/^SELECT .* WHERE guild_key_hash = \? AND member_key_hash IN \(\?, \?\) AND action IN \('requested', 'completed'\) GROUP BY member_key_hash, consent_group\) AS s JOIN forget_event AS e ON e.event_id = s.last_id ORDER BY s.first_id LIMIT \?$/);
+    expect(() => memberCycleSummarySql(0)).toThrow();
+    expect(() => memberCycleSummarySql(MEMBER_EVENTS_MAX_MEMBERS + 1)).toThrow();
     const g = await seedGuild(hub);
     const members = await Promise.all(Array.from({ length: 3 }, () => addMember(hub, g.guildId)));
     const log: { sql: string; binds: unknown[]; via: string }[] = [];
@@ -336,27 +337,37 @@ describe("replay's reads and budget", () => {
     const forgetLog = { prepare: (sql: string) => wrap(sql, []), batch: () => Promise.reject(new Error("no batch")) };
     const r = await replayGuild({ ...(await deps()), forgetLog }, g.guildId, T0, CRON);
     expect(r.members).toBe(4);
-    expect(log.map((l) => [l.via, l.sql])).toEqual([["all", memberEventsSql(4)]]);
-    // Binds: the guild hash, the 4 member hashes (32 bytes each), the cursor 0 and the page limit: no raw id.
+    expect(log.map((l) => [l.via, l.sql])).toEqual([["all", memberCycleSummarySql(4)]]);
+    // Binds: the guild hash, the 4 member hashes (32 bytes each) and the row cap: no raw id, no cursor.
     const binds = log[0]?.binds ?? [];
     expect(binds.slice(0, 5).every((b) => b instanceof Uint8Array && b.byteLength === 32)).toBe(true);
-    expect(binds.slice(5)).toEqual([0, 500]);
+    expect(binds.slice(5)).toEqual([MEMBER_SUMMARY_CAP]);
     const text = JSON.stringify(binds, (_k, v: unknown) => (v instanceof Uint8Array ? toHex(v) : v));
     for (const id of [g.guildId, g.owner.memberId, ...members.map((m) => m.memberId)]) expect(text).not.toContain(id);
   });
 
-  it("pages events by event id: a member with more events than a page still gets every one", async () => {
+  it("Medium (ii): a member with more than 1,000 events costs one forget_log statement per chunk and finishes under a small budget (01dddb8 paged 500 events per statement and deferred at the same page every tick)", { timeout: 60_000 }, async () => {
     const g = await seedGuild(hub);
     const m = await addMember(hub, g.guildId);
     const keys = await importHubKeys(hub.secrets);
     const gh = await lookupHash(keys, "forget-guild", g.guildId);
     const mh = await lookupHash(keys, "forget-member", m.memberId);
-    for (let i = 0; i < 5; i++) await appendForgetEvent(hub.d1.forgetLog, { guildKeyHash: gh, memberKeyHash: mh, receiptId: newHubId(), action: i % 2 ? "completed" : "requested", at: T0 + i, consentGroup: KIND });
-    const first = await memberEventsPage(hub.d1.forgetLog, gh, [mh], 0, 2);
-    const second = await memberEventsPage(hub.d1.forgetLog, gh, [mh], first.at(-1)?.eventId ?? 0, 2);
-    const third = await memberEventsPage(hub.d1.forgetLog, gh, [mh], second.at(-1)?.eventId ?? 0, 2);
-    expect([...first, ...second, ...third].map((e) => [e.action, e.at, e.consentGroup])).toEqual(Array.from({ length: 5 }, (_, i) => [i % 2 ? "completed" : "requested", T0 + i, KIND]));
-    expect(third.length).toBe(1);
+    // A grant-then-revoke loop's history: 1,100 events of KIND (never granted here, so the group is off), ending completed.
+    const EVENTS = 1100;
+    const stmts = Array.from({ length: EVENTS }, (_, i) => hub.d1.forgetLog.prepare(APPEND_SQL).bind(newHubId(), gh, mh, i % 2 ? "completed" : "requested", T0 + i, KIND));
+    for (let i = 0; i < stmts.length; i += 100) await hub.d1.forgetLog.batch(stmts.slice(i, i + 100));
+    expect(await allEvents()).toBe(EVENTS);
+    // The member cursor, the member list, one summary, then that member's group worst case, with the cursor write kept.
+    const small = GUILD_READS + groupApplyStatements(1, 0, true) + CURSOR_WRITE;
+    expect(small).toBe(3 + 1 + 2 + VERIFY_GROUP_STATEMENTS + 1);
+    const rec = recordingForgetLog();
+    const r = await replayGuild({ ...(await deps()), forgetLog: rec.db }, g.guildId, T0 + EVENTS + MIN, { ...CRON, budget: new StatementBudget(small), resume: true });
+    expect([r.deferred, r.members, r.groupsApplied, r.healed, r.findings]).toEqual([false, 2, 0, 0, []]);
+    // One chunk, one forget_log statement, a SELECT (no write: the cycle is completed and the group already off).
+    expect(rec.log.map((l) => [l.via, l.sql])).toEqual([["all", memberCycleSummarySql(2)]]);
+    expect(r.statements).toBeLessThanOrEqual(small);
+    expect(await cursorOf(g)).toBeNull();
+    expect(await allEvents()).toBe(EVENTS);
   });
 
   it("stops before a step its budget cannot cover (deferred), and the next run finishes it", async () => {
@@ -365,7 +376,7 @@ describe("replay's reads and budget", () => {
     hub.now = T0 + 5 * MIN;
     expect((await hub.call(await hub.sign(m.device, g.guildId, "POST", "/v1/me/forget", {}), failingOn(QUERIES.memberForget.sql))).status).toBe(500);
     const later = hub.now + ORPHAN_GRACE_MS + 1;
-    // The member cursor, the member list, one events page; the apply does not fit, so the cursor is stored (1 more).
+    // The member cursor, the member list, one cycle summary; the apply does not fit, so the cursor is stored (1 more).
     const short = await replayGuild(await deps(), g.guildId, later, { ...CRON, budget: new StatementBudget(10), resume: true });
     expect([short.deferred, short.fullApplied, short.statements]).toEqual([true, 0, GUILD_READS + CURSOR_WRITE]);
     expect(await cycle(g, m)).toEqual([["requested", null]]);
@@ -417,7 +428,7 @@ async function hashOrder(g: Seeded): Promise<Uint8Array[]> {
 describe("review 1 High 1: the persisted member cursor (member migration 0009) and the tick's budget", () => {
   it("the budget figures: one apply-and-verify (a full-member forget, its verification, one heal) always fits a tick that resumes a guild from its cursor; under 224e9cc, 4 events pages after the purge did not leave room for it", () => {
     expect(APPLY_RESERVE).toBe(FULL_APPLY_STATEMENTS + VERIFY_MEMBER_STATEMENTS + 1);
-    // The guild cursor, then this guild's member cursor, member list and one events page (no purge: it has a cursor).
+    // The guild cursor, then this guild's member cursor, member list and one cycle summary (no purge: it has a cursor).
     expect(1 + GUILD_READS + APPLY_RESERVE + CURSOR_WRITE).toBeLessThanOrEqual(SCHEDULED_STATEMENT_BUDGET);
     // 224e9cc: every tick restarted at the first 50-member chunk: guild cursor, purge, member list, 4 pages, then the apply.
     expect(1 + PURGE_STATEMENTS + 1 + 4 + FULL_APPLY_STATEMENTS + VERIFY_MEMBER_STATEMENTS).toBeGreaterThan(SCHEDULED_STATEMENT_BUDGET);
@@ -443,24 +454,29 @@ describe("review 1 High 1: the persisted member cursor (member migration 0009) a
     expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(false);
     expect(await discordCount(g, m)).toBe(4);
 
+    // One guild, so every tick is its leading tick and every other one forces its purge first (the floor). Tick 1 is
+    // aligned to a forced tick; at the other parity the apply lands one leading tick later (the next non-forced one).
+    const tickAt = (k: number) => (Math.floor(hub.now / SCHEDULED_TICK_MS) + 1 + k) * SCHEDULED_TICK_MS;
+    expect([forcedPurgeTick(tickAt(1) / SCHEDULED_TICK_MS, 1), forcedPurgeTick(tickAt(2) / SCHEDULED_TICK_MS, 1)]).toEqual([true, false]);
     const ticks = [];
     for (let k = 1; k <= 5 && !(await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok; k++) {
-      const t = await scheduledTick(await deps(), hub.now + k * 15 * MIN);
+      const t = await scheduledTick(await deps(), tickAt(k));
       expect(t.replay.findings).toEqual([]);
       expect(t.replay.statements).toBeLessThanOrEqual(SCHEDULED_STATEMENT_BUDGET);
+      expect(t.statements).toBeLessThanOrEqual(SCHEDULED_STATEMENT_BUDGET);
       ticks.push(t);
     }
-    // Tick 1 read the first chunks (purge ran), could not fit the apply, and stored the cursor at the target.
-    expect([ticks[0]?.deferred, ticks[0]?.replay.fullApplied, ticks[0]?.purgeSkipped]).toEqual([true, 0, 0]);
+    // Tick 1 purged first (forced), read the first chunks, could not fit the apply, and stored the cursor at the target.
+    expect([ticks[0]?.forced, ticks[0]?.deferred, ticks[0]?.replay.fullApplied, ticks[0]?.purgeSkipped]).toEqual([true, true, 0, 0]);
     // Tick 2 resumed there, skipped the purge (a deferred replay), and applied and verified the forget.
-    expect([ticks.length, ticks[1]?.replay.resumed, ticks[1]?.replay.fullApplied, ticks[1]?.purgeSkipped, ticks[1]?.deferred]).toEqual([2, 1, 1, 1, false]);
+    expect([ticks.length, ticks[1]?.forced, ticks[1]?.replay.resumed, ticks[1]?.replay.fullApplied, ticks[1]?.purgeSkipped, ticks[1]?.deferred]).toEqual([2, false, 1, 1, 1, false]);
     expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(true);
     expect(await discordCount(g, m)).toBe(0);
     expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
     // The pass finished: the cursor is gone, and the next tick starts at the first member and purges again.
     expect(await cursorOf(g)).toBeNull();
-    const next = await scheduledTick(await deps(), hub.now + 6 * 15 * MIN);
-    expect([next.replay.resumed, next.replay.fullApplied, next.purgeSkipped, next.deferred]).toEqual([0, 0, 0, false]);
+    const next = await scheduledTick(await deps(), tickAt(6));
+    expect([next.forced, next.replay.resumed, next.replay.fullApplied, next.purgeSkipped, next.deferred]).toEqual([false, 0, 0, 0, false]);
   });
 
   it("the cursor survives a restart: a deferred run stores it in the member D1; a new Tenant, new keys and a new tick (no JS state carried over) resume from it, not from the first member", { timeout: 60_000 }, async () => {
@@ -483,7 +499,7 @@ describe("review 1 High 1: the persisted member cursor (member migration 0009) a
     const tick = await scheduledTick(await fresh(), T0 + 15 * MIN);
     expect([tick.replay.resumed, tick.replay.members, tick.purgeSkipped, tick.deferred]).toEqual([1, after.length, 1, false]);
     // It read only the members at or after the cursor: no hash of the members before it was bound.
-    const bound = rec.log.flatMap((l) => l.binds.slice(1, -2)).map((b) => toHex(b as Uint8Array));
+    const bound = rec.log.flatMap((l) => l.binds.slice(1, -1)).map((b) => toHex(b as Uint8Array));
     expect(bound.sort()).toEqual(after.map(toHex).sort());
     expect(order.filter((h) => hashPosition(h) < (stored ?? 0)).some((h) => bound.includes(toHex(h)))).toBe(false);
     // The pass finished: the cursor is deleted, and the next tick (another fresh start) reads every member again.
@@ -491,6 +507,68 @@ describe("review 1 High 1: the persisted member cursor (member migration 0009) a
     rec.log.length = 0;
     const next = await scheduledTick(await fresh(), T0 + 30 * MIN);
     expect([next.replay.resumed, next.replay.members, next.purgeSkipped]).toEqual([0, 71, 0]);
+  });
+});
+
+describe("Fable round 3 re-plan (Kitguide Lead option A): the reserve, the floor and the catalog guard", () => {
+  it("guard: the catalog's consent-group count fits one member's worst case in a leading tick that keeps the reserve; a fifth group would not (it fails CI here first)", () => {
+    // A leading tick that does not force the purge, resuming the guild from its cursor (heavy: no purge): the guild
+    // cursor, the guild's reads, the member's worst case (a full-member forget healing every cycle, or every group
+    // re-applied, verified and healed), and the cursor write.
+    const leading = (groups: number) => 1 + GUILD_READS + memberWorstCase(groups) + CURSOR_WRITE;
+    expect(CONSENT_GROUPS.size).toBeGreaterThanOrEqual(1);
+    expect(leading(CONSENT_GROUPS.size)).toBeLessThanOrEqual(SCHEDULED_STATEMENT_BUDGET);
+    expect(leading(4)).toBeLessThanOrEqual(SCHEDULED_STATEMENT_BUDGET);
+    expect(leading(5)).toBeGreaterThan(SCHEDULED_STATEMENT_BUDGET);
+    // The guard is what keeps a fifth group out until per-group budgeting lands (H-10 carry-over).
+    expect(CONSENT_GROUPS.size).toBeLessThanOrEqual(4);
+    expect(memberWorstCase(1)).toBe(Math.max(APPLY_RESERVE + 1, groupApplyStatements(1, 1, true)));
+  });
+
+  // [the forget, the first leading tick forced, fullApplied per tick]. A completed forget has no heal, so it fits the
+  // 33 statements a forced tick leaves after the leader's reads; an orphan's apply with its heal needs 34, so on a forced
+  // tick it waits for the next leading tick, which keeps the reserve.
+  const CASES = [
+    ["restored completed", true, [1, 0]],
+    ["restored completed", false, [1, 0]],
+    ["orphan", true, [0, 1]],
+    ["orphan", false, [1, 0]],
+  ] as const;
+  it.each(CASES)("acceptance 3: a %s full-member forget in the first chunk, with expired rows present, is applied and verified, and the rows purged, within two leading ticks (first tick forced: %s), each at or under the budget", async (kind, forcedFirst, applied) => {
+    const g = await seedGuild(hub);
+    const m = await richMember(g);
+    const file = join(tempDir(), "members.json");
+    await snapshotMembers(hub.d1.members, file);
+    hub.now = T0 + 5 * MIN;
+    if (kind === "orphan") {
+      expect((await hub.call(await hub.sign(m.device, g.guildId, "POST", "/v1/me/forget", {}), failingOn(QUERIES.memberForget.sql))).status).toBe(500);
+    } else {
+      expect((await selfForget(g, m)).status).toBe(200);
+      await restoreMembers(hub.d1.members, file);
+    }
+    // Expired rows of the guild: an OAuth state and a tombstone, past their expiry by the ticks below.
+    await hub.tenant.query({ guildId: g.guildId }, "oauthStatePut", { state_hash: crypto.getRandomValues(new Uint8Array(32)), browser_hash: crypto.getRandomValues(new Uint8Array(32)), invite_id: null, scope_set: "identify", expires_at: hub.now + MIN });
+    await hub.tenant.query({ guildId: g.guildId }, "tombstonePut", { kind: "refused_request", key_hash: crypto.getRandomValues(new Uint8Array(32)), created_at: hub.now, expires_at: hub.now + MIN });
+    const expired = async () => (await hub.count("SELECT count(*) AS n FROM oauth_state WHERE guild_id = ?", g.guildId)) + (await hub.count("SELECT count(*) AS n FROM tombstone WHERE guild_id = ? AND kind = 'refused_request'", g.guildId));
+    expect(await expired()).toBe(2);
+    expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(false);
+
+    let k = Math.floor(hub.now / SCHEDULED_TICK_MS) + 2;
+    if (forcedPurgeTick(k, 1) !== forcedFirst) k++;
+    const ticks = [];
+    for (const at of [k, k + 1]) {
+      const t = await scheduledTick(await deps(), at * SCHEDULED_TICK_MS);
+      expect([t.statements <= SCHEDULED_STATEMENT_BUDGET, t.replay.findings]).toEqual([true, []]);
+      ticks.push(t);
+    }
+    expect(ticks.map((t) => t.forced)).toEqual([forcedFirst, !forcedFirst]);
+    // Not forced first: the apply needs the reserve, so the purge waits; the next tick forces it.
+    expect(ticks.map((t) => t.replay.fullApplied)).toEqual(applied);
+    expect(ticks.map((t) => t.purgeSkipped)).toEqual(forcedFirst ? [0, applied[0] ? 0 : 1] : [1, 0]);
+    expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(true);
+    expect(await discordCount(g, m)).toBe(0);
+    expect(await expired()).toBe(0);
+    expect(await cursorOf(g)).toBeNull();
   });
 });
 
