@@ -586,7 +586,7 @@
     }
   },
   "uploads": {
-    "case": "one member, one section (catalog v1 has one kind), through commitUpload / commitHeartbeat (commitUpload is mounted by POST /v1/upload, measured end to end in `route`; the heartbeat route is H-05c's). batch: the one signedBatch [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim] (H-05b2 fixup 2: the device mark, a declared replay statement, precedes the guard; heartbeat: [guard, memberHeartbeatSlot, trim]); steady state trims the previous write's nonce row. Refusals: the aborted batch writes nothing and D1 reports no meta for it (0/0); follow_up is the throttle's slot read or a freeze's refusal audit",
+    "case": "one member, one section (catalog v1 has one kind), through commitUpload / commitHeartbeat (commitUpload is mounted by POST /v1/upload, measured end to end in `route`; the heartbeat is mounted by H-05c's POST /v1/heartbeat, measured end to end in consent_and_heartbeat). batch: the one signedBatch [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim] (H-05b2 fixup 2: the device mark, a declared replay statement, precedes the guard; heartbeat: [guard, memberHeartbeatSlot, trim]); steady state trims the previous write's nonce row. Refusals: the aborted batch writes nothing and D1 reports no meta for it (0/0); follow_up is the throttle's slot read or a freeze's refusal audit",
     "paths": {
       "first_upload": {
         "batch": {
@@ -1040,6 +1040,126 @@
       },
       "h10_target_pct": 20
     }
+  },
+  "consent_and_heartbeat": {
+    "case": "POST /v1/consent/grant and POST /v1/heartbeat end to end (H-05c): one member, catalog v1's one consent group. request = every statement the request ran: the signed pre-read (device), the replay probe when a body refusal is found before the batch ([guard, tombstone, tombstone]: never commits, 0/0), the one batch (grant: [guard, consentGrant, auditInsert, trim]; heartbeat: H-05b1's commitHeartbeat [guard, memberHeartbeatSlot, trim]), and any follow-up (a freeze's audit). batches counts D1 batches, aborted ones included.",
+    "consent_grant": {
+      "paths": {
+        "first_grant": {
+          "status": 200,
+          "batches": 1,
+          "request": {
+            "rows_read": 13,
+            "rows_written": 7
+          }
+        },
+        "regrant": {
+          "status": 200,
+          "batches": 1,
+          "request": {
+            "rows_read": 14,
+            "rows_written": 6
+          }
+        }
+      },
+      "refusals": {
+        "auth_replayed": {
+          "status": 401,
+          "batches": 1,
+          "request": {
+            "rows_read": 1,
+            "rows_written": 0
+          }
+        },
+        "unknown_consent_group": {
+          "status": 422,
+          "batches": 1,
+          "request": {
+            "rows_read": 1,
+            "rows_written": 0
+          }
+        },
+        "consent_version_mismatch": {
+          "status": 409,
+          "batches": 1,
+          "request": {
+            "rows_read": 1,
+            "rows_written": 0
+          }
+        },
+        "bad_request": {
+          "status": 400,
+          "batches": 1,
+          "request": {
+            "rows_read": 1,
+            "rows_written": 0
+          }
+        },
+        "query_string": {
+          "status": 400,
+          "batches": 0,
+          "request": {
+            "rows_read": 0,
+            "rows_written": 0
+          }
+        },
+        "guild_frozen": {
+          "status": 403,
+          "batches": 2,
+          "request": {
+            "rows_read": 1,
+            "rows_written": 4
+          }
+        }
+      }
+    },
+    "heartbeat": {
+      "paths": {
+        "free_slot": {
+          "status": 200,
+          "batches": 1,
+          "request": {
+            "rows_read": 21,
+            "rows_written": 6
+          }
+        },
+        "used_slot": {
+          "status": 200,
+          "batches": 1,
+          "request": {
+            "rows_read": 1,
+            "rows_written": 0
+          }
+        }
+      },
+      "refusals": {
+        "bad_request": {
+          "status": 400,
+          "batches": 1,
+          "request": {
+            "rows_read": 1,
+            "rows_written": 0
+          }
+        },
+        "guild_frozen_first_in_window": {
+          "status": 403,
+          "batches": 2,
+          "request": {
+            "rows_read": 1,
+            "rows_written": 4
+          }
+        },
+        "guild_frozen_repeat_in_window": {
+          "status": 403,
+          "batches": 2,
+          "request": {
+            "rows_read": 1,
+            "rows_written": 0
+          }
+        }
+      }
+    },
+    "note": "H-05c adds no day cap and no limiter bucket: attack_day (49,299) and the 701-write headroom are unchanged. A heartbeat shares the member's 15-minute slot with uploads (ruling R4), so it adds no writing request: at most 96 slots per member per day, and a used-slot heartbeat writes 0 rows; its free-slot path writes what uploads.paths.heartbeat_free_slot writes (the route adds only the signed pre-read). A consent grant is member activity behind a device key, priced here for H-10: one guarded batch per accepted grant, with no hub-side rate bound of its own (like the officer routes); a frozen guild's refused grants are audited once per distinct request (no per-window marker, which is for uploads and heartbeats)."
   },
   "limiter_at_caps": {
     "case": "worst cases at the new caps, one guild, one 15-minute window. Admissions: real routes (pre_read, reservation batch, state batch). Refusals: one aborted reservation batch, which D1 reports no meta for, so reservation is composed from the same counter statements, at the same state, with the limit lifted, up to the one that aborts; a refusal counts nothing (pre_read includes fixup 2's day counter read; lockout_audit is the once-a-day audit batch, measured). H-04d fixup 0: counter rows, so these do not grow with the cap (H-04d's count-based limiter read 1507 / 2014 / 503 / 12 here).",

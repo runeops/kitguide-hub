@@ -8,8 +8,8 @@
 //     device-key.ts's guardFirst (the replay probe: the guard row in a batch that always rolls back, writing nothing);
 //   * any `.query(` whose statement is not a string literal naming a SELECT in src/db/queries.ts;
 //   * a SIGNED_ROUTES handler that does not call signedBatch exactly once, directly or (H-05b2) through exactly one
-//     call of its named commit function in the same file, which itself calls signedBatch exactly once
-//     (DELEGATES: uploadShare -> commitUpload).
+//     call of its named commit function, which itself calls signedBatch exactly once (DELEGATES: uploadShare ->
+//     commitUpload; H-05c: postHeartbeat -> commitHeartbeat, both commit functions in src/routes/upload.ts).
 // test/integration/signed-routes.test.ts and oauth-start.test.ts check the same at run time.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -20,8 +20,13 @@ import { SIGNED_ROUTES } from "../../src/index.ts";
 import { ROOT, tempDir } from "../helpers.ts";
 
 const ALLOWED_BATCH = new Set(["src/auth/device-key.ts:signedBatch", "src/auth/device-key.ts:auditFrozenRefusal", "src/auth/device-key.ts:guardFirst", "src/auth/rate-limit.ts:reserveAttempts", "src/auth/rate-limit.ts:auditLockout", "src/routes/enroll.ts:beginOAuth", "src/routes/oauth-callback.ts:takeState", "src/routes/oauth-callback.ts:commitCallback", "src/routes/pair.ts:commitPair"]);
-/** H-05b2: a mounted handler that writes through one named commit function (in its own file) instead of signedBatch. */
-const DELEGATES: Readonly<Record<string, string>> = { uploadShare: "commitUpload" };
+/**
+ * H-05b2: a mounted handler that writes through one named commit function instead of signedBatch: handler -> the
+ * commit function's file and name. H-05c: the heartbeat route (src/routes/heartbeat.ts) mounts commitHeartbeat from
+ * src/routes/upload.ts unchanged.
+ */
+const DELEGATES: Readonly<Record<string, string>> = { uploadShare: "src/routes/upload.ts:commitUpload", postHeartbeat: "src/routes/upload.ts:commitHeartbeat" };
+const delegateName = (d: string): string => d.slice(d.indexOf(":") + 1);
 const SELECTS = new Set(Object.entries(QUERIES).filter(([, q]) => q.sql.startsWith("SELECT ")).map(([n]) => n));
 
 const enclosingFunction = (n: ts.Node): string => {
@@ -37,7 +42,7 @@ export function scan(root: string, files: readonly string[]): { findings: string
   const findings: string[] = [];
   const signedBatchCalls = new Map<string, number>();
   const delegateCalls = new Map<string, number>();
-  const delegates = new Set(Object.values(DELEGATES));
+  const delegates = new Set(Object.values(DELEGATES).map(delegateName));
   for (const rel of files) {
     const sf = ts.createSourceFile(rel, readFileSync(join(root, rel), "utf8"), ts.ScriptTarget.ES2024, true);
     const at = (n: ts.Node) => `${rel}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
@@ -89,12 +94,12 @@ describe("signed routes write only through signedBatch", () => {
         expect([h, hits.map(([, c]) => c)]).toEqual([h, [1]]);
         continue;
       }
-      // The handler: no signedBatch of its own, exactly one call of its delegate, in one file; the delegate: one signedBatch.
+      // The handler: no signedBatch of its own, exactly one call of its delegate, in one file; the delegate (in its
+      // named file): one signedBatch.
       expect([h, hits]).toEqual([h, []]);
-      const via = [...delegateCalls].filter(([k]) => k.startsWith("src/routes/") && k.endsWith(`:${h}->${d}`));
+      const via = [...delegateCalls].filter(([k]) => k.startsWith("src/routes/") && k.endsWith(`:${h}->${delegateName(d)}`));
       expect([h, via.map(([, c]) => c)]).toEqual([h, [1]]);
-      const file = via[0]?.[0].split(":")[0] ?? "";
-      expect([d, [...signedBatchCalls].filter(([k]) => k === `${file}:${d}`).map(([, c]) => c)]).toEqual([d, [1]]);
+      expect([d, [...signedBatchCalls].filter(([k]) => k === d).map(([, c]) => c)]).toEqual([d, [1]]);
     }
   });
 

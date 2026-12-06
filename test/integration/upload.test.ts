@@ -218,7 +218,7 @@ describe("body cap: the catalog's max_bytes on this route only", () => {
     expect(SIGNED_BODY_LIMIT).toBe(4096);
     const g = await seedGuild(hub);
     const others = Object.entries({ ...SIGNED_ROUTES, ...PAIR_ROUTES }).filter(([p]) => p !== UPLOAD);
-    expect(others.map(([p]) => p).sort()).toEqual(["/v1/admin/approve", "/v1/admin/invites", "/v1/devices/pair"]);
+    expect(others.map(([p]) => p).sort()).toEqual(["/v1/admin/approve", "/v1/admin/invites", "/v1/consent/grant", "/v1/devices/pair", "/v1/heartbeat"]);
     for (const [path, [method]] of others) {
       const res = await hub.signed(g.owner.device, g.guildId, method, path, undefined, { rawBody: " ".repeat(SIGNED_BODY_LIMIT + 1) });
       expect([path, ...(await out(res))]).toEqual([path, 413, { ok: false, error: "body_too_large" }]);

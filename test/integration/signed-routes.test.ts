@@ -1,4 +1,4 @@
-// W1 at run time (H-04b acceptance 1): every mounted signed write route makes exactly one state-changing D1
+// W1 at run time (H-04b acceptance 1; H-05c adds the consent grant and the heartbeat): every mounted signed write route makes exactly one state-changing D1
 // batch, in which only declared replay-class statements (REPLAY_STATEMENTS: the upload's device mark) may precede the
 // guard (requestNonceInsert), and whose last statement is the trim; everything outside that batch is a SELECT. The only second batch is the documented freeze-refusal audit, after the guard aborted.
 // Also the /v1 router: methods, unknown paths, fail-closed dependencies, and security headers.
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { REPLAY_STATEMENTS } from "../../src/auth/device-key.ts";
 import { QUERIES } from "../../src/db/queries.ts";
+import { UPLOAD_SLOT_MS } from "../../src/routes/upload.ts";
 import worker, { handle, SIGNED_ROUTES } from "../../src/index.ts";
 import { ROOT } from "../helpers.ts";
 import { addPending, HOST, openHub, recordingD1, seedGuild, type Hub, type Seeded } from "../helpers-hub.ts";
@@ -30,6 +31,13 @@ const FIXTURES: Record<string, () => Promise<unknown>> = {
     doc.generated_at = new Date(hub.now).toISOString();
     for (const s of doc.sections) s.observed_at = doc.generated_at;
     return doc;
+  },
+  // H-05c: the owner's own grant at the current catalog versions (a re-grant after the upload fixture's seeded row).
+  "/v1/consent/grant": () => Promise.resolve({ consent_group: "addons.inventory", catalog_version: 1, section_version: 1 }),
+  // H-05c: an empty body; the clock moves past the upload fixture's slot so the heartbeat takes a free slot (a real write).
+  "/v1/heartbeat": () => {
+    hub.now += UPLOAD_SLOT_MS;
+    return Promise.resolve(undefined);
   },
 };
 

@@ -101,11 +101,11 @@ export const AUDIT_ACTIONS = [
   "pair_budget_exhausted",
 ] as const;
 /**
- * Signed-write action kinds (H-04b; request_nonce.action). Their guard requirements live in
- * src/auth/device-key.ts SIGNED_ACTIONS. self_forget (H-07) and unfreeze (H-08) have no route yet; nor have upload
- * (H-05b1's commitUpload, mounted by H-05b2) and heartbeat (H-05b1's commitHeartbeat, mounted by H-05c).
+ * Signed-write action kinds (H-04b; request_nonce.action, a code_enum: a new kind needs no migration). Their guard
+ * requirements live in src/auth/device-key.ts SIGNED_ACTIONS. self_forget (H-07) and unfreeze (H-08) have no route
+ * yet. upload is POST /v1/upload (H-05b2), heartbeat POST /v1/heartbeat and consent_grant POST /v1/consent/grant (H-05c).
  */
-export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat"] as const;
+export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat", "consent_grant"] as const;
 /** Allowed signer statuses for a signed write (request_nonce.member_statuses): statuses joined by "_". */
 export const MEMBER_STATUS_SETS = ["active", "active_pending_suspended", "active_pending"] as const;
 /** guard_policy rows (member migrations 0003 to 0007): one per trigger family, versioned. */

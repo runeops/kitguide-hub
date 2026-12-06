@@ -210,6 +210,7 @@ describe("budget rows", () => {
     const pairs = await measurePairs();
     const deviceMe = await measureDeviceMe();
     const uploads = await measureUploads();
+    const consentHeartbeat = await measureConsentAndHeartbeatRoutes();
     const limiter = await measureLimiterAtCaps();
     const attackDay = await measureAttackDay(limiter);
     const doc = {
@@ -223,6 +224,7 @@ describe("budget rows", () => {
       device_pairs: pairs,
       device_me: deviceMe,
       uploads,
+      consent_and_heartbeat: consentHeartbeat,
       limiter_at_caps: limiter,
       attack_day: attackDay,
     };
@@ -255,6 +257,20 @@ describe("budget rows", () => {
     expect(uploads.paths.heartbeat_used_slot.request).toEqual({ rows_read: 0, rows_written: 0 });
     expect(uploads.refusals.heartbeat_frozen_repeat_in_slot.request.rows_written).toBe(0);
     console.log(`budget-rows: freeze audits: heartbeat first in slot ${String(uploads.freeze_audits.heartbeat_rows_written_first_in_slot)}, repeat ${String(uploads.freeze_audits.heartbeat_rows_written_repeat_in_slot)}; upload first in window ${String(uploads.freeze_audits.upload_rows_written_first_in_window)}, repeat ${String(uploads.freeze_audits.upload_rows_written_repeat_in_window)}; per device/day (uploads and heartbeats) ${JSON.stringify(uploads.freeze_audits.per_device_per_day_uploads_and_heartbeats)}`);
+    // H-05c: both routes priced end to end. The heartbeat route adds only the signed pre-read to commitHeartbeat: a free
+    // slot writes exactly what the commit path writes, a used slot writes 0 (rulings F1/F2), and its frozen refusals
+    // share the upload's per-device, per-window audit (4 rows, then 0). The grant writes one guarded batch; every
+    // refusal writes 0 but a frozen guild's once-per-request audit.
+    const ch = consentHeartbeat;
+    console.log(`budget-rows: POST /v1/consent/grant: ${Object.entries({ ...ch.consent_grant.paths, ...ch.consent_grant.refusals }).map(([k, v]) => `${k} ${JSON.stringify(v.request)}`).join(", ")}`);
+    console.log(`budget-rows: POST /v1/heartbeat: ${Object.entries({ ...ch.heartbeat.paths, ...ch.heartbeat.refusals }).map(([k, v]) => `${k} ${JSON.stringify(v.request)}`).join(", ")}`);
+    expect(ch.heartbeat.paths.free_slot.request.rows_written).toBe(uploads.paths.heartbeat_free_slot.request.rows_written);
+    expect(ch.heartbeat.paths.used_slot.request.rows_written).toBe(0);
+    for (const [k, v] of Object.entries(ch.heartbeat.refusals)) expect([k, v.request.rows_written]).toEqual([k, k === "guild_frozen_first_in_window" ? 4 : 0]);
+    for (const [k, v] of Object.entries(ch.consent_grant.refusals)) expect([k, v.request.rows_written]).toEqual([k, k === "guild_frozen" ? 4 : 0]);
+    for (const [k, v] of Object.entries({ ...ch.consent_grant.paths, ...ch.heartbeat.paths })) expect([k, v.batches]).toEqual([k, 1]);
+    // No new day cap or limiter bucket: the attack day stays 49,299 rows written.
+    expect(attackDay.every_day_cap_at_worst_path.rows_written).toBe(49_299);
     console.log(`budget-rows: devices/me: active ${JSON.stringify(deviceMe.active)}, revoked ${JSON.stringify(deviceMe.revoked)}`);
     expect(deviceMe.active.rows_written + deviceMe.revoked.rows_written).toBe(0);
     // H-04e fixup 2 (Kitguide Lead rulings 2026-12-03 9:59 PM CT: pair_day 75; every day cap at its worst path): every
@@ -372,8 +388,8 @@ async function measureSignedWrites() {
 // ---- uploads (H-05b1): rows per commitUpload / commitHeartbeat path (Kitguide Lead ruling R3: measurement only) ----
 
 /**
- * One member uploading one section (catalog v1 has one kind), path by path, through the unmounted commitUpload and
- * commitHeartbeat on a recording D1. Steady state: each later write comes 16 minutes after the one before, so its
+ * One member uploading one section (catalog v1 has one kind), path by path, through commitUpload and commitHeartbeat
+ * (mounted by POST /v1/upload and, H-05c, POST /v1/heartbeat) on a recording D1. Steady state: each later write comes 16 minutes after the one before, so its
  * batch trims the previous nonce row. D1 reports no meta for an aborted batch, and an abort rolls every write back:
  * a refusal's batch is recorded as 0/0 and only its follow-up statements (the throttle's slot read, a freeze's audit)
  * are counted.
@@ -441,7 +457,7 @@ async function measureUploads() {
     const pct = (rows: number) => Math.round((rows * perDay * 10_000) / H10.free_rows_written) / 100;
     const at = (rows: number) => ({ rows_written_per_upload: rows, rows_written_per_day: rows * perDay, share_of_free_rows_written_pct: pct(rows), arithmetic: `${H10.members} members x ${H10.writes_per_member_per_day} slots/day x ${rows} rows = ${rows * perDay} rows written = ${pct(rows)}% of ${H10.free_rows_written}` });
     return {
-      case: "one member, one section (catalog v1 has one kind), through commitUpload / commitHeartbeat (commitUpload is mounted by POST /v1/upload, measured end to end in `route`; the heartbeat route is H-05c's). batch: the one signedBatch [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim] (H-05b2 fixup 2: the device mark, a declared replay statement, precedes the guard; heartbeat: [guard, memberHeartbeatSlot, trim]); steady state trims the previous write's nonce row. Refusals: the aborted batch writes nothing and D1 reports no meta for it (0/0); follow_up is the throttle's slot read or a freeze's refusal audit",
+      case: "one member, one section (catalog v1 has one kind), through commitUpload / commitHeartbeat (commitUpload is mounted by POST /v1/upload, measured end to end in `route`; the heartbeat is mounted by H-05c's POST /v1/heartbeat, measured end to end in consent_and_heartbeat). batch: the one signedBatch [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim] (H-05b2 fixup 2: the device mark, a declared replay statement, precedes the guard; heartbeat: [guard, memberHeartbeatSlot, trim]); steady state trims the previous write's nonce row. Refusals: the aborted batch writes nothing and D1 reports no meta for it (0/0); follow_up is the throttle's slot read or a freeze's refusal audit",
       paths,
       refusals: { upload_throttled, consent_required, auth_replayed_below_mark, guild_frozen, guild_frozen_repeat_in_window, heartbeat_frozen_first_in_slot, heartbeat_frozen_repeat_in_slot },
       route,
@@ -547,6 +563,79 @@ async function measureUploadRoute() {
       case: "POST /v1/upload end to end (H-05b2): one member, the valid fixture share (one section). request = every statement the request ran: pre-reads (device, guild, member), the replay probe when a refusal is found before the batch ([deviceUploadMark, guard, tombstone, tombstone]: replays first, never commits: 0/0), the upload batch (the same replay prefix: [deviceUploadMark, guard, ...]), and any follow-up (the throttle's slot read, a freeze's audit). batches counts D1 batches, aborted ones included.",
       paths: { first_upload, stored, kept_newer, stored_after_20_expired_nonces },
       refusals: { auth_replayed, auth_replayed_invalid_document, guild_closed, guild_frozen_first_in_window, guild_frozen_repeat_in_window, member_pending, invalid_share, future_stamp, consent_required, upload_throttled, body_too_large },
+    };
+  } finally {
+    await hub.dispose();
+  }
+}
+
+// ---- POST /v1/consent/grant and POST /v1/heartbeat (H-05c): rows per request through the mounted routes ----
+
+/**
+ * One member through the two H-05c routes on a recording D1, path by path: the signed pre-read (device), the replay
+ * probe when a refusal is found before the batch (never commits: 0/0), the one guarded batch, and any follow-up (a
+ * freeze's audit). Steady state: each accepted write comes 16 minutes after the last, so its batch trims that write's
+ * expired nonce row.
+ */
+async function measureConsentAndHeartbeatRoutes() {
+  const hub = await openHub();
+  try {
+    hub.now = T0;
+    const g = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    const valid = JSON.parse(readFileSync(join(ROOT, "formats/guildhub/v1/fixtures/valid/share.json"), "utf8")) as { generated_at: string; sections: { observed_at: string }[] };
+    const doc = () => {
+      const d = structuredClone(valid);
+      d.generated_at = new Date(hub.now).toISOString();
+      for (const s of d.sections) s.observed_at = d.generated_at;
+      return d;
+    };
+    const run = async (want: number, req: Request) => {
+      const rec = recordingD1(hub.d1.members);
+      const res = await hub.call(req, rec.db);
+      expect(res.status).toBe(want);
+      const batches = [...new Set(rec.log.map((r) => r.batch).filter((b): b is number => b !== null))];
+      return { status: res.status, batches: batches.length, request: sum(rec.log) };
+    };
+    const body = { consent_group: "addons.inventory", catalog_version: 1, section_version: 1 };
+    const grant = (b: unknown = body, path = "/v1/consent/grant") => hub.sign(m.device, g.guildId, "POST", path, b);
+    const beat = (opts = {}) => hub.sign(m.device, g.guildId, "POST", "/v1/heartbeat", undefined, opts);
+    expect((await hub.call(await beat())).status).toBe(200); // leaves the nonce row the next write trims
+    hub.now += 16 * MIN;
+    const firstReq = await grant();
+    const replayCopy = firstReq.clone();
+    const first_grant = await run(200, firstReq);
+    const auth_replayed = await run(401, replayCopy);
+    const unknown_consent_group = await run(422, await grant({ ...body, consent_group: "addons.nope" }));
+    const consent_version_mismatch = await run(409, await grant({ ...body, section_version: 2 }));
+    const bad_request = await run(400, await grant({ ...body, extra: 1 }));
+    const query_string = await run(400, await grant(body, "/v1/consent/grant?x"));
+    hub.now += 16 * MIN;
+    const regrant = await run(200, await grant());
+    hub.now += 16 * MIN;
+    expect((await hub.call(await hub.sign(m.device, g.guildId, "POST", "/v1/upload", doc()))).status).toBe(200);
+    hub.now += 16 * MIN;
+    const free_slot = await run(200, await beat());
+    hub.now += 2 * MIN;
+    const used_slot = await run(200, await beat());
+    const heartbeat_bad_request = await run(400, await beat({ rawBody: "{}" }));
+    await hub.raw("UPDATE guild SET status = 'frozen' WHERE guild_id = ?", g.guildId);
+    hub.now = (Math.floor(hub.now / UPLOAD_SLOT_MS) + 1) * UPLOAD_SLOT_MS;
+    const guild_frozen_first_in_window = await run(403, await beat());
+    hub.now += MIN;
+    const guild_frozen_repeat_in_window = await run(403, await beat());
+    const guild_frozen = await run(403, await grant());
+    return {
+      case: "POST /v1/consent/grant and POST /v1/heartbeat end to end (H-05c): one member, catalog v1's one consent group. request = every statement the request ran: the signed pre-read (device), the replay probe when a body refusal is found before the batch ([guard, tombstone, tombstone]: never commits, 0/0), the one batch (grant: [guard, consentGrant, auditInsert, trim]; heartbeat: H-05b1's commitHeartbeat [guard, memberHeartbeatSlot, trim]), and any follow-up (a freeze's audit). batches counts D1 batches, aborted ones included.",
+      consent_grant: {
+        paths: { first_grant, regrant },
+        refusals: { auth_replayed, unknown_consent_group, consent_version_mismatch, bad_request, query_string, guild_frozen },
+      },
+      heartbeat: {
+        paths: { free_slot, used_slot },
+        refusals: { bad_request: heartbeat_bad_request, guild_frozen_first_in_window, guild_frozen_repeat_in_window },
+      },
+      note: "H-05c adds no day cap and no limiter bucket: attack_day (49,299) and the 701-write headroom are unchanged. A heartbeat shares the member's 15-minute slot with uploads (ruling R4), so it adds no writing request: at most 96 slots per member per day, and a used-slot heartbeat writes 0 rows; its free-slot path writes what uploads.paths.heartbeat_free_slot writes (the route adds only the signed pre-read). A consent grant is member activity behind a device key, priced here for H-10: one guarded batch per accepted grant, with no hub-side rate bound of its own (like the officer routes); a frozen guild's refused grants are audited once per distinct request (no per-window marker, which is for uploads and heartbeats).",
     };
   } finally {
     await hub.dispose();

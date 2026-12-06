@@ -10,6 +10,9 @@
 // H-05b2 acceptance 7: across the upload paths (success, kept_newer, invalid document, future stamp, consent, throttle,
 // guard, freeze, replay, internal error), the request body is never logged and no document value reaches an error, a
 // header, the audit or any table but section; refusals carry codes and JSON Pointers only.
+// H-05c: across the consent grant and heartbeat paths (success, re-grant replay, unknown group, stale version, bad
+// body, query string, guard, freeze, no-op, internal error), no request value, device id, signature or key reaches a
+// log, an error, a header, the audit or any table; refusals are bare codes.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { toHex } from "../../src/crypto/encoding.ts";
 import { QUERIES } from "../../src/db/queries.ts";
@@ -293,6 +296,76 @@ describe("no leaks across the signed-write paths", () => {
     const section = JSON.stringify((await hub.d1.members.prepare("SELECT body FROM section WHERE guild_id = ?").bind(g.guildId).all()).results);
     expect(findLeaks([section], families)).toEqual(families);
     expect(findLeaks([await dumpMembersExcept("section")], needles)).toEqual([]);
+  });
+
+  it("H-05c consent grant and heartbeat: logs nothing; no response, header, audit row or table holds a body or query value, a device id, a signature or a key; errors are bare codes", async () => {
+    const logged: string[] = [];
+    const spies = [
+      ...(["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(" ")))),
+      vi.spyOn(process.stdout, "write").mockImplementation((c: string | Uint8Array) => (logged.push(String(c)), true)),
+      vi.spyOn(process.stderr, "write").mockImplementation((c: string | Uint8Array) => (logged.push(String(c)), true)),
+    ];
+    // Synthetic, distinctive request values: none may reach a log, an error, a header, the audit or any table.
+    const probes = ["leakprobe.group.alpha", "leakprobe-field-beta", "leakprobe-value-gamma", "leakprobe-query-delta", "leakprobe-heartbeat-body"];
+    const outputs: string[] = [];
+    const statuses: number[] = [];
+    const signatures: string[] = [];
+    const saved = hub.now;
+    let g: Awaited<ReturnType<typeof seedGuild>>;
+    let frozen: Awaited<ReturnType<typeof seedGuild>>;
+    let m: Awaited<ReturnType<typeof addMember>>;
+    let f: Awaited<ReturnType<typeof addMember>>;
+    try {
+      g = await seedGuild(hub);
+      frozen = await seedGuild(hub, "frozen");
+      m = await addMember(hub, g.guildId);
+      f = await addMember(hub, frozen.guildId);
+      const s = await addMember(hub, g.guildId, "member", "suspended");
+      const keep = async (req: Request, db?: Parameters<Hub["call"]>[1]) => {
+        signatures.push(req.headers.get("Kitguide-Signature") ?? "");
+        const res = await hub.call(req, db);
+        statuses.push(res.status);
+        outputs.push(await res.text(), JSON.stringify([...res.headers.entries()]));
+      };
+      const grant = (who: typeof m, body: unknown, gid = g.guildId, path = "/v1/consent/grant") => hub.sign(who.device, gid, "POST", path, body);
+      const beat = (who: typeof m, gid = g.guildId, opts = {}) => hub.sign(who.device, gid, "POST", "/v1/heartbeat", undefined, opts);
+      const ok = { consent_group: "addons.inventory", catalog_version: 1, section_version: 1 };
+      const first = await grant(m, ok);
+      const copy = first.clone();
+      await keep(first); // 200 granted
+      await keep(copy); // 401 auth_replayed
+      await keep(await grant(m, { ...ok, consent_group: probes[0] })); // 422 unknown_consent_group
+      await keep(await grant(m, { ...ok, catalog_version: 2 })); // 409 consent_version_mismatch
+      await keep(await grant(m, { ...ok, [probes[1] ?? ""]: probes[2] })); // 400 bad_request
+      await keep(await grant(m, ok, g.guildId, `/v1/consent/grant?q=${probes[3] ?? ""}`)); // 400 bad_request (query)
+      await keep(await grant(s, ok)); // 403 member_suspended
+      await keep(await grant(f, ok, frozen.guildId)); // 403 guild_frozen (audited)
+      await keep(await grant(m, ok), recordingD1(hub.d1.members, () => Promise.reject(new Error(`boom ${m.device.deviceId} ${hub.secrets.HUB_LOOKUP_KEY}`))).db); // 500
+      await keep(await beat(m)); // 200 slot taken
+      await keep(await beat(m)); // 200 no-op
+      await keep(await beat(m, g.guildId, { rawBody: probes[4] })); // 400 bad_request
+      await keep(await hub.sign(m.device, g.guildId, "POST", `/v1/heartbeat?${probes[3] ?? ""}`)); // 400 bad_request (query)
+      await keep(await beat(f, frozen.guildId)); // 403 guild_frozen (audited once per window)
+      await keep(await beat(s)); // 403 member_suspended
+      hub.now += 16 * 60_000;
+      await keep(await beat(m), recordingD1(hub.d1.members, () => Promise.reject(new Error(`boom ${probes[4] ?? ""}`))).db); // 500
+    } finally {
+      for (const sp of spies) sp.mockRestore();
+      hub.now = saved;
+    }
+    expect(statuses).toEqual([200, 401, 422, 409, 400, 400, 403, 403, 500, 200, 200, 400, 400, 403, 403, 500]);
+    const needles = [...probes, m.device.deviceId, f.device.deviceId, toHex(m.device.publicKey), Buffer.from(m.device.publicKey).toString("base64url"), ...signatures, ...Object.values(hub.secrets)];
+    expect(logged).toEqual([]);
+    expect(findLeaks(outputs, needles)).toEqual([]);
+    for (const r of outputs.filter((x) => x.startsWith('{"ok":false'))) expect(r).toMatch(/^\{"ok":false,"error":"[a-z_]+"\}$/);
+    // Successes carry only catalog values, the hub's clock reading and the slot flag.
+    for (const r of outputs.filter((x) => x.startsWith('{"ok":true'))) expect(r).toMatch(/^\{"ok":true,("consent_group":"addons\.inventory","audience":"guild","catalog_version":1,"section_version":1,"granted_at":[0-9]+|"slot_taken":(true|false))\}$/);
+    const audit = JSON.stringify((await hub.d1.members.prepare("SELECT * FROM audit WHERE guild_id IN (?, ?)").bind(g.guildId, frozen.guildId).all()).results);
+    expect(audit).toContain("consent_grant");
+    expect(audit).toContain("frozen_write_refused");
+    expect(findLeaks([audit], needles)).toEqual([]);
+    // Stored rows: the device's own row holds its id and key, by design; nothing else may (probes, keys, signatures).
+    expect(findLeaks([await dumpMembers()], [...probes, ...signatures, ...Object.values(hub.secrets)])).toEqual([]);
   });
 
   it("the leak finder finds a planted leak (the check is not vacuous)", () => {

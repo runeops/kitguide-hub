@@ -47,7 +47,7 @@
 // "stored" when the row now holds this upload's stamp, "kept_newer" when a strictly newer row stayed (its body, hash,
 // stamp and received_at unchanged, its expiry refreshed), and in both cases the expiry actually stored.
 //
-// commitHeartbeat (mounted by H-05c) runs [guard, memberHeartbeatSlot, trim]: in a free slot the slot's trigger
+// commitHeartbeat (mounted by H-05c's POST /v1/heartbeat, src/routes/heartbeat.ts) runs [guard, memberHeartbeatSlot, trim]: in a free slot the slot's trigger
 // refreshes the member's live, covered sections. In a used slot the throttle trigger aborts the whole batch, its replay
 // row included, so it writes ZERO rows, and commitHeartbeat answers that one refusal (upload_throttled) as a no-op
 // success, false: never an error or 429, no pre-read (Kitguide Lead rulings R4, F1, F2, 2026-12-04). The heartbeat has
@@ -209,7 +209,7 @@ export function slotRefusalMarker(keys: HubKeys, signer: Signer, now: number): R
 }
 
 /**
- * Heartbeat (ruling R4; mounted by H-05c): take the member's slot if it is free (ended, or 0: never taken), which
+ * Heartbeat (ruling R4; mounted by H-05c's POST /v1/heartbeat): take the member's slot if it is free (ended, or 0: never taken), which
  * refreshes their live, covered sections, and return true. In a used slot the batch is refused and rolled back (zero
  * rows written) and this returns false: a no-op success (rulings F1, F2). Throws HttpError for the guard's codes
  * (auth_replayed, auth_invalid, guild_frozen, ...); any other error propagates (500).
