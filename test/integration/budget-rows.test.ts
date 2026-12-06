@@ -228,6 +228,7 @@ describe("budget rows", () => {
     }
     const uploads = await measureUploads();
     const consentHeartbeat = await measureConsentAndHeartbeatRoutes();
+    const consentRevoke = await measureConsentRevoke();
     const limiter = await measureLimiterAtCaps();
     const attackDay = await measureAttackDay(limiter);
     const doc = {
@@ -244,6 +245,7 @@ describe("budget rows", () => {
       guild_addons: guildAddons,
       uploads,
       consent_and_heartbeat: consentHeartbeat,
+      consent_revoke: consentRevoke,
       limiter_at_caps: limiter,
       attack_day: attackDay,
     };
@@ -288,6 +290,15 @@ describe("budget rows", () => {
     for (const [k, v] of Object.entries(ch.heartbeat.refusals)) expect([k, v.request.rows_written]).toEqual([k, k === "guild_frozen_first_in_window" ? 4 : 0]);
     for (const [k, v] of Object.entries(ch.consent_grant.refusals)) expect([k, v.request.rows_written]).toEqual([k, k === "guild_frozen" ? 4 : 0]);
     for (const [k, v] of Object.entries({ ...ch.consent_grant.paths, ...ch.heartbeat.paths })) expect([k, v.batches]).toEqual([k, 1]);
+    // H-07a: the revoke is one guarded batch on the members D1 and, after it commits, one forget_log append (the same
+    // rows as forget_log.appendForgetEvent). Every other path writes 0 rows to either D1 but a frozen guild's
+    // once-per-request audit (4), and none appends to forget_log.
+    const cr = consentRevoke;
+    console.log(`budget-rows: POST /v1/consent/revoke: ${Object.entries({ ...cr.paths, ...cr.refusals }).map(([k, v]) => `${k} ${JSON.stringify(v.request)} forget_log ${JSON.stringify(v.forget_log)}`).join(", ")}`);
+    expect(cr.paths.first_revoke.forget_log).toEqual({ rows_read: statements["forget_log.appendForgetEvent"]?.rows_read, rows_written: statements["forget_log.appendForgetEvent"]?.rows_written });
+    expect(cr.paths.first_revoke.batches).toBe(1);
+    expect(cr.paths.already_revoked.request.rows_written).toBe(0);
+    for (const [k, v] of Object.entries({ ...cr.refusals, already_revoked: cr.paths.already_revoked })) expect([k, v.request.rows_written, v.forget_log.rows_written]).toEqual([k, k === "guild_frozen" ? 4 : 0, 0]);
     // No new day cap or limiter bucket: the attack day stays 49,299 rows written.
     expect(attackDay.every_day_cap_at_worst_path.rows_written).toBe(49_299);
     console.log(`budget-rows: devices/me: active ${JSON.stringify(deviceMe.active)}, revoked ${JSON.stringify(deviceMe.revoked)}`);
@@ -661,6 +672,58 @@ async function measureConsentAndHeartbeatRoutes() {
         refusals: { bad_request: heartbeat_bad_request, guild_frozen_first_in_window, guild_frozen_repeat_in_window },
       },
       note: "H-05c adds no day cap and no limiter bucket: attack_day (49,299) and the 701-write headroom are unchanged. A heartbeat shares the member's 15-minute slot with uploads (ruling R4), so it adds no writing request: at most 96 slots per member per day, and a used-slot heartbeat writes 0 rows; its free-slot path writes what uploads.paths.heartbeat_free_slot writes (the route adds only the signed pre-read). A consent grant is member activity behind a device key, priced here for H-10: one guarded batch per accepted grant, with no hub-side rate bound of its own (like the officer routes); a frozen guild's refused grants are audited once per distinct request (no per-window marker, which is for uploads and heartbeats).",
+    };
+  } finally {
+    await hub.dispose();
+  }
+}
+
+// ---- POST /v1/consent/revoke (H-07a): rows per request on both D1s, through the mounted route ----
+
+/**
+ * One member with one live, covered section (granted and uploaded through the routes), on recording D1s for the
+ * members D1 and the forget_log D1, path by path. Steady state: the revoke comes 16 minutes after the member's last
+ * write, so its batch trims that write's expired nonce row.
+ */
+async function measureConsentRevoke() {
+  const hub = await openHub();
+  try {
+    hub.now = T0;
+    const g = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    const valid = JSON.parse(readFileSync(join(ROOT, "formats/guildhub/v1/fixtures/valid/share.json"), "utf8")) as { generated_at: string; sections: { observed_at: string }[] };
+    const doc = structuredClone(valid);
+    doc.generated_at = new Date(hub.now).toISOString();
+    for (const s of doc.sections) s.observed_at = doc.generated_at;
+    const body = { consent_group: "addons.inventory", catalog_version: 1, section_version: 1 };
+    const sign = (who = m, b: unknown = body, path = "/v1/consent/revoke") => hub.sign(who.device, g.guildId, "POST", path, b);
+    const run = async (want: number, req: Request) => {
+      const rec = recordingD1(hub.d1.members);
+      const fl = recordingD1(hub.d1.forgetLog);
+      const res = await hub.call(req, rec.db, fl.db);
+      expect(res.status).toBe(want);
+      const batches = [...new Set(rec.log.map((r) => r.batch).filter((b): b is number => b !== null))];
+      return { status: res.status, batches: batches.length, request: sum(rec.log), forget_log: sum(fl.log) };
+    };
+    expect((await hub.call(await sign(m, body, "/v1/consent/grant"))).status).toBe(200);
+    expect((await hub.call(await hub.sign(m.device, g.guildId, "POST", "/v1/upload", doc))).status).toBe(200);
+    hub.now += 16 * MIN;
+    const firstReq = await sign();
+    const replayCopy = firstReq.clone();
+    const first_revoke = await run(200, firstReq);
+    const auth_replayed = await run(401, replayCopy);
+    const already_revoked = await run(200, await sign());
+    const never = await addMember(hub, g.guildId);
+    const consent_not_granted = await run(404, await sign(never));
+    const unknown_consent_group = await run(422, await sign(m, { ...body, consent_group: "addons.nope" }));
+    const bad_request = await run(400, await sign(m, { ...body, extra: 1 }));
+    await hub.raw("UPDATE guild SET status = 'frozen' WHERE guild_id = ?", g.guildId);
+    const guild_frozen = await run(403, await sign());
+    return {
+      case: "POST /v1/consent/revoke end to end (H-07a): one member with one live, covered section (catalog v1's one consent group). request = every members-D1 statement the request ran: the signed pre-read (device), the consent pre-read (consentList), the replay probe when a refusal, a never-granted group or an already-revoked one is answered before the batch ([guard, tombstone, tombstone]: never commits, 0/0), the one batch [guard, consentRevoke (member migration 0002's trigger deletes the group's section in the same statement), auditInsert, trim], and any follow-up (a freeze's audit). forget_log = the forget_log D1's statements: the one append after the batch commits, on the success path only. batches counts members-D1 batches, aborted ones included.",
+      paths: { first_revoke, already_revoked },
+      refusals: { auth_replayed, consent_not_granted, unknown_consent_group, bad_request, guild_frozen },
+      note: "H-07a adds no day cap and no limiter bucket: attack_day (49,299) is unchanged. A revoke is member activity behind a device key, like the grant: one guarded batch plus one forget_log append per accepted revoke, and a revoke needs an active consent, so each accepted revoke follows an accepted grant. A second revoke of the same group is a 200 no-op that writes nothing to either D1.",
     };
   } finally {
     await hub.dispose();

@@ -1,7 +1,8 @@
-// Worker entry (H-01; H-04b mounts the signed /v1 routes (H-05b2 adds the upload, H-05c the consent grant and the heartbeat), H-04c the OAuth start routes, H-04d the OAuth callback, H-06a GET /v1/me, H-06b GET /v1/guild/addons). Router, security
+// Worker entry (H-01; H-04b mounts the signed /v1 routes (H-05b2 adds the upload, H-05c the consent grant and the heartbeat, H-07a the consent revoke), H-04c the OAuth start routes, H-04d the OAuth callback, H-06a GET /v1/me, H-06b GET /v1/guild/addons). Router, security
 // headers, JSON error shape. /health and /discord/interactions read no env, secrets or clock. A /v1 route gets its
-// dependencies from `deps.hub()`, built only when one is hit: the members binding, the one real clock and the one
-// outbound fetch (src/runtime.ts), the keys and the Discord IdP; a missing binding, key or Discord secret answers
+// dependencies from `deps.hub()`, built only when one is hit: the members binding (and, H-07a, the forget_log binding
+// when present), the one real clock and the one outbound fetch (src/runtime.ts), the keys and the Discord IdP; a
+// missing binding, key or Discord secret answers
 // 503 before any read or write. Nothing here logs; every error is a stable code ({"ok":false,"error":"<code>"}),
 // never a message or a request value.
 import { handleInteraction } from "../discord/index.ts";
@@ -14,7 +15,7 @@ import { Tenant } from "./db/tenant.ts";
 import type { Env } from "./env.ts";
 import { error, failClosed, json } from "./http.ts";
 import { approveMember, createInvite } from "./routes/admin.ts";
-import { grantConsent } from "./routes/consent.ts";
+import { grantConsent, revokeConsent } from "./routes/consent.ts";
 import type { HubDeps, HubRoute } from "./routes/deps.ts";
 import { startEnroll, startLogin } from "./routes/enroll.ts";
 import { oauthCallback } from "./routes/oauth-callback.ts";
@@ -44,10 +45,12 @@ export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>
   "/v1/admin/approve": ["POST", approveMember],
   /** H-05b2: a guildhub-share upload through H-05b1's commitUpload (body cap: the catalog's max_bytes, not SIGNED_BODY_LIMIT). */
   "/v1/upload": ["POST", uploadShare],
-  /** H-05c: the signer's own share consent for one catalog group at the current versions (revoke is H-07's). */
+  /** H-05c: the signer's own share consent for one catalog group at the current versions (H-07a adds the revoke). */
   "/v1/consent/grant": ["POST", grantConsent],
   /** H-05c: H-05b1's commitHeartbeat; shares the member's 15-minute slot with uploads; a used slot is a 200 no-op. */
   "/v1/heartbeat": ["POST", postHeartbeat],
+  /** H-07a: turn the signer's own consent group off (its sections go with it), then one forget_log event. */
+  "/v1/consent/revoke": ["POST", revokeConsent],
 };
 
 /**
@@ -129,12 +132,16 @@ export type IdpFactory = (cfg: DiscordConfig) => DiscordIdP;
  * Build the hub dependencies, failing closed: a missing `members` binding or a missing, malformed or reused
  * key throws ConfigError before any read or write (failClosed in src/http.ts maps it to 503). The Discord secrets
  * are validated when a route first asks for the IdP, so the signed routes do not need them. `limits` is the
- * limiter's (H-04e1): LIMITS unless a test passes smaller ones; the Worker passes LIMITS (workerHubDeps).
+ * limiter's (H-04e1): LIMITS unless a test passes smaller ones; the Worker passes LIMITS (workerHubDeps). The
+ * `forget_log` binding (H-07a) is passed through when present and is not required here: POST /v1/consent/revoke
+ * answers 503 hub_not_configured without it, before any read or write.
  */
 export async function hubDeps(env: Env | undefined, clock: Clock, makeIdp: IdpFactory, limits: Limits = LIMITS): Promise<HubDeps> {
   if (!env?.members) throw new ConfigError("members binding");
   const keys = await importHubKeys(env);
-  return { tenant: new Tenant(env.members, clock), clock, keys, idp: () => makeIdp(discordConfig(env)), limits };
+  const base = { tenant: new Tenant(env.members, clock), clock, keys, idp: () => makeIdp(discordConfig(env)), limits };
+  // H-07a: forget_log is passed through when bound; only a route that appends to it requires it (ConfigError there).
+  return env.forget_log ? { ...base, forgetLog: env.forget_log } : base;
 }
 
 /** The Worker's IdP: the only construction of HttpDiscordIdP, on the one outbound fetch (src/runtime.ts). */

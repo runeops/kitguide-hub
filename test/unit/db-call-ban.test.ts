@@ -1,5 +1,6 @@
-// Only src/db/tenant.ts (member D1) and src/forget/log.ts (forget_log D1) may reach D1's prepare/exec
-// (H-03 packet decision 5). Type-aware so RegExp#exec stays allowed: any other `.prepare` / `.exec` access in
+// Only src/db/tenant.ts (member D1), src/forget/log.ts (forget_log D1) and, since H-07a, src/forget/verify.ts (the
+// read-only forget verifier on the member D1: SELECT counts only, pinned by test/integration/forget-verify.test.ts)
+// may reach D1's prepare/exec (H-03 packet decision 5). Type-aware so RegExp#exec stays allowed: any other `.prepare` / `.exec` access in
 // src/ or discord/ — call, alias, bracket access or destructuring — fails, whatever its receiver's type.
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -8,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { ROOT, tempDir } from "../helpers.ts";
 
 const BANNED = new Set(["prepare", "exec"]);
-export const ALLOWED = ["src/db/tenant.ts", "src/forget/log.ts"];
+export const ALLOWED = ["src/db/tenant.ts", "src/forget/log.ts", "src/forget/verify.ts"];
 
 const tsFiles = (dir: string): string[] =>
   readdirSync(join(ROOT, dir), { recursive: true, withFileTypes: true })
@@ -55,7 +56,7 @@ export function findDbCalls(root: string, files: string[], allowed: readonly str
 }
 
 describe("D1 prepare/exec ban", () => {
-  it("src/ and discord/ reach prepare/exec only through tenant.ts and log.ts", () => {
+  it("src/ and discord/ reach prepare/exec only through tenant.ts, log.ts and verify.ts", () => {
     const files = [...tsFiles("src"), ...tsFiles("discord")];
     expect(files.length).toBeGreaterThan(10);
     expect(findDbCalls(ROOT, files, ALLOWED)).toEqual([]);

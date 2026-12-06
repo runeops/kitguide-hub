@@ -1,10 +1,11 @@
 // What a /v1 route is given (H-04b; H-04c adds the Discord IdP): the member tenant layer and the clock it runs
 // on, the at-rest keys, and the Discord IdP. src/index.ts builds the Worker's (hubDeps: the members binding, the
 // one real clock, the secrets, HttpDiscordIdP); tests build theirs with the same factory (local D1, a fixed clock,
-// throwaway keys, a fake IdP).
+// throwaway keys, a fake IdP). H-07a adds the forget_log binding, passed through when present.
 import type { DiscordIdP } from "../auth/discord.ts";
 import type { Limits } from "../auth/rate-limit.ts";
 import type { HubKeys } from "../crypto/at-rest.ts";
+import type { D1Database } from "../db/d1.ts";
 import type { Tenant } from "../db/tenant.ts";
 import type { Clock } from "../time.ts";
 
@@ -23,6 +24,12 @@ export interface HubDeps {
    * constant; nothing in a request, env var or binding is read for it). Only the test harness passes smaller ones.
    */
   readonly limits: Limits;
+  /**
+   * H-07a: the forget_log D1 (src/forget/log.ts appendForgetEvent is its only writer), when the binding is present.
+   * Not every route needs it, so hubDeps does not require it; a route that appends (POST /v1/consent/revoke) throws
+   * ConfigError (503 hub_not_configured) before any read or write when it is missing.
+   */
+  readonly forgetLog?: D1Database;
 }
 
 export type HubRoute = (request: Request, hub: HubDeps) => Promise<Response>;

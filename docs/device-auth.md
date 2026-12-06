@@ -1,6 +1,6 @@
 # Device auth: signed requests (the App-lane contract, H-04b)
 
-How the Kitguide App signs requests to the hub, and what the hub promises in return. This is the signed-request half, plus the OAuth start routes (H-04c) and the OAuth callback that redeems the invite and issues the pairing code (H-04d). H-04e adds the pair route that turns the code into a device and `GET /v1/devices/me`, which tells a device its own status (below; the enroll half of the contract is summarised in "Enrollment end to end"). H-05b2 adds the upload route, `POST /v1/upload` ("Upload (H-05b2)"). H-05c adds the member's consent grant, `POST /v1/consent/grant` ("Consent grant (H-05c)"), and the heartbeat, `POST /v1/heartbeat` ("Heartbeat (H-05c)"). H-06a adds one no-query rule for every signed route ("No query string") and the member's own-data export, `GET /v1/me` ("My sharing (H-06a)"). H-06b adds the member's contact opt-ins and `discord_linked` to `GET /v1/me`, and the guild addon matrix, `GET /v1/guild/addons` ("Guild addon matrix (H-06b)"). There is no `/v1/meta` route here: the "meta" of a read is the metadata on each served value (source, observed_at, age, stale band, unknown with a reason); `/v1/meta` is H-08's. Auth is Discord `identify` + officer invite + per-device key, with no Cloudflare Access in v0 (RULINGS-2026-12-02 #1, KITGUIDE §4, D-025).
+How the Kitguide App signs requests to the hub, and what the hub promises in return. This is the signed-request half, plus the OAuth start routes (H-04c) and the OAuth callback that redeems the invite and issues the pairing code (H-04d). H-04e adds the pair route that turns the code into a device and `GET /v1/devices/me`, which tells a device its own status (below; the enroll half of the contract is summarised in "Enrollment end to end"). H-05b2 adds the upload route, `POST /v1/upload` ("Upload (H-05b2)"). H-05c adds the member's consent grant, `POST /v1/consent/grant` ("Consent grant (H-05c)"), and the heartbeat, `POST /v1/heartbeat` ("Heartbeat (H-05c)"). H-06a adds one no-query rule for every signed route ("No query string") and the member's own-data export, `GET /v1/me` ("My sharing (H-06a)"). H-06b adds the member's contact opt-ins and `discord_linked` to `GET /v1/me`, and the guild addon matrix, `GET /v1/guild/addons` ("Guild addon matrix (H-06b)"). H-07a adds the member's consent revoke, `POST /v1/consent/revoke` ("Consent revoke (H-07a)"), which turns one consent group off. There is no `/v1/meta` route here: the "meta" of a read is the metadata on each served value (source, observed_at, age, stale band, unknown with a reason); `/v1/meta` is H-08's. Auth is Discord `identify` + officer invite + per-device key, with no Cloudflare Access in v0 (RULINGS-2026-12-02 #1, KITGUIDE §4, D-025).
 
 Source of truth: `src/auth/device-key.ts`, `src/routes/admin.ts`, member migration `0003_signed_writes.sql` (and for the starts `src/routes/enroll.ts`, migration `0004_oauth_start.sql`; for the callback `src/routes/oauth-callback.ts`, migration `0005_oauth_callback.sql`, tests `test/integration/oauth-callback.test.ts`). Tests: `test/unit/device-auth.test.ts`, `test/integration/signed-write-guard.test.ts`, `test/integration/signed-routes.test.ts`. Design: `docs/adr/0002-signed-writes.md`.
 
@@ -219,7 +219,7 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 
 `POST /v1/upload`, a signed request (KG-SIG-V1, headers above) whose body is one `guildhub-share` v1 document (`formats/guildhub/v1/`, catalog v1: one section kind, `addons.inventory`). Source: `src/routes/upload.ts` (`uploadShare`, over H-05b1's `commitUpload`); schema and triggers: member migration `0007_upload.sql`; tests: `test/integration/upload.test.ts`, `test/integration/upload-transaction.test.ts`; design: `docs/adr/0002-signed-writes.md`, "H-05b1" and "H-05b2".
 
-**App note.** An upload needs the member's active consent for the section's consent group at the catalog and section versions. The member grants it with `POST /v1/consent/grant` (H-05c, below); grant then upload works end to end. The App's producer still stays **off** until H-07's revoke ships (sharing must be revocable, KITGUIDE §2).
+**App note.** An upload needs the member's active consent for the section's consent group at the catalog and section versions. The member grants it with `POST /v1/consent/grant` (H-05c, below); grant then upload works end to end. The App's producer still stays **off** until H-07b (leave-and-forget) lands: the revoke (H-07a, below) has shipped, but revoke alone does not let a member leave and forget their data (Kitguide Lead, 2026-12-06).
 
 - **Who:** an `active` member's current device, in an `active` guild. The member and guild come **only** from the verified signer (`Kitguide-Guild`, `Kitguide-Device`): no body field, path or query names them. A query string is `400 bad_request`.
 - **Body:** the exact document bytes, at most **262,144** bytes (the catalog's `max_bytes`; `413 body_too_large` before anything is parsed). Every other signed route keeps 4,096. The hub stores the validator's parsed section re-serialized, never the request bytes. It does not log the body.
@@ -264,9 +264,9 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 
 ## Consent grant (H-05c)
 
-`POST /v1/consent/grant`, a signed request (KG-SIG-V1, headers above) by which a member opts in to sharing one catalog consent group (KITGUIDE §2: opt-in). Source: `src/routes/consent.ts` (`grantConsent`); tests: `test/integration/consent-heartbeat.test.ts`. Revoke is H-07's; there is no revoke route yet.
+`POST /v1/consent/grant`, a signed request (KG-SIG-V1, headers above) by which a member opts in to sharing one catalog consent group (KITGUIDE §2: opt-in). Source: `src/routes/consent.ts` (`grantConsent`); tests: `test/integration/consent-heartbeat.test.ts`. `POST /v1/consent/revoke` ("Consent revoke (H-07a)", below) turns a group off again.
 
-**App note.** Grant then upload now works end to end. The App's producer stays **off** until H-07's revoke ships (sharing must be revocable, KITGUIDE §2). Show the member what the group shares (the catalog's labels) before they grant (MODULE rule 7: previewed).
+**App note.** Grant then upload now works end to end, and so does revoke (H-07a). The App's producer stays **off** until H-07b (leave-and-forget) lands, not merely until revoke: a member must be able to leave and have all their data forgotten before the App starts sharing (Kitguide Lead, 2026-12-06). Show the member what the group shares (the catalog's labels) before they grant (MODULE rule 7: previewed).
 
 - **Who:** an `active` member (any role) of an `active` guild, for **their own** consent only. The member and guild come only from the verified signer; no body field, path or query names them. Any `?` in the URL, a bare trailing one included, is `400 bad_request`.
 - **Body:** exactly these three keys, at most 4,096 bytes:
@@ -289,6 +289,43 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 
 - **Refused grants are not consumed.** A refusal writes nothing (a freeze's audit aside); the same bytes get the same refusal inside their window. A lost `200`: re-sign with a new timestamp; a re-grant is harmless.
 - **Cost:** a first grant writes 7 rows, a re-grant 6; refusals 0 (`docs/budget-rows.json`, `consent_and_heartbeat`).
+
+## Consent revoke (H-07a)
+
+`POST /v1/consent/revoke`, a signed request (KG-SIG-V1, headers above) by which a member turns one of their own consent groups off (KITGUIDE §2: revocable; MODULE rule 12). Source: `src/routes/consent.ts` (`revokeConsent`); forget_log writer `src/forget/log.ts`, forget_log migration `0002_consent_group.sql`; verifier `src/forget/verify.ts` (`verifyGroupOff`); tests: `test/integration/consent-revoke.test.ts`, `test/integration/forget-log.test.ts`, `test/integration/forget-verify.test.ts`.
+
+**App note.** The App's producer stays **off** until H-07b (leave-and-forget) lands, not merely until this revoke: revoke turns one group off, but a member must also be able to leave and have all their data forgotten before the App starts sharing (Kitguide Lead, 2026-12-06). Show the member what turning the group off removes (the group's shared sections, from the hub, at once) before they confirm.
+
+- **Who:** an `active` member (any role) of an `active` guild, for **their own** consent only: the same requirements as the grant. The member and guild come only from the verified signer; no body field, path or query names them. Any `?` in the URL, a bare trailing one included, is `400 bad_request`.
+- **Body:** the grant's body, exactly these three keys, at most 4,096 bytes, at the current versions (the same checks and codes as the grant: `400 bad_request`, `422 unknown_consent_group`, `409 consent_version_mismatch`):
+
+```
+{"consent_group":"addons.inventory","catalog_version":1,"section_version":1}
+```
+
+- **What it does.** In one transaction: the member's consent row for the group is marked revoked (the row stays, with `revoked_at`), and every section the member stored in that group is deleted in the same statement (member migration 0002's trigger). Nothing else of the member is touched: the member row, devices, other groups' consents and sections, contact opt-ins, the Discord ID and linked-role connection all stay. The revoke is audited once as `consent_revoke` (action, the member as actor and subject, time; no device id or body). The stored row is revoked whatever versions it was granted at.
+- **forget_log.** After that transaction commits, the hub appends one event to its separate `forget_log` database: action `completed`, the consent group, the time, the receipt id and keyed hashes of the guild and member ids (never a raw hub id, device id or Discord ID). The two databases share no transaction: if this append fails, the group is already off and the answer is `500 internal_error`.
+- **Not granted.** A group the member never granted is `404 consent_not_granted`; nothing is written.
+- **Already revoked.** Revoking a group that is already off is a `200` no-op: no receipt, no second forget_log event, no audit row, nothing written (see below). It is not consumed: the same bytes get the same answer inside their window.
+- **Frozen guild:** `403 guild_frozen`, audited once per distinct signed request (see "Freeze"); the group stays on. A **closed** guild is `403 guild_closed`; a pending or suspended member gets `403 member_pending` / `403 member_suspended`.
+- **No forget_log binding:** `503 hub_not_configured`, before anything is read or written.
+
+**Check order** (pinned by test; the first that applies answers): `503 hub_not_configured` (no forget_log binding); request checks (`400 bad_request` for a query string; `401 auth_missing`, `auth_stale`, `413 body_too_large`, `401 auth_invalid`), then (1) replay: `401 auth_replayed`, never audited (a replay of an accepted revoke is `auth_replayed`, never the already-revoked `200`); (2) the guard: `403 guild_closed`, `403 guild_frozen` (audited), `403 member_pending`, `403 member_suspended`; (3) the body: `400 bad_request`, `422 unknown_consent_group`, `409 consent_version_mismatch`; (4) the member's consent: `404 consent_not_granted`, or the already-revoked `200`. Steps (3) and (4) are answered only after the hub has let replay and the guard answer (a probe that writes nothing).
+
+**Success:** `200` with `Cache-Control: no-store`; the catalog key, a receipt id (32 lowercase hex, fresh per revoke, the id of the forget_log event) and the hub's clock reading for this request. No member data: no hub, device or Discord id, no hash.
+
+```
+{"ok":true,"consent_group":"addons.inventory","receipt_id":"<32 lowercase hex>","revoked_at":1800000000000}
+```
+
+**Already revoked:** `200`, nothing written:
+
+```
+{"ok":true,"consent_group":"addons.inventory","already_revoked":true}
+```
+
+- **A lost `200`:** re-sign with a new timestamp; the group is off, so the answer is the already-revoked `200` (the receipt id is not sent again). Granting the group again later works as before (a new grant, then a new revoke and a new receipt).
+- **Cost:** a revoke with one section in the group writes 7 rows to the member D1 (the section delete included) and 3 to forget_log (the one event and its indexes); already revoked, never granted and every refusal write 0 to either D1, but a frozen guild's audit (4) (`docs/budget-rows.json`, `consent_revoke`).
 
 ## Heartbeat (H-05c)
 
@@ -325,7 +362,7 @@ Refusals on the way: a used, revoked or expired invite `403 invite_invalid`; a b
 
 ## Freeze
 
-While the guild is frozen, every signed write is refused with `403 guild_frozen`, except a member's own forget (H-07) and an officer's unfreeze (H-08). Pending and suspended members may still forget themselves. Each refused request leaves one audit row (action, actor member id, time; no device id, body or Discord ID), and a replay of that request adds no second row. A refused upload (H-05b2) or heartbeat (H-05c) is audited at most once per device per 15-minute window of the hub clock (:00, :15, :30, :45 UTC), uploads and heartbeats together: the window's later refusals from that device are refused the same way and add no row. A `closed` guild refuses every signed write with `403 guild_closed`.
+While the guild is frozen, every signed write is refused with `403 guild_frozen` (the consent revoke, H-07a, included), except a member's own forget (H-07b) and an officer's unfreeze (H-08). Pending and suspended members may still forget themselves. Each refused request leaves one audit row (action, actor member id, time; no device id, body or Discord ID), and a replay of that request adds no second row. A refused upload (H-05b2) or heartbeat (H-05c) is audited at most once per device per 15-minute window of the hub clock (:00, :15, :30, :45 UTC), uploads and heartbeats together: the window's later refusals from that device are refused the same way and add no row. A `closed` guild refuses every signed write with `403 guild_closed`.
 
 ## Error codes
 
@@ -333,7 +370,7 @@ Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value fro
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `bad_request` | Any signed request with a `?` in its URL, a bare trailing one included (H-06a); malformed JSON, an unknown field, a wrong type or a malformed id; `GET /v1/devices/me` with a query string or a body; `POST /v1/upload` with a query string; `POST /v1/consent/grant` with a query string or a body that is not exactly `{"consent_group","catalog_version","section_version"}` (string, integers); `POST /v1/heartbeat` with a query string or any body |
+| 400 | `bad_request` | Any signed request with a `?` in its URL, a bare trailing one included (H-06a); malformed JSON, an unknown field, a wrong type or a malformed id; `GET /v1/devices/me` with a query string or a body; `POST /v1/upload` with a query string; `POST /v1/consent/grant` and (H-07a) `POST /v1/consent/revoke` with a query string or a body that is not exactly `{"consent_group","catalog_version","section_version"}` (string, integers); `POST /v1/heartbeat` with a query string or any body |
 | 401 | `auth_missing` | A signing header is missing or malformed |
 | 401 | `auth_stale` | Timestamp outside ±5 minutes. Carries the hub's `Date` header |
 | 401 | `auth_invalid` | Unknown, revoked or replaced device, a device of another guild, or a bad signature (wrong key, path or body), including a device revoked or replaced while the write was in flight. `GET /v1/devices/me`: unknown device, another guild's, or a bad signature (a revoked device with a good signature gets `200` `revoked` instead). `GET /v1/me` and `GET /v1/guild/addons`: also a revoked device and a removed member |
@@ -358,15 +395,16 @@ Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value fro
 | 405 | `method not allowed` | `Allow` names the method |
 | 409 | `already_active` | Approve of an active member, including one approved by another officer at the same time |
 | 409 | `member_suspended` | Approve of a suspended member |
-| 413 | `body_too_large` | Over 4,096 bytes on a signed route (the consent grant and the heartbeat included); over 262,144 on `POST /v1/upload` |
+| 413 | `body_too_large` | Over 4,096 bytes on a signed route (the consent grant, the consent revoke and the heartbeat included); over 262,144 on `POST /v1/upload` |
 | 422 | `invalid_share` | Upload: the document fails the catalog (reasons: codes and JSON Pointers only) |
 | 422 | `future_stamp` | Upload: a stamp more than 10 minutes after the hub clock (at full precision) |
 | 422 | `implausible_stamp` | Upload: a stamp that does not parse or is before 2026-01-01 |
 | 403 | `consent_required` | Upload: a section without the member's active consent at its versions; nothing stored |
-| 422 | `unknown_consent_group` | Consent grant: the group is not one the hub's catalog names; nothing written |
-| 409 | `consent_version_mismatch` | Consent grant: the catalog or section version is not the hub's current one; nothing written |
+| 422 | `unknown_consent_group` | Consent grant or revoke: the group is not one the hub's catalog names; nothing written |
+| 409 | `consent_version_mismatch` | Consent grant or revoke: the catalog or section version is not the hub's current one; nothing written |
+| 404 | `consent_not_granted` | Consent revoke (H-07a): the member never granted this group; nothing written |
 | 429 | `upload_throttled` | Upload: less than 15 minutes since the member's last accepted upload or heartbeat; `Retry-After` gives the seconds left (1 to 900). Never for a heartbeat: a heartbeat in a used slot is a `200` no-op |
 | 429 | `rate_limited` | (H-04e: also failed pairs, 5 per client / 250 per guild per window, and pairs per UTC day, 20 / 75.) Too many failed invite codes or OAuth starts from this client, that is this IPv4 address or IPv6 /64 (or, past the guild-wide backstop, this guild), in the current 15-minute window: `Retry-After` gives the seconds until that window ends (1 to 900). Or (H-04d fixup 2) this client's or this guild's daily start budget (20 / 1,000 per UTC day) is used up: `Retry-After` gives the seconds until 00:00 UTC (at least 1) |
-| 503 | `hub_not_configured` | A binding or secret (for the starts and the callback, also a Discord secret) is missing or malformed; nothing was read or written (a callback's state is not used up) |
+| 503 | `hub_not_configured` | A binding or secret (for the starts and the callback, also a Discord secret; for the consent revoke, also the `forget_log` binding) is missing or malformed; nothing was read or written (a callback's state is not used up) |
 | 500 | `matrix_too_large` | `GET /v1/guild/addons`: either guild-scoped read hit the 1,000-row cap; the hub returns nothing rather than a truncated matrix |
 | 500 | `internal_error` | |

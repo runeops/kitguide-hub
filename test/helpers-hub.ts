@@ -81,9 +81,9 @@ export interface Hub {
   now: number;
   /** The limiter limits every route of this hub gets: LIMITS unless openHub was given others (H-04e1). */
   readonly limits: Limits;
-  /** The route dependencies, on `db` (default: the local members D1). */
-  deps(db?: D1Database): Promise<HubDeps>;
-  call(req: Request, db?: D1Database): Promise<Response>;
+  /** The route dependencies, on `db` (default: the local members D1) and `forgetLog` (default: the local forget_log D1; H-07a). */
+  deps(db?: D1Database, forgetLog?: D1Database): Promise<HubDeps>;
+  call(req: Request, db?: D1Database, forgetLog?: D1Database): Promise<Response>;
   /** A signed request (not sent). */
   sign(device: TestDevice, guildId: string, method: string, path: string, body?: unknown, opts?: SignOpts): Promise<Request>;
   signed(device: TestDevice, guildId: string, method: string, path: string, body?: unknown, opts?: SignOpts): Promise<Response>;
@@ -122,8 +122,8 @@ export async function openHub(opts: HubOpts = {}): Promise<Hub> {
     now: T0,
     limits,
     tenant: new Tenant(d1.members, clock),
-    deps: (db) => hubDeps({ members: db ?? d1.members, ...secrets }, clock, idp.factory, limits),
-    call: (req, db) => handle(req, { hub: () => hub.deps(db) }),
+    deps: (db, forgetLog) => hubDeps({ members: db ?? d1.members, forget_log: forgetLog ?? d1.forgetLog, ...secrets }, clock, idp.factory, limits),
+    call: (req, db, forgetLog) => handle(req, { hub: () => hub.deps(db, forgetLog) }),
     async sign(device, guildId, method, path, body, opts = {}) {
       const text = opts.rawBody ?? (body === undefined ? "" : JSON.stringify(body));
       const ts = String(opts.timestamp ?? device.nextTimestamp(hub.now));

@@ -17,7 +17,9 @@
 //     matching the bound group and versions, so with no such row it writes 0 rows (callers check rowsWritten).
 //   * Every read and every refresh of a section ends its WHERE with `expires_at > ?` (now) AND CONSENT_GUARD.
 //   * Turning a group off deletes that member's sections in the group in the same statement (trigger, member
-//     migration 0002). H-07 adds the forget_log append for that path.
+//     migration 0002). H-07a's POST /v1/consent/revoke (src/routes/consent.ts) runs consentRevoke in its one
+//     signedBatch [requestNonceInsert, consentRevoke, auditInsert, requestNonceTrim], after a consentList pre-read,
+//     and then appends to forget_log (a separate D1).
 // Signed writes (H-04b; src/auth/device-key.ts): every state-changing signed request is one batch
 // [requestNonceInsert, ...route writes, requestNonceTrim]. requestNonceInsert is the guard (member migration
 // 0003's trigger re-checks the signer in that transaction); requestNonceTrim is the only DELETE before H-07.

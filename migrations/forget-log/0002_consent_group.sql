@@ -1,0 +1,14 @@
+-- forget_log D1, migration 0002 (H-07a; Kitguide Lead Q1, 2026-12-06 3:02 AM CT). Forward-only: never edit once
+-- landed, never DROP. Additive only: one nullable column, no row is rewritten, updated or deleted, and 0001's
+-- append-only triggers (no UPDATE, no DELETE, no INSERT OR REPLACE over an existing event) hold unchanged. The ALTER
+-- TABLE ... ADD COLUMN statement cannot be re-run (SQLite has no ADD COLUMN IF NOT EXISTS); the d1_migrations record
+-- keeps this file from being applied twice (the same additive pattern as member migration 0005).
+--
+-- consent_group: NULL means a full-member forget (every event before this migration reads as one, and an INSERT
+-- that does not name the column still gets NULL). A catalog key (the same SQL shape as consent.consent_group in
+-- member migration 0001) means only that consent group was turned off (POST /v1/consent/revoke). It is the one
+-- plain value this D1 holds besides the hashed keys: a catalog key names a kind of shared data, never a member,
+-- guild or Discord account. A value of exactly 32 lowercase hex is refused, so a hub member or guild id can never
+-- pass as a one-segment key; a Discord ID (digits), a JSON body and anything else off the catalog-key shape fail
+-- the GLOBs.
+ALTER TABLE forget_event ADD COLUMN consent_group TEXT CHECK (consent_group IS NULL OR (length(consent_group) BETWEEN 1 AND 131 AND consent_group GLOB '[a-z]*' AND consent_group NOT GLOB '*[^a-z0-9_.]*' AND consent_group NOT GLOB '*.[^a-z]*' AND consent_group NOT GLOB '*.' AND NOT (length(consent_group) = 32 AND consent_group NOT GLOB '*[^0-9a-f]*')));

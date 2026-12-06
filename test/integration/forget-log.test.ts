@@ -1,13 +1,22 @@
 // forget_log is insert-only (H-03 packet decision 7): the database refuses UPDATE, DELETE, REPLACE and
 // upsert, and src/forget/log.ts exposes append only. There is no trim of forget_log.
+// H-07a (forget_log migration 0002; Kitguide Lead Q1 conditions (a) and (b)): a nullable consent_group column, NULL
+// for a full-member forget or a catalog key for one group turned off. Additive only: 0001's rows survive with NULL,
+// an INSERT that does not name the column still works, and the append-only triggers still hold. The column CHECK and
+// appendForgetEvent both refuse a hub member or guild id (32 lowercase hex), a Discord ID (digits) and a JSON body.
+import { cpSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { applyMigrations, MIGRATION_DIRS } from "../../scripts/apply-migrations.mjs";
 import * as log from "../../src/forget/log.ts";
+import { fakeSnowflake } from "../fake-discord.ts";
 import { bytes, localD1s, newId, sqlError, type LocalD1s } from "../helpers-d1.ts";
+import { tempDir } from "../helpers.ts";
 
 let d1: LocalD1s;
 const receiptId = newId();
 const ev = () => ({ receiptId, guildKeyHash: bytes(32), memberKeyHash: bytes(32), action: "requested" as const, at: 1_800_000_000_000 });
-const snapshot = async () => (await d1.forgetLog.prepare("SELECT event_id, receipt_id, action, at FROM forget_event ORDER BY event_id").all()).results;
+const snapshot = async () => (await d1.forgetLog.prepare("SELECT event_id, receipt_id, action, at, consent_group FROM forget_event ORDER BY event_id").all()).results;
 
 beforeAll(async () => {
   d1 = await localD1s();
@@ -15,6 +24,22 @@ beforeAll(async () => {
   await log.appendForgetEvent(d1.forgetLog, { ...ev(), action: "completed", at: 1_800_000_000_500 });
 });
 afterAll(() => d1?.dispose());
+
+/** Values that are not a catalog key: a hub member or guild id, a Discord ID, JSON bodies, and other off-shape text. */
+const NOT_A_KEY: readonly (readonly [string, string])[] = [
+  ["a hub member id (32 lowercase hex, letters first)", `${"abcdef".repeat(5)}ab`],
+  ["a hub member id (32 lowercase hex, digit first)", newId()],
+  ["a Discord ID (digits)", fakeSnowflake()],
+  ["a JSON object body", JSON.stringify({ kind: "addons.inventory", entries: [] })],
+  ["a JSON string body", JSON.stringify("addons.inventory")],
+  ["an empty string", ""],
+  ["upper case", "Addons.inventory"],
+  ["a trailing dot", "addons."],
+  ["an empty segment", "addons..inventory"],
+  ["a segment starting with a digit", "addons.1nventory"],
+  ["a space", "addons inventory"],
+  ["too long (132 chars)", `a${".b".repeat(65)}x`],
+];
 
 describe("forget_log", () => {
   it("appends events", async () => {
@@ -24,12 +49,14 @@ describe("forget_log", () => {
   it.each([
     ["UPDATE", "UPDATE forget_event SET action = 'verified'"],
     ["UPDATE one row", "UPDATE forget_event SET at = 0 WHERE event_id = 1"],
+    ["UPDATE of the H-07a consent_group", "UPDATE forget_event SET consent_group = 'addons.inventory' WHERE event_id = 1"],
     ["DELETE", "DELETE FROM forget_event"],
     ["DELETE one row", "DELETE FROM forget_event WHERE event_id = 1"],
     ["INSERT OR REPLACE over an event", "INSERT OR REPLACE INTO forget_event (event_id, receipt_id, guild_key_hash, member_key_hash, action, at) VALUES (1, ?, ?, ?, 'verified', 0)"],
     ["REPLACE over an event", "REPLACE INTO forget_event (event_id, receipt_id, guild_key_hash, member_key_hash, action, at) VALUES (1, ?, ?, ?, 'verified', 0)"],
+    ["REPLACE over an event, naming consent_group", "REPLACE INTO forget_event (event_id, receipt_id, guild_key_hash, member_key_hash, action, at, consent_group) VALUES (1, ?, ?, ?, 'verified', 0, 'addons.inventory')"],
     ["upsert over an event", "INSERT INTO forget_event (event_id, receipt_id, guild_key_hash, member_key_hash, action, at) VALUES (1, ?, ?, ?, 'verified', 0) ON CONFLICT (event_id) DO UPDATE SET at = 0"],
-  ])("refuses %s and leaves the log unchanged", async (_name, sql) => {
+  ])("refuses %s and leaves the log unchanged (after migration 0002 too)", async (_name, sql) => {
     const before = await snapshot();
     const binds = sql.includes("?") ? [receiptId, bytes(32), bytes(32)] : [];
     expect(await sqlError(d1.forgetLog, sql, ...binds)).toMatch(/forget_log is append-only/);
@@ -44,14 +71,80 @@ describe("forget_log", () => {
   });
 
   it("refuses malformed events before touching the database", async () => {
+    const before = await snapshot();
     const bad = [
       { ...ev(), receiptId: "123456789012345678" },
       { ...ev(), memberKeyHash: bytes(31) },
       { ...ev(), guildKeyHash: "a".repeat(32) as unknown as Uint8Array },
       { ...ev(), action: "deleted" as never },
       { ...ev(), at: -1 },
+      { ...ev(), consentGroup: 7 as unknown as string },
     ];
     for (const e of bad) await expect(log.appendForgetEvent(d1.forgetLog, e)).rejects.toThrow(TypeError);
-    expect(await snapshot()).toHaveLength(2);
+    expect(await snapshot()).toEqual(before);
+  });
+});
+
+describe("forget_log migration 0002: consent_group (H-07a)", () => {
+  const insertSql = "INSERT INTO forget_event (receipt_id, guild_key_hash, member_key_hash, action, at, consent_group) VALUES (?, ?, ?, 'completed', 1800000000000, ?)";
+
+  it("events appended without a consent group (the earlier call sites) hold NULL: a full-member forget", async () => {
+    expect((await snapshot()).slice(0, 2).map((r) => r.consent_group)).toEqual([null, null]);
+  });
+
+  it("an INSERT that does not name consent_group still succeeds and stores NULL", async () => {
+    const id = newId();
+    expect(await sqlError(d1.forgetLog, "INSERT INTO forget_event (receipt_id, guild_key_hash, member_key_hash, action, at) VALUES (?, ?, ?, 'requested', 0)", id, bytes(32), bytes(32))).toBeNull();
+    expect((await d1.forgetLog.prepare("SELECT consent_group FROM forget_event WHERE receipt_id = ?").bind(id).all()).results).toEqual([{ consent_group: null }]);
+  });
+
+  it("the CHECK takes NULL and a catalog key (addons.inventory, a one-segment key, a 4-segment key)", async () => {
+    for (const v of [null, "addons.inventory", "addons", "a.b_c.d1.e"]) expect([v, await sqlError(d1.forgetLog, insertSql, newId(), bytes(32), bytes(32), v)]).toEqual([v, null]);
+  });
+
+  it.each(NOT_A_KEY)("the CHECK refuses %s and nothing is written", async (_what, v) => {
+    const before = await snapshot();
+    expect(await sqlError(d1.forgetLog, insertSql, newId(), bytes(32), bytes(32), v)).toMatch(/CHECK constraint failed/);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("appendForgetEvent takes null, undefined (left out) and a catalog key, and stores them", async () => {
+    const ids = [newId(), newId(), newId()];
+    await log.appendForgetEvent(d1.forgetLog, { ...ev(), receiptId: ids[0] ?? "", action: "completed", consentGroup: "addons.inventory" });
+    await log.appendForgetEvent(d1.forgetLog, { ...ev(), receiptId: ids[1] ?? "", consentGroup: null });
+    await log.appendForgetEvent(d1.forgetLog, { ...ev(), receiptId: ids[2] ?? "" });
+    const got = [];
+    for (const id of ids) got.push((await d1.forgetLog.prepare("SELECT action, consent_group FROM forget_event WHERE receipt_id = ?").bind(id).all()).results);
+    expect(got).toEqual([[{ action: "completed", consent_group: "addons.inventory" }], [{ action: "requested", consent_group: null }], [{ action: "requested", consent_group: null }]]);
+  });
+
+  it.each(NOT_A_KEY)("appendForgetEvent refuses %s before touching the database (TypeError, no value echoed)", async (_what, v) => {
+    const before = await snapshot();
+    const e = await log.appendForgetEvent(d1.forgetLog, { ...ev(), receiptId: newId(), consentGroup: v }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(TypeError);
+    if (v.length >= 6) expect((e as Error).message).not.toContain(v);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("is additive: a forget_log at 0001 with events takes 0002; every earlier event survives unchanged with consent_group NULL, and the append-only triggers still hold", async () => {
+    const only0001 = tempDir();
+    cpSync(MIGRATION_DIRS.forget_log, only0001, { recursive: true });
+    rmSync(join(only0001, "0002_consent_group.sql"));
+    const fresh = await localD1s(false);
+    try {
+      expect(await applyMigrations(fresh.forgetLog as never, only0001)).toEqual(["0001_init.sql"]);
+      const old = "INSERT INTO forget_event (receipt_id, guild_key_hash, member_key_hash, action, at) VALUES (?, ?, ?, ?, ?)";
+      for (const [action, at] of [["requested", 1], ["completed", 2], ["verified", 3]] as const) await fresh.forgetLog.prepare(old).bind(newId(), bytes(32), bytes(32), action, at).run();
+      const cols = "event_id, receipt_id, hex(guild_key_hash) AS g, hex(member_key_hash) AS m, action, at";
+      const before = (await fresh.forgetLog.prepare(`SELECT ${cols} FROM forget_event ORDER BY event_id`).all()).results;
+      expect(await applyMigrations(fresh.forgetLog as never, MIGRATION_DIRS.forget_log)).toEqual(["0002_consent_group.sql"]);
+      const after = (await fresh.forgetLog.prepare(`SELECT ${cols}, consent_group FROM forget_event ORDER BY event_id`).all()).results;
+      expect(after).toEqual(before.map((r) => ({ ...r, consent_group: null })));
+      expect(await sqlError(fresh.forgetLog, "UPDATE forget_event SET consent_group = 'addons.inventory'")).toMatch(/forget_log is append-only/);
+      expect(await sqlError(fresh.forgetLog, "DELETE FROM forget_event")).toMatch(/forget_log is append-only/);
+      expect(await applyMigrations(fresh.forgetLog as never, MIGRATION_DIRS.forget_log)).toEqual([]);
+    } finally {
+      await fresh.dispose();
+    }
   });
 });

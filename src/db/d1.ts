@@ -1,5 +1,6 @@
 // The slice of the Cloudflare D1 binding the hub uses (H-03). Kept local so no workers-types package is
-// needed. Only src/db/tenant.ts (member D1) and src/forget/log.ts (forget_log D1) may call into it.
+// needed. Only src/db/tenant.ts (member D1), src/forget/log.ts (forget_log D1) and src/forget/verify.ts (H-07a: the
+// read-only forget verifier, SELECT counts on the member D1) may call into it.
 
 /** A value D1 can bind. Binary columns (*_enc, *_hmac, hashes, keys) take bytes only. */
 export type D1Value = string | number | null | Uint8Array | ArrayBuffer;

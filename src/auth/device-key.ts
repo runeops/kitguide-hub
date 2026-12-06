@@ -79,8 +79,8 @@ export interface Requirement {
 /**
  * Requirements per action kind. Routes name an action; they never pass requirements themselves. upload is POST
  * /v1/upload (H-05b2, through H-05b1's commitUpload); heartbeat is POST /v1/heartbeat (H-05c, through H-05b1's
- * commitHeartbeat); consent_grant is POST /v1/consent/grant (H-05c). self_forget (H-07) and unfreeze (H-08) are
- * mounted by no route yet; tests drive them through signedBatch.
+ * commitHeartbeat); consent_grant is POST /v1/consent/grant (H-05c); consent_revoke is POST /v1/consent/revoke (H-07a).
+ * self_forget (H-07b) and unfreeze (H-08) are mounted by no route yet; tests drive them through signedBatch.
  */
 export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   invite_member: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
@@ -96,6 +96,8 @@ export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   heartbeat: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
   /** H-05c: the signer's own share consent for one catalog group at the current versions (KG §2 opt-in; refused while frozen). */
   consent_grant: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
+  /** H-07a: turn the signer's own consent group off (the same requirements as the grant; refused while frozen). */
+  consent_revoke: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
 };
 
 export interface SignedParts {

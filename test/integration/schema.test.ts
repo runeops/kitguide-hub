@@ -213,10 +213,10 @@ describe("member D1 schema", () => {
 });
 
 describe("forget_log D1 schema", () => {
-  it("is one table of hashed keys, a receipt id, an action and a time", () => {
+  it("is one table of hashed keys, a receipt id, an action, a time and (H-07a, forget_log 0002) a nullable consent group", () => {
     expect(forgetLog.tables.map((t) => t.name)).toEqual(["forget_event"]);
-    const cols = forgetLog.tables[0]?.columns.map((c) => `${c.name}:${c.type}`);
-    expect(cols).toEqual(["event_id:INTEGER", "receipt_id:TEXT", "guild_key_hash:BLOB", "member_key_hash:BLOB", "action:TEXT", "at:INTEGER"]);
+    const cols = forgetLog.tables[0]?.columns.map((c) => `${c.name}:${c.type}:${c.notnull ? "not null" : "null"}`);
+    expect(cols).toEqual(["event_id:INTEGER:not null", "receipt_id:TEXT:not null", "guild_key_hash:BLOB:not null", "member_key_hash:BLOB:not null", "action:TEXT:not null", "at:INTEGER:not null", "consent_group:TEXT:null"]);
   });
 
   it("has UPDATE, DELETE and REPLACE guards", () => {

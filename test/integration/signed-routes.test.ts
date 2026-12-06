@@ -1,4 +1,4 @@
-// W1 at run time (H-04b acceptance 1; H-05c adds the consent grant and the heartbeat): every mounted signed write route makes exactly one state-changing D1
+// W1 at run time (H-04b acceptance 1; H-05c adds the consent grant and the heartbeat, H-07a the consent revoke): every mounted signed write route makes exactly one state-changing D1
 // batch, in which only declared replay-class statements (REPLAY_STATEMENTS: the upload's device mark) may precede the
 // guard (requestNonceInsert), and whose last statement is the trim; everything outside that batch is a SELECT. The only second batch is the documented freeze-refusal audit, after the guard aborted.
 // Also the /v1 router: methods, unknown paths, fail-closed dependencies, and security headers.
@@ -38,6 +38,11 @@ const FIXTURES: Record<string, () => Promise<unknown>> = {
   "/v1/heartbeat": () => {
     hub.now += UPLOAD_SLOT_MS;
     return Promise.resolve(undefined);
+  },
+  // H-07a: the owner turns their own (active, granted above) consent group off.
+  "/v1/consent/revoke": async () => {
+    await hub.tenant.query({ guildId: g.guildId, memberId: g.owner.memberId }, "consentGrant", { consent_group: "addons.inventory", audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now });
+    return { consent_group: "addons.inventory", catalog_version: 1, section_version: 1 };
   },
 };
 

@@ -1,6 +1,6 @@
 // POST /v1/consent/grant (H-05c): a member's signed self-grant of share consent for one catalog consent group, at the
 // current catalog version and that group's current section version (KITGUIDE §2 opt-in; MODULE rule 7). Contract:
-// docs/device-auth.md "Consent grant (H-05c)". Revoke is H-07's; this route only grants (or re-grants).
+// docs/device-auth.md "Consent grant (H-05c)". POST /v1/consent/revoke (H-07a, revokeConsent below) turns a group off.
 //
 // grantConsent, in this order. One clock read per request (fixedClock, Tenant.withClock), as in uploadShare.
 //   0. Any "?" in the raw request URL, a bare trailing one included, is 400 bad_request and is never read: the member
@@ -20,9 +20,34 @@
 //      group, never the body's.
 //   4. 200 {"ok":true,"consent_group","audience","catalog_version","section_version","granted_at"}: catalog values
 //      only, and the request's one clock reading.
+//
+// revokeConsent (H-07a; contract: docs/device-auth.md "Consent revoke (H-07a)"), in the same order style. One clock
+// read per request.
+//   0. forget_log not bound: ConfigError (503 hub_not_configured) before any read or write.
+//   1. requireSigner as for the grant (refuseQuery, SIGNED_BODY_LIMIT, 401).
+//   2. checkGrant on the verified bytes: the same body and the same refusals, answered only after guardFirst.
+//   3. Pre-read the signer's own consent rows (consentList, member-scoped) for the group. No row (never granted): 404
+//      consent_not_granted. A row already revoked: 200 {"ok":true,"consent_group","already_revoked":true}. Both are
+//      answered only after guardFirst (so a replay is auth_replayed and the guard's codes come first); neither
+//      writes a row, a receipt or a forget_log event.
+//   4. ONE signedBatch("consent_revoke"): [guard, consentRevoke, auditInsert (consent_revoke; actor = subject = the
+//      signer), trim]. consentRevoke is the soft UPDATE (revoked_at = now, only while it is NULL); member migration
+//      0002's AFTER UPDATE trigger deletes that group's sections of the member in the same statement. The consent
+//      row stays (revoked); nothing else of the member is touched (member row, devices, other groups, Discord and
+//      linked-role columns). A concurrent revoke between the pre-read and the batch (0 rows changed) answers as
+//      already revoked, with no forget_log event.
+//   5. Only after that batch commits: appendForgetEvent on forget_log, action "completed", consent_group = the
+//      catalog key, a fresh receipt id, and keyed hashes of the guild id ("forget-guild") and the member id
+//      ("forget-member"); no raw id. The two D1s share no transaction (signedBatch runs on members only): if this
+//      append fails, the group is already off and the request is a 500.
+//   6. 200 {"ok":true,"consent_group","receipt_id","revoked_at"}: the catalog key, the receipt id and the request's
+//      one clock reading; no member data, no hub or Discord id, no hash.
 // No error carries a body value. Nothing here logs.
-import { guardFirst, requireSigner, signedBatch, type SignerDeps } from "../auth/device-key.ts";
+import { guardFirst, requireSigner, signedBatch, type Signer, type SignerDeps } from "../auth/device-key.ts";
+import { ConfigError, lookupHash } from "../crypto/at-rest.ts";
+import { newHubId } from "../crypto/encoding.ts";
 import { AUDIENCES } from "../db/columns.ts";
+import { appendForgetEvent } from "../forget/log.ts";
 import { HttpError, json } from "../http.ts";
 import { fixedClock } from "../time.ts";
 import { CATALOG, type Catalog } from "../validate/catalog.ts";
@@ -115,4 +140,49 @@ export async function grantConsent(request: Request, hub: HubDeps): Promise<Resp
   // An upsert of the signer's own row: it inserts or updates exactly one row once the guard has passed.
   if (row?.changes !== 1) throw new Error("consent grant: row not written");
   return json({ ok: true, consent_group: grant.consentGroup, audience: grant.audience, catalog_version: grant.catalogVersion, section_version: grant.sectionVersion, granted_at: now });
+}
+
+/** The signer's own consent row for `group`, as the pre-read sees it: none, revoked, or active. */
+async function ownConsentState(at: Pick<SignerDeps, "tenant">, signer: Signer, group: string): Promise<"none" | "revoked" | "active"> {
+  const rows = (await at.tenant.query({ guildId: signer.guildId, memberId: signer.memberId }, "consentList", {})).rows;
+  const row = rows.find((r) => r["consent_group"] === group);
+  if (!row) return "none";
+  return row["revoked_at"] === null ? "active" : "revoked";
+}
+
+/** POST /v1/consent/revoke (H-07a): see the top of this file for the order and the response shapes. */
+export async function revokeConsent(request: Request, hub: HubDeps): Promise<Response> {
+  const forgetLog = hub.forgetLog;
+  if (!forgetLog) throw new ConfigError("forget_log binding");
+  // The one clock read of this request: everything below runs on `now`.
+  const now = hub.clock.now();
+  const clock = fixedClock(now);
+  const at: Pick<SignerDeps, "tenant" | "clock" | "keys"> = { tenant: hub.tenant.withClock(clock), clock, keys: hub.keys };
+  const signer = await requireSigner(request, at);
+  const checked = checkGrant(signer.body);
+  if (!checked.ok) {
+    await guardFirst(at, signer, "consent_revoke");
+    throw new HttpError(checked.status, checked.error);
+  }
+  const group = checked.grant.consentGroup;
+  const alreadyRevoked = () => json({ ok: true, consent_group: group, already_revoked: true });
+  const state = await ownConsentState(at, signer, group);
+  if (state !== "active") {
+    await guardFirst(at, signer, "consent_revoke");
+    if (state === "none") throw new HttpError(404, "consent_not_granted");
+    return alreadyRevoked();
+  }
+  // Computed before the batch, so nothing past the commit can fail but the append itself.
+  const receiptId = newHubId();
+  const guildKeyHash = await lookupHash(hub.keys, "forget-guild", signer.guildId);
+  const memberKeyHash = await lookupHash(hub.keys, "forget-member", signer.memberId);
+  const [row] = await signedBatch(at, signer, "consent_revoke", { guildId: signer.guildId, memberId: signer.memberId }, [
+    ["consentRevoke", { consent_group: group, revoked_at: now }],
+    ["auditInsert", { at: now, actor_member_id: signer.memberId, action: "consent_revoke", subject_member_id: signer.memberId }],
+  ]);
+  // D1 counts the 0002 trigger's section deletes in `changes`, so any change means the row was revoked here. None: a
+  // concurrent request revoked it after the pre-read (that request appends the forget_log event).
+  if (!row || row.changes === 0) return alreadyRevoked();
+  await appendForgetEvent(forgetLog, { receiptId, guildKeyHash, memberKeyHash, action: "completed", at: now, consentGroup: group });
+  return json({ ok: true, consent_group: group, receipt_id: receiptId, revoked_at: now });
 }

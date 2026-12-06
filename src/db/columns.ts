@@ -102,10 +102,11 @@ export const AUDIT_ACTIONS = [
 ] as const;
 /**
  * Signed-write action kinds (H-04b; request_nonce.action, a code_enum: a new kind needs no migration). Their guard
- * requirements live in src/auth/device-key.ts SIGNED_ACTIONS. self_forget (H-07) and unfreeze (H-08) have no route
- * yet. upload is POST /v1/upload (H-05b2), heartbeat POST /v1/heartbeat and consent_grant POST /v1/consent/grant (H-05c).
+ * requirements live in src/auth/device-key.ts SIGNED_ACTIONS. self_forget (H-07b) and unfreeze (H-08) have no route
+ * yet. upload is POST /v1/upload (H-05b2), heartbeat POST /v1/heartbeat and consent_grant POST /v1/consent/grant (H-05c),
+ * consent_revoke POST /v1/consent/revoke (H-07a).
  */
-export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat", "consent_grant"] as const;
+export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat", "consent_grant", "consent_revoke"] as const;
 /** Allowed signer statuses for a signed write (request_nonce.member_statuses): statuses joined by "_". */
 export const MEMBER_STATUS_SETS = ["active", "active_pending_suspended", "active_pending"] as const;
 /** guard_policy rows (member migrations 0003 to 0007): one per trigger family, versioned. */
@@ -317,6 +318,11 @@ export const COLUMNS = {
       member_key_hash: hash32,
       action: oneOf(FORGET_ACTIONS),
       at: time(),
+      /**
+       * H-07a (forget_log migration 0002; Kitguide Lead Q1): NULL is a full-member forget; a catalog key is the one
+       * consent group turned off. Never a hub id (its CHECK refuses exactly 32 lowercase hex) or a Discord ID.
+       */
+      consent_group: { class: "catalog_key", nullable: true },
     },
   },
 } as const satisfies Record<"members" | "forget_log", Record<string, Record<string, ColumnSpec>>>;

@@ -7,6 +7,7 @@ import { HUB_CONFIG_TABLES } from "../../src/db/columns.ts";
 import { localD1s, schemaOf } from "../helpers-d1.ts";
 import { ROOT, runScript, tempDir } from "../helpers.ts";
 
+const FORGET_LOG_MIGRATIONS = ["0001_init.sql", "0002_consent_group.sql"];
 const MEMBER_MIGRATIONS = ["0001_init.sql", "0002_consent_drops_sections.sql", "0003_signed_writes.sql", "0004_oauth_start.sql", "0005_oauth_callback.sql", "0006_device_pair.sql", "0007_upload.sql"];
 
 describe("migrations", () => {
@@ -15,7 +16,7 @@ describe("migrations", () => {
     try {
       expect((await schemaOf(d1.members)).tables).toEqual([]);
       expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual(MEMBER_MIGRATIONS);
-      expect(await applyMigrations(d1.forgetLog as never, MIGRATION_DIRS.forget_log)).toEqual(["0001_init.sql"]);
+      expect(await applyMigrations(d1.forgetLog as never, MIGRATION_DIRS.forget_log)).toEqual(FORGET_LOG_MIGRATIONS);
       expect((await schemaOf(d1.members)).tables).toHaveLength(17);
       expect((await schemaOf(d1.forgetLog)).tables.map((t) => t.name)).toEqual(["forget_event"]);
       expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual([]);
@@ -42,7 +43,7 @@ describe("migrations", () => {
   it("the CLI applies both sets and exits 0", () => {
     const r = runScript("apply-migrations.mjs");
     expect(r.output).toMatch(/members: applied 0001_init\.sql, 0002_consent_drops_sections\.sql, 0003_signed_writes\.sql, 0004_oauth_start\.sql, 0005_oauth_callback\.sql, 0006_device_pair\.sql, 0007_upload\.sql; tables attempt, attempt_counter, audit, consent/);
-    expect(r.output).toMatch(/forget_log: applied 0001_init\.sql; tables forget_event/);
+    expect(r.output).toMatch(/forget_log: applied 0001_init\.sql, 0002_consent_group\.sql; tables forget_event/);
     expect(r.code).toBe(0);
   });
 
@@ -213,6 +214,6 @@ describe("migrations", () => {
 
   it("each committed migration is in its own numbered directory per D1", () => {
     expect(listMigrations(join(ROOT, "migrations/members")).map((m) => m.name)).toEqual(MEMBER_MIGRATIONS);
-    expect(listMigrations(join(ROOT, "migrations/forget-log")).map((m) => m.name)).toEqual(["0001_init.sql"]);
+    expect(listMigrations(join(ROOT, "migrations/forget-log")).map((m) => m.name)).toEqual(FORGET_LOG_MIGRATIONS);
   });
 });

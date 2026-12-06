@@ -86,6 +86,14 @@ describe("hub factory", () => {
     expect(bound).toEqual([]);
   });
 
+  it("H-07a: passes the forget_log binding through when present and does not require it", async () => {
+    const forgetLog = recordingD1().db;
+    expect((await hubDeps(envWith({ forget_log: forgetLog }), { now: () => T0 }, new FakeDiscordIdP().factory)).forgetLog).toBe(forgetLog);
+    const without = await hubDeps(envWith(), { now: () => T0 }, new FakeDiscordIdP().factory);
+    expect(without.forgetLog).toBeUndefined();
+    expect(Object.hasOwn(without, "forgetLog")).toBe(false);
+  });
+
   it("any other error is a bare 500 with no message", async () => {
     const res = failClosed(new Error("details that must not leak"));
     expect(res.status).toBe(500);

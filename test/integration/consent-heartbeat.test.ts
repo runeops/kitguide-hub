@@ -143,7 +143,7 @@ describe("POST /v1/consent/grant", () => {
     expect(await out(await grant(m, g))).toEqual(granted());
     expect(await sections(g.guildId, m.memberId)).toEqual(stored);
     expect(await consents(g.guildId, m.memberId)).toEqual([{ consent_group: KIND, audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now, revoked_at: null }]);
-    // Revoke is H-07's route; here the row is revoked directly (its trigger drops the section), then re-granted.
+    // The row is revoked directly here (its trigger drops the section; the route is H-07a's, test/integration/consent-revoke.test.ts), then re-granted.
     await hub.tenant.query({ guildId: g.guildId, memberId: m.memberId }, "consentRevoke", { consent_group: KIND, revoked_at: hub.now });
     expect(await sections(g.guildId, m.memberId)).toEqual([]);
     hub.now += MIN;
