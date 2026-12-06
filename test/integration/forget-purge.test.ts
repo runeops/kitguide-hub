@@ -13,7 +13,7 @@ import { ConfigError, importHubKeys } from "../../src/crypto/at-rest.ts";
 import { ATTEMPT_BUCKETS, RETENTION_MS, TOMBSTONE_KINDS } from "../../src/db/columns.ts";
 import { TenantError } from "../../src/db/tenant.ts";
 import { PURGE_CAP, PURGE_STATEMENTS, purgeCalls, purgeGuild, SCHEDULED_CRON, SCHEDULED_STATEMENT_BUDGET, SCHEDULED_TICK_MS, scheduledTick } from "../../src/forget/purge.ts";
-import { StatementBudget, type ReplayDeps } from "../../src/forget/replay.ts";
+import { CURSOR_WRITE, GUILD_READS, StatementBudget, type ReplayDeps } from "../../src/forget/replay.ts";
 import worker, { runScheduled } from "../../src/index.ts";
 import { fixedClock } from "../../src/time.ts";
 import { ROOT } from "../helpers.ts";
@@ -146,17 +146,18 @@ describe("the scheduled job (cron) visits every guild, within a bounded budget",
     const gs = [await seedGuild(hub), await seedGuild(hub), await seedGuild(hub)];
     for (const g of gs) await seedExpiring(g);
     const tick = await scheduledTick(await deps(), T0 + DAY);
-    expect([tick.guilds, tick.visited, tick.deferred]).toEqual([3, 3, false]);
+    expect([tick.guilds, tick.visited, tick.purgeSkipped, tick.deferred]).toEqual([3, 3, 0, false]);
     for (const g of gs) expect([await rows("attempt_counter", g), await rows("oauth_state", g), await rows("tombstone", g)]).toEqual([0, 0, 1]);
-    // The 3 guilds of the G1 budget fit one tick: the cursor, then per guild the purge, the member list and one events page.
-    expect(1 + 3 * (PURGE_STATEMENTS + 2)).toBeLessThanOrEqual(SCHEDULED_STATEMENT_BUDGET);
+    // The 3 guilds of the G1 budget fit one tick: the guild cursor, then per guild its member cursor, member list, one
+    // events page and the purge, with the cursor write kept free.
+    expect(1 + 3 * (PURGE_STATEMENTS + GUILD_READS) + CURSOR_WRITE).toBeLessThanOrEqual(SCHEDULED_STATEMENT_BUDGET);
   });
 
   it("a short budget visits what fits and defers the rest; the next tick starts at another guild (rotation) and finishes it", async () => {
     const gs = [await seedGuild(hub), await seedGuild(hub)];
     for (const g of gs) await seedExpiring(g);
     const now = 10 * SCHEDULED_TICK_MS * Math.ceil(T0 / (10 * SCHEDULED_TICK_MS)) + DAY;
-    const one = 1 + PURGE_STATEMENTS + 2;
+    const one = 1 + GUILD_READS + PURGE_STATEMENTS + CURSOR_WRITE;
     const first = await scheduledTick(await deps(), now, new StatementBudget(one));
     expect([first.visited, first.deferred]).toEqual([1, true]);
     const left = await Promise.all(gs.map((g) => rows("attempt_counter", g)));

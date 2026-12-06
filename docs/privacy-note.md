@@ -17,7 +17,7 @@ This is the source text for the hub's privacy facts (MODULE rule 12; D-025; RULI
 ## How to delete it
 
 - Turn a sharing group off at any time: that group's data is deleted at once. The rest of your data stays.
-- "Leave and forget me" deletes everything the hub holds about you, including your encrypted Discord ID and your linked-role connection. Forget deletes them. A forget is verifiable within 24 hours. The only thing left is a hashed marker (not your ID) that expires after 30 days. You get a receipt that holds no member data.
+- "Leave and forget me" deletes everything the hub holds about you, including your encrypted Discord ID and your linked-role connection. Forget deletes them. A forget is verifiable within 24 hours. The only thing left in the member database is a hashed marker (not your ID) that expires after 30 days. Separately, the append-only forget log keeps keyed hashes of your guild and of you (never your raw IDs or your Discord ID) with no expiry, so the forget can be applied again after a restore. You get a receipt that holds no member data.
 - Kitguide cannot recall copies already posted to Discord (board posts or DMs). Forget removes what the hub holds, not messages already delivered in Discord.
 
 ## Backups

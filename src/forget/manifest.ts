@@ -116,6 +116,12 @@ export const FORGET_MANIFEST = {
     discordColumns: [],
     note: "H-05b1 upload carrier: the member id, a section kind, its consent group and versions, the section's stamp and a time. Offered once per uploaded section and never stored (member migration 0007's guard ends in RAISE(IGNORE)), and cleared by the same upload batch, so it is empty at rest. No Discord data. Also removed by ON DELETE CASCADE from member.",
   },
+  replay_cursor: {
+    action: "no_member_data",
+    memberKeys: [],
+    discordColumns: [],
+    note: "H-07c (member migration 0009; Kitguide Lead ruling 2026-12-06 5:38 AM CT): the scheduled replay's per-guild member cursor, guild cursor state. At most one row per guild: a position in keyed-hash order (0..65535, the first two bytes of a keyed hash; never a member id or a whole hash) and a time. Written when a tick defers mid-guild, deleted when the guild's pass finishes. Nothing of a member to forget here.",
+  },
   audit: {
     action: "delete_rows",
     memberKeys: ["actor_member_id", "subject_member_id"],

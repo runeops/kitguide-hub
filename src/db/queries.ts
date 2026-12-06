@@ -72,7 +72,10 @@
 // ordinary id param in a guild-scoped statement. The member row goes last, with its Discord columns (D-025).
 // Replay and the expiry purge (H-07c; src/forget/replay.ts, src/forget/purge.ts, run by the Worker's scheduled
 // handler): memberListAll lists a guild's members (replay hashes each id and looks its forget_log events up); replay
-// re-applies a forget with memberForgetCalls, or a group-off with [consentRevoke, auditInsert]. The purge is one batch
+// re-applies a forget with memberForgetCalls, or a group-off with [consentRevokeReplay, auditInsert] (review 1 Medium 1:
+// the revoke re-checks, in that batch, that the consent is still the grant the pre-read judged older than the forget);
+// replayCursorGet / Put / Clear keep the scheduled replay's per-guild member cursor (member migration 0009, review 1
+// High 1). The purge is one batch
 // per guild [sectionExpire, tombstoneExpire, attemptCountTrim per bucket, oauthStateTrim], each `expires_at <= now`
 // and LIMIT-bounded. Three of these are the "system" scope, the one narrow, allowlisted exception to guild and member
 // scoping (checkSystem in src/db/tenant.ts; ADR 0001 "System scope (H-07c)"):
@@ -632,6 +635,37 @@ export const QUERIES = {
     scope: "system",
     sql: "DELETE FROM section WHERE guild_id = ? AND expires_at <= ? LIMIT ?",
     binds: ["guild_id", "now", "limit"],
+  },
+  /**
+   * Replay (H-07c review 1 Medium 1): re-apply a group-off only to the very consent row replay's pre-read judged older
+   * than the forget. The same UPDATE as consentRevoke, plus `granted_at = ?` bound to the granted_at that pre-read saw
+   * (and checked <= the forget's time): a re-grant in between sets a new granted_at (consentGrant's upsert), so this
+   * changes 0 rows and the member's newer grant stands. An equality pin, not `granted_at <= ?`: a range on a time column
+   * must bind the tenant clock (checkStatement), and the pin is the stricter test. consentRevoke, the route's statement
+   * (POST /v1/consent/revoke), is unchanged.
+   */
+  consentRevokeReplay: {
+    scope: "member",
+    sql: "UPDATE consent SET revoked_at = ? WHERE guild_id = ? AND member_id = ? AND consent_group = ? AND revoked_at IS NULL AND granted_at = ?",
+    binds: ["revoked_at", "guild_id", "member_id", "consent_group", "granted_at"],
+  },
+  /** Replay's per-guild member cursor (H-07c review 1 High 1; member migration 0009): where the guild's pass resumes. */
+  replayCursorGet: {
+    scope: "guild",
+    sql: "SELECT resume_at FROM replay_cursor WHERE guild_id = ?",
+    binds: ["guild_id"],
+  },
+  /** A tick deferred mid-guild: store the hash position of the first member it did not finish (one row per guild). */
+  replayCursorPut: {
+    scope: "guild",
+    sql: "INSERT INTO replay_cursor (guild_id, resume_at, updated_at) VALUES (?, ?, ?) ON CONFLICT (guild_id) DO UPDATE SET resume_at = excluded.resume_at, updated_at = excluded.updated_at",
+    binds: ["guild_id", "resume_at", "now"],
+  },
+  /** The guild's pass finished: drop its cursor, so the next pass starts at the first member. */
+  replayCursorClear: {
+    scope: "guild",
+    sql: "DELETE FROM replay_cursor WHERE guild_id = ?",
+    binds: ["guild_id"],
   },
   /** The guild cursor's first page (system scope; Tenant.guildPage only): guild ids in ascending order. */
   guildPageFirst: {

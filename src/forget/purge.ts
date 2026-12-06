@@ -30,18 +30,22 @@
 // SCHEDULED_TICK_MS (15 minutes, 96 ticks a day) scheduledTick runs at most SCHEDULED_STATEMENT_BUDGET statements:
 //   1. the guild cursor (one statement per GUILD_PAGE guild ids), then the guilds in a rotated order: tick k starts at
 //      guild k mod N, so each guild leads a tick at least once every N ticks;
-//   2. per guild, while the budget covers it: the purge batch (PURGE_STATEMENTS statements; each deletes at most
-//      PURGE_CAP rows), then replayGuild (src/forget/replay.ts) for the orphan sweep and any restored forget.
-// The rest waits for the next tick; every step is idempotent. A guild with nothing to replay costs PURGE_STATEMENTS + 2
-// statements (the member list and one forget_log page), so the 3 guilds of the G1 budget are all visited every tick.
+//   2. per guild, while the budget covers it: replayGuild (src/forget/replay.ts) with the 15-minute grace (ORPHAN_GRACE_MS)
+//      from the guild's stored member cursor: its cursor, its member list and its first events page; then the purge
+//      batch (PURGE_STATEMENTS statements; each deletes at most PURGE_CAP rows); then the guild's applies.
+// The purge is skipped on a guild heavy with replay (Kitguide Lead ruling 2026-12-06 5:38 AM CT, review 1 High 1): when
+// the guild already has a stored member cursor (a deferred replay), or when its first events page shows replay work and
+// the budget cannot cover the purge plus one apply-and-verify (APPLY_RESERVE). Its expired rows wait for a later tick
+// (reads already hide them). The rest waits for the next tick; every step is idempotent. A guild with nothing to replay
+// costs PURGE_STATEMENTS + GUILD_READS statements, so the 3 guilds of the G1 budget are all visited every tick.
 // An expired row is therefore deleted within one tick of its expiry while its table's backlog in that guild is under
-// PURGE_CAP; a larger backlog drains PURGE_CAP rows per visit, 48,000 rows per table per guild per day at 96 visits, so
-// it clears well within 24 hours. Each deleted row is one row written, the same rows its expiry would cost at any other
-// time.
+// PURGE_CAP and the guild has no replay pending; a larger backlog drains PURGE_CAP rows per visit, 48,000 rows per table
+// per guild per day at 96 visits, so it clears well within 24 hours. Each deleted row is one row written, the same rows
+// its expiry would cost at any other time.
 import { ATTEMPT_BUCKETS } from "../db/columns.ts";
 import type { Call, Tenant } from "../db/tenant.ts";
 import { fixedClock } from "../time.ts";
-import { addReplay, emptyReplay, GUILD_PAGE, replayGuild, StatementBudget, type ReplayDeps, type ReplayResult } from "./replay.ts";
+import { addReplay, CURSOR_WRITE, emptyReplay, GUILD_PAGE, GUILD_READS, ORPHAN_GRACE_MS, replayGuild, StatementBudget, type ReplayDeps, type ReplayResult } from "./replay.ts";
 
 /** The Worker's cron (wrangler.jsonc triggers.crons): every 15 minutes. */
 export const SCHEDULED_CRON = "*/15 * * * *";
@@ -90,9 +94,11 @@ export async function purgeGuild(tenant: Tenant, guildId: string, now: number): 
 export interface TickResult {
   /** Guilds in the member D1. */
   readonly guilds: number;
-  /** Guilds purged (and replayed, as far as the budget went). */
+  /** Guilds replayed (as far as the budget went), and purged unless skipped. */
   readonly visited: number;
   readonly purged: PurgeResult;
+  /** Visited guilds whose purge was skipped this tick (heavy with replay, or no budget left for it). */
+  readonly purgeSkipped: number;
   readonly replay: ReplayResult;
   /** The budget ran out before every guild was done; the next tick carries on. */
   readonly deferred: boolean;
@@ -111,8 +117,9 @@ async function allGuilds(tenant: Tenant, budget: StatementBudget): Promise<strin
 }
 
 /**
- * One scheduled tick at `now` (the Worker passes its clock's reading; tests pass a fixed one): purge, then replay, guild
- * by guild in the rotated order, within SCHEDULED_STATEMENT_BUDGET (or `budget`).
+ * One scheduled tick at `now` (the Worker passes its clock's reading; tests pass a fixed one): per guild in the rotated
+ * order, replay from the guild's member cursor with the 15-minute grace, and the purge unless the guild is heavy with
+ * replay, within SCHEDULED_STATEMENT_BUDGET (or `budget`).
  */
 export async function scheduledTick(deps: ReplayDeps, now: number, budget: StatementBudget = new StatementBudget(SCHEDULED_STATEMENT_BUDGET)): Promise<TickResult> {
   const guilds = await allGuilds(deps.tenant, budget);
@@ -121,25 +128,33 @@ export async function scheduledTick(deps: ReplayDeps, now: number, budget: State
   const purged = emptyPurge();
   const replay = emptyReplay();
   let visited = 0;
+  let purgeSkipped = 0;
   let deferred = false;
   for (const guildId of order) {
-    if (!budget.fits(PURGE_STATEMENTS + 2)) {
+    if (!budget.fits(GUILD_READS + CURSOR_WRITE)) {
       deferred = true;
       break;
     }
-    const p = await purgeGuild(deps.tenant, guildId, now);
-    budget.spend(PURGE_STATEMENTS);
-    purged.sections += p.sections;
-    purged.tombstones += p.tombstones;
-    purged.attemptCounters += p.attemptCounters;
-    purged.oauthStates += p.oauthStates;
+    let ran = false;
+    const purge = {
+      statements: PURGE_STATEMENTS,
+      run: async () => {
+        const p = await purgeGuild(deps.tenant, guildId, now);
+        purged.sections += p.sections;
+        purged.tombstones += p.tombstones;
+        purged.attemptCounters += p.attemptCounters;
+        purged.oauthStates += p.oauthStates;
+        ran = true;
+      },
+    };
+    const r = await replayGuild(deps, guildId, now, { graceMs: ORPHAN_GRACE_MS, budget, verify: true, resume: true, purge });
     visited++;
-    const r = await replayGuild(deps, guildId, now, budget, { verify: true });
+    if (!ran) purgeSkipped++;
     addReplay(replay, r);
     if (r.deferred) {
       deferred = true;
       break;
     }
   }
-  return { guilds: guilds.length, visited, purged, replay, deferred };
+  return { guilds: guilds.length, visited, purged, purgeSkipped, replay, deferred };
 }

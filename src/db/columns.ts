@@ -29,6 +29,11 @@ export type ColumnClass =
   | "count"
   /** INTEGER: nanoseconds past a document stamp's epoch millisecond (H-05b1; src/validate/stamp.ts subMsNs), 0..999999. */
   | "sub_ms_ns"
+  /**
+   * INTEGER (H-07c): a position in keyed-hash order, 0..65535: the first two bytes (big-endian) of a keyed hash. Never a
+   * whole hash and never an id (src/forget/replay.ts hashPosition: the replay cursor).
+   */
+  | "hash_position"
   /** BLOB: AES-GCM envelope of a Discord ID or token (D-025, H-04). Column name ends in _enc. */
   | "ciphertext"
   /** BLOB: 32-byte keyed hash of a Discord ID, for lookups (D-025). Column name ends in _hmac. */
@@ -50,6 +55,7 @@ export const CLASS_TYPE: Readonly<Record<ColumnClass, ColumnType>> = {
   limit: "INTEGER",
   count: "INTEGER",
   sub_ms_ns: "INTEGER",
+  hash_position: "INTEGER",
   ciphertext: "BLOB",
   discord_hmac: "BLOB",
   hash32: "BLOB",
@@ -310,6 +316,17 @@ export const COLUMNS = {
       observed_at: time(),
       observed_sub_ns: subMsNs,
       created_at: time(),
+    },
+    /**
+     * H-07c (member migration 0009; Kitguide Lead ruling 2026-12-06 5:38 AM CT, review 1 High 1): the scheduled replay's
+     * per-guild member cursor, at most one row per guild. resume_at is the hash position (hashPosition in
+     * src/forget/replay.ts) of the first member a deferred tick did not finish; the next tick resumes there. Deleted when a
+     * guild's pass finishes. Guild cursor state: no member id, no whole hash.
+     */
+    replay_cursor: {
+      guild_id: id(),
+      resume_at: { class: "hash_position", nullable: false },
+      updated_at: time(),
     },
     audit: {
       audit_id: { class: "rowid", nullable: false },

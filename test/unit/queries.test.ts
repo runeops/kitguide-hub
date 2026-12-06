@@ -44,6 +44,8 @@ describe("declared statements", () => {
       "sectionForget", "consentForget", "contactForget", "pairingForget", "inviteForgetCreator", "inviteForgetRedeemer", "auditForgetActor", "auditForgetSubject", "requestNonceForget", "deviceForget", "memberForget",
       // H-07c: the expiry purge (src/forget/purge.ts).
       "tombstoneExpire", "sectionExpire",
+      // H-07c review 1 High 1: the replay member cursor's clear (one row per guild, guild-scoped).
+      "replayCursorClear",
     ]);
     // H-07b: every forget delete is an unconditional delete of one member's rows in the context's guild: no LIMIT, no
     // time or other filter, so nothing of the member is left behind by a cap.

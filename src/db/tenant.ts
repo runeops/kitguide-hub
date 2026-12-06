@@ -481,6 +481,9 @@ function checkValue(stmt: string, bind: string, spec: ColumnSpec | null, v: unkn
     case "sub_ms_ns":
       // H-05b1: nanoseconds past a stamp's millisecond (src/validate/stamp.ts subMsNs).
       return Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 999_999 ? (v as number) : bad("bad_value", "must be an integer 0..999999");
+    case "hash_position":
+      // H-07c: the replay cursor's position in keyed-hash order (two bytes of a keyed hash).
+      return Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 65_535 ? (v as number) : bad("bad_value", "must be an integer 0..65535");
     case "ciphertext":
       return isBytes(v) ? v : bad("binary_only", "takes bytes only");
     case "discord_hmac":

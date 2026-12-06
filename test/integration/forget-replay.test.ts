@@ -18,11 +18,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { importHubKeys, lookupHash } from "../../src/crypto/at-rest.ts";
 import { toHex } from "../../src/crypto/encoding.ts";
 import { RETENTION_MS } from "../../src/db/columns.ts";
+import { Tenant } from "../../src/db/tenant.ts";
+import { fixedClock } from "../../src/time.ts";
 import { QUERIES } from "../../src/db/queries.ts";
 import { appendForgetEvent, MEMBER_EVENTS_MAX_MEMBERS, memberEventsPage, memberEventsSql } from "../../src/forget/log.ts";
 import { FORGET_MANIFEST } from "../../src/forget/manifest.ts";
-import { scheduledTick } from "../../src/forget/purge.ts";
-import { ORPHAN_GRACE_MS, planCycles, replayAll, replayGuild, StatementBudget, type ReplayDeps } from "../../src/forget/replay.ts";
+import { PURGE_STATEMENTS, SCHEDULED_STATEMENT_BUDGET, scheduledTick } from "../../src/forget/purge.ts";
+import { APPLY_RESERVE, canReopen, CURSOR_WRITE, emptyReplay, FULL_APPLY_STATEMENTS, GUILD_READS, hashPosition, ORPHAN_GRACE_MS, planCycles, reopenCheck, replayAll, replayGuild, RESTORE_GRACE_MS, restoreReplay, StatementBudget, VERIFY_MEMBER_STATEMENTS, type ReplayDeps } from "../../src/forget/replay.ts";
 import { memberFootprint, verifyGroupOff, verifyMemberForgotten } from "../../src/forget/verify.ts";
 import { newHubId } from "../../src/crypto/encoding.ts";
 import { ROOT, tempDir } from "../helpers.ts";
@@ -86,6 +88,11 @@ async function cycle(g: Seeded, m: TestMember): Promise<[string, string | null][
   const r = await hub.d1.forgetLog.prepare("SELECT action, consent_group FROM forget_event WHERE hex(guild_key_hash) = ? AND hex(member_key_hash) = ? ORDER BY event_id").bind(gh, mh).all<{ action: string; consent_group: string | null }>();
   return r.results.map((e) => [e.action, e.consent_group]);
 }
+/** The guild's stored member cursor (replay_cursor.resume_at), or null. Read directly: a test may look, never write. */
+const cursorOf = async (g: Seeded): Promise<number | null> => (await hub.d1.members.prepare("SELECT resume_at FROM replay_cursor WHERE guild_id = ?").bind(g.guildId).all<{ resume_at: number }>()).results[0]?.resume_at ?? null;
+/** Explicit graces (review 1 High 2): restore-replay applies every orphan at once; the live cron waits 15 minutes. */
+const RESTORE = { graceMs: RESTORE_GRACE_MS } as const;
+const CRON = { graceMs: ORPHAN_GRACE_MS } as const;
 const allEvents = async () => (await hub.d1.forgetLog.prepare("SELECT count(*) AS n FROM forget_event").all<{ n: number }>()).results[0]?.n ?? -1;
 
 const selfForget = (g: Seeded, m: TestMember) => hub.signed(m.device, g.guildId, "POST", "/v1/me/forget", {});
@@ -95,19 +102,27 @@ const failingOn = (sql: string) => recordingD1(hub.d1.members, (sqls) => (sqls.i
 
 describe("planCycles (pure)", () => {
   const ev = (action: "requested" | "completed", at: number, consentGroup: string | null = null) => ({ action, at, consentGroup });
-  it("a completed cycle applies at once at its completed time; an orphan only once older than the 15-minute grace window", () => {
+  it("the cron's grace: a completed cycle applies at once at its completed time; an orphan only once older than the 15-minute grace window", () => {
     expect(ORPHAN_GRACE_MS).toBe(15 * 60 * 1000);
     const now = T0 + ORPHAN_GRACE_MS;
-    expect(planCycles([ev("requested", T0), ev("completed", T0 + 1)], T0 + 2)).toEqual([{ consentGroup: null, applyAt: T0 + 1, healOrphan: false, youngOrphan: false }]);
-    expect(planCycles([ev("requested", T0)], now)).toEqual([{ consentGroup: null, applyAt: null, healOrphan: false, youngOrphan: true }]);
-    expect(planCycles([ev("requested", T0)], now + 1)).toEqual([{ consentGroup: null, applyAt: T0, healOrphan: true, youngOrphan: false }]);
+    const G = ORPHAN_GRACE_MS;
+    expect(planCycles([ev("requested", T0), ev("completed", T0 + 1)], T0 + 2, G)).toEqual([{ consentGroup: null, applyAt: T0 + 1, healOrphan: false, youngOrphan: false }]);
+    expect(planCycles([ev("requested", T0)], now, G)).toEqual([{ consentGroup: null, applyAt: null, healOrphan: false, youngOrphan: true }]);
+    expect(planCycles([ev("requested", T0)], now + 1, G)).toEqual([{ consentGroup: null, applyAt: T0, healOrphan: true, youngOrphan: false }]);
     // An earlier completed cycle still applies while a young orphan of the same group is left alone.
-    expect(planCycles([ev("requested", T0, KIND), ev("completed", T0, KIND), ev("requested", now, KIND)], now + 1)).toEqual([{ consentGroup: KIND, applyAt: T0, healOrphan: false, youngOrphan: true }]);
+    expect(planCycles([ev("requested", T0, KIND), ev("completed", T0, KIND), ev("requested", now, KIND)], now + 1, G)).toEqual([{ consentGroup: KIND, applyAt: T0, healOrphan: false, youngOrphan: true }]);
     // Cycles are per consent group; replayed / verified (never written) are ignored.
-    expect(planCycles([ev("completed", T0, KIND), { action: "replayed", at: T0, consentGroup: OTHER }, ev("requested", T0, OTHER)], now + 1)).toEqual([
+    expect(planCycles([ev("completed", T0, KIND), { action: "replayed", at: T0, consentGroup: OTHER }, ev("requested", T0, OTHER)], now + 1, G)).toEqual([
       { consentGroup: KIND, applyAt: T0, healOrphan: false, youngOrphan: false },
       { consentGroup: OTHER, applyAt: T0, healOrphan: true, youngOrphan: false },
     ]);
+  });
+
+  it("restore-replay's grace (Lead ruling, review 1 High 2, option A): 0, so every orphan is applied at once, whatever its age", () => {
+    expect(RESTORE_GRACE_MS).toBe(0);
+    for (const now of [T0, T0 + 1, T0 + MIN]) expect(planCycles([ev("requested", T0)], now, RESTORE_GRACE_MS)).toEqual([{ consentGroup: null, applyAt: T0, healOrphan: true, youngOrphan: false }]);
+    expect(planCycles([ev("requested", T0, KIND), ev("completed", T0, KIND), ev("requested", T0 + MIN, KIND)], T0 + MIN, RESTORE_GRACE_MS)).toEqual([{ consentGroup: KIND, applyAt: T0 + MIN, healOrphan: true, youngOrphan: false }]);
+    expect(() => planCycles([], T0, Number.NaN)).toThrow(TypeError);
   });
 });
 
@@ -147,7 +162,7 @@ describe("restore-then-replay (file snapshot of the member D1; forget_log is not
 
     // Replay one minute after the completed event: a completed cycle is not subject to the grace window.
     hub.now = T0 + 6 * MIN;
-    const r = await replayAll(await deps(), hub.now);
+    const r = await replayAll(await deps(), hub.now, RESTORE);
     expect([r.fullApplied, r.groupsApplied, r.healed, r.findings]).toEqual([1, 0, 0, []]);
     expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(true);
     expect(await discordCount(g, m)).toBe(0);
@@ -161,7 +176,7 @@ describe("restore-then-replay (file snapshot of the member D1; forget_log is not
     expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
 
     // Again: a no-op (nothing of the member present, nothing appended).
-    const again = await replayAll(await deps(), hub.now + MIN);
+    const again = await replayAll(await deps(), hub.now + MIN, RESTORE);
     expect([again.fullApplied, again.healed]).toEqual([0, 0]);
     expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
   });
@@ -186,14 +201,14 @@ describe("restore-then-replay (file snapshot of the member D1; forget_log is not
     expect([restored.discord, restored.consents, restored.sections]).toEqual([{ discord_id_enc: 1, discord_id_hmac: 1, role_connection_enc: 1, discord_login_hmac: 1 }, { [KIND]: "active", [OTHER]: "active" }, { [KIND]: 1, [OTHER]: 1 }]);
 
     hub.now = T0 + 6 * MIN;
-    const r = await replayGuild(await deps(), g.guildId, hub.now);
+    const r = await replayGuild(await deps(), g.guildId, hub.now, RESTORE);
     expect([r.fullApplied, r.groupsApplied, r.healed, r.findings]).toEqual([0, 1, 0, []]);
     // Only KIND is off: verifyGroupOff against the restored footprint finds nothing else of the member changed.
     expect(await verifyGroupOff(hub.d1.members, target, restored)).toEqual({ ok: true, findings: [] });
     expect([await activeConsent(g, m, OTHER), await sectionsOf(g, m, OTHER), await sectionsOf(g, m, KIND), await discordCount(g, m)]).toEqual([1, 1, 0, 4]);
     expect(await cycle(g, m)).toEqual([["requested", KIND], ["completed", KIND]]);
     // Again: a no-op.
-    expect((await replayGuild(await deps(), g.guildId, hub.now + MIN)).groupsApplied).toBe(0);
+    expect((await replayGuild(await deps(), g.guildId, hub.now + MIN, RESTORE)).groupsApplied).toBe(0);
   });
 
   it("two guilds: replaying one guild re-applies its forgets only; the other guild's restored rows are untouched", async () => {
@@ -208,7 +223,7 @@ describe("restore-then-replay (file snapshot of the member D1; forget_log is not
     expect((await selfForget(b, mb)).status).toBe(200);
     await restoreMembers(hub.d1.members, file);
     const bRows = await guildRows(b.guildId);
-    const r = await replayGuild(await deps(), a.guildId, hub.now + MIN);
+    const r = await replayGuild(await deps(), a.guildId, hub.now + MIN, RESTORE);
     expect(r.fullApplied).toBe(1);
     expect((await verifyMemberForgotten(hub.d1.members, { guildId: a.guildId, memberId: ma.memberId })).ok).toBe(true);
     expect(await guildRows(b.guildId)).toEqual(bRows);
@@ -216,10 +231,10 @@ describe("restore-then-replay (file snapshot of the member D1; forget_log is not
   });
 });
 
-describe("orphan cycles: the 15-minute grace window (replay and the cron sweep alike)", () => {
-  // The two entry points that may act on an orphan: an operator replay, and the scheduled tick's sweep.
+describe("orphan cycles: the 15-minute grace window on the live cron (review 1 High 2: grace only there)", () => {
+  // The live sweep with the cron's grace: replay over every guild with ORPHAN_GRACE_MS, and the scheduled tick itself.
   const runners = {
-    replay: async (now: number) => (await replayAll(await deps(), now)),
+    "replay with the cron's grace": async (now: number) => (await replayAll(await deps(), now, CRON)),
     "cron sweep": async (now: number) => (await scheduledTick(await deps(), now)).replay,
   } as const;
 
@@ -284,7 +299,7 @@ describe("orphan cycles: the 15-minute grace window (replay and the cron sweep a
     const key = { guildKeyHash: await lookupHash(keys, "forget-guild", g.guildId), memberKeyHash: await lookupHash(keys, "forget-member", m.memberId) };
     await appendForgetEvent(hub.d1.forgetLog, { ...key, receiptId: newHubId(), action: "requested", at: T0, consentGroup: KIND });
     const rows = await guildRows(g.guildId);
-    const r = await replayGuild(await deps(), g.guildId, T0 + ORPHAN_GRACE_MS + 1);
+    const r = await replayGuild(await deps(), g.guildId, T0 + ORPHAN_GRACE_MS + 1, CRON);
     expect([r.groupsApplied, r.healed]).toEqual([0, 1]);
     expect(await guildRows(g.guildId)).toEqual(rows);
     expect(await cycle(g, m)).toEqual([["requested", KIND], ["completed", KIND]]);
@@ -297,7 +312,7 @@ describe("orphan cycles: the 15-minute grace window (replay and the cron sweep a
     expect((await revoke(g, m)).status).toBe(200);
     hub.now = T0 + 10 * MIN;
     expect((await hub.signed(m.device, g.guildId, "POST", "/v1/consent/grant", grantBody)).status).toBe(200);
-    const r = await replayGuild(await deps(), g.guildId, T0 + 60 * MIN);
+    const r = await replayGuild(await deps(), g.guildId, T0 + 60 * MIN, CRON);
     expect([r.groupsApplied, r.superseded, r.healed]).toEqual([0, 1, 0]);
     expect(await activeConsent(g, m, KIND)).toBe(1);
     expect(await cycle(g, m)).toEqual([["requested", KIND], ["completed", KIND]]);
@@ -319,7 +334,7 @@ describe("replay's reads and budget", () => {
       all: () => (log.push({ sql, binds, via: "all" }), real.prepare(sql).bind(...(binds as never[])).all()) as never,
     });
     const forgetLog = { prepare: (sql: string) => wrap(sql, []), batch: () => Promise.reject(new Error("no batch")) };
-    const r = await replayGuild({ ...(await deps()), forgetLog }, g.guildId, T0);
+    const r = await replayGuild({ ...(await deps()), forgetLog }, g.guildId, T0, CRON);
     expect(r.members).toBe(4);
     expect(log.map((l) => [l.via, l.sql])).toEqual([["all", memberEventsSql(4)]]);
     // Binds: the guild hash, the 4 member hashes (32 bytes each), the cursor 0 and the page limit: no raw id.
@@ -350,11 +365,229 @@ describe("replay's reads and budget", () => {
     hub.now = T0 + 5 * MIN;
     expect((await hub.call(await hub.sign(m.device, g.guildId, "POST", "/v1/me/forget", {}), failingOn(QUERIES.memberForget.sql))).status).toBe(500);
     const later = hub.now + ORPHAN_GRACE_MS + 1;
-    const short = await replayGuild(await deps(), g.guildId, later, new StatementBudget(10));
-    expect([short.deferred, short.fullApplied, short.statements]).toEqual([true, 0, 2]);
+    // The member cursor, the member list, one events page; the apply does not fit, so the cursor is stored (1 more).
+    const short = await replayGuild(await deps(), g.guildId, later, { ...CRON, budget: new StatementBudget(10), resume: true });
+    expect([short.deferred, short.fullApplied, short.statements]).toEqual([true, 0, GUILD_READS + CURSOR_WRITE]);
     expect(await cycle(g, m)).toEqual([["requested", null]]);
-    const rest = await replayGuild(await deps(), g.guildId, later, new StatementBudget(45));
-    expect([rest.deferred, rest.fullApplied, rest.healed]).toEqual([false, 1, 1]);
+    expect(await cursorOf(g)).not.toBeNull();
+    const rest = await replayGuild(await deps(), g.guildId, later, { ...CRON, budget: new StatementBudget(45), resume: true });
+    expect([rest.deferred, rest.fullApplied, rest.healed, rest.resumed]).toEqual([false, 1, 1, 1]);
     expect(rest.statements).toBeLessThanOrEqual(45);
+    // The pass finished: the cursor is gone, so the next pass starts at the first member.
+    expect(await cursorOf(g)).toBeNull();
+  });
+});
+
+/** A forget_log D1 that records every statement and its binds (reads pass through; nothing else is changed). */
+function recordingForgetLog(failCompleted = false) {
+  const log: { sql: string; binds: unknown[]; via: string }[] = [];
+  const real = hub.d1.forgetLog;
+  const wrap = (sql: string, binds: unknown[]): ReturnType<typeof real.prepare> => ({
+    bind: (...v) => wrap(sql, v),
+    run: () => {
+      log.push({ sql, binds, via: "run" });
+      // A forget whose `completed` append fails after its members batch committed (the lost-completed orphan).
+      if (failCompleted && binds.includes("completed")) return Promise.reject(new Error("forget_log unavailable")) as never;
+      return real.prepare(sql).bind(...(binds as never[])).run() as never;
+    },
+    all: () => (log.push({ sql, binds, via: "all" }), real.prepare(sql).bind(...(binds as never[])).all()) as never,
+  });
+  return { log, db: { prepare: (sql: string) => wrap(sql, []), batch: () => Promise.reject(new Error("no batch")) } };
+}
+
+/** `n` plain members (inserted directly, no device), each with a forget-member hash sorting before `before`. */
+async function membersBefore(g: Seeded, before: Uint8Array, n: number): Promise<void> {
+  const keys = await importHubKeys(hub.secrets);
+  for (let added = 0; added < n; ) {
+    const id = newHubId();
+    if (toHex(await lookupHash(keys, "forget-member", id)) >= toHex(before)) continue;
+    await hub.tenant.query({ guildId: g.guildId, memberId: id }, "memberInsert", { role: "member", status: "active", created_at: T0, updated_at: T0 });
+    added++;
+  }
+}
+
+/** The guild's members' forget-member hashes, in keyed-hash order (the order replay visits them). */
+async function hashOrder(g: Seeded): Promise<Uint8Array[]> {
+  const keys = await importHubKeys(hub.secrets);
+  const ids = (await hub.tenant.query({ guildId: g.guildId }, "memberListAll", { limit: 1000 })).rows.map((x) => String(x["member_id"]));
+  const hashes = await Promise.all(ids.map((id) => lookupHash(keys, "forget-member", id)));
+  return hashes.sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1));
+}
+
+describe("review 1 High 1: the persisted member cursor (member migration 0009) and the tick's budget", () => {
+  it("the budget figures: one apply-and-verify (a full-member forget, its verification, one heal) always fits a tick that resumes a guild from its cursor; under 224e9cc, 4 events pages after the purge did not leave room for it", () => {
+    expect(APPLY_RESERVE).toBe(FULL_APPLY_STATEMENTS + VERIFY_MEMBER_STATEMENTS + 1);
+    // The guild cursor, then this guild's member cursor, member list and one events page (no purge: it has a cursor).
+    expect(1 + GUILD_READS + APPLY_RESERVE + CURSOR_WRITE).toBeLessThanOrEqual(SCHEDULED_STATEMENT_BUDGET);
+    // 224e9cc: every tick restarted at the first 50-member chunk: guild cursor, purge, member list, 4 pages, then the apply.
+    expect(1 + PURGE_STATEMENTS + 1 + 4 + FULL_APPLY_STATEMENTS + VERIFY_MEMBER_STATEMENTS).toBeGreaterThan(SCHEDULED_STATEMENT_BUDGET);
+  });
+
+  it("a restored, completed full-member forget whose member sits in the fourth 50-member chunk (deferred on every tick under 224e9cc) completes within a few cron ticks at the cron's budget: verifier clean, data gone", { timeout: 120_000 }, async () => {
+    const g = await seedGuild(hub);
+    const keys = await importHubKeys(hub.secrets);
+    // A target whose keyed hash sorts in the upper half, so 160 plain members can be placed before it.
+    let m = await richMember(g);
+    for (let i = 0; i < 20 && hashPosition(await lookupHash(keys, "forget-member", m.memberId)) < 0x8000; i++) m = await richMember(g);
+    const target = await lookupHash(keys, "forget-member", m.memberId);
+    expect(hashPosition(target)).toBeGreaterThanOrEqual(0x8000);
+    await membersBefore(g, target, 3 * MEMBER_EVENTS_MAX_MEMBERS + 10);
+    const rank = (await hashOrder(g)).findIndex((h) => toHex(h) === toHex(target));
+    expect(Math.floor(rank / MEMBER_EVENTS_MAX_MEMBERS)).toBeGreaterThanOrEqual(3);
+
+    const file = join(tempDir(), "members.json");
+    await snapshotMembers(hub.d1.members, file);
+    hub.now = T0 + 5 * MIN;
+    expect((await selfForget(g, m)).status).toBe(200);
+    await restoreMembers(hub.d1.members, file);
+    expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(false);
+    expect(await discordCount(g, m)).toBe(4);
+
+    const ticks = [];
+    for (let k = 1; k <= 5 && !(await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok; k++) {
+      const t = await scheduledTick(await deps(), hub.now + k * 15 * MIN);
+      expect(t.replay.findings).toEqual([]);
+      expect(t.replay.statements).toBeLessThanOrEqual(SCHEDULED_STATEMENT_BUDGET);
+      ticks.push(t);
+    }
+    // Tick 1 read the first chunks (purge ran), could not fit the apply, and stored the cursor at the target.
+    expect([ticks[0]?.deferred, ticks[0]?.replay.fullApplied, ticks[0]?.purgeSkipped]).toEqual([true, 0, 0]);
+    // Tick 2 resumed there, skipped the purge (a deferred replay), and applied and verified the forget.
+    expect([ticks.length, ticks[1]?.replay.resumed, ticks[1]?.replay.fullApplied, ticks[1]?.purgeSkipped, ticks[1]?.deferred]).toEqual([2, 1, 1, 1, false]);
+    expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(true);
+    expect(await discordCount(g, m)).toBe(0);
+    expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
+    // The pass finished: the cursor is gone, and the next tick starts at the first member and purges again.
+    expect(await cursorOf(g)).toBeNull();
+    const next = await scheduledTick(await deps(), hub.now + 6 * 15 * MIN);
+    expect([next.replay.resumed, next.replay.fullApplied, next.purgeSkipped, next.deferred]).toEqual([0, 0, 0, false]);
+  });
+
+  it("the cursor survives a restart: a deferred run stores it in the member D1; a new Tenant, new keys and a new tick (no JS state carried over) resume from it, not from the first member", { timeout: 60_000 }, async () => {
+    const g = await seedGuild(hub);
+    for (let i = 0; i < 70; i++) await hub.tenant.query({ guildId: g.guildId, memberId: newHubId() }, "memberInsert", { role: "member", status: "active", created_at: T0, updated_at: T0 });
+    const order = await hashOrder(g);
+    expect(order.length).toBe(71);
+    // Budget for the member cursor, the member list and the first page (and the cursor write): it defers at chunk 2.
+    const first = await replayGuild(await deps(), g.guildId, T0, { ...CRON, budget: new StatementBudget(GUILD_READS + CURSOR_WRITE), resume: true });
+    expect([first.deferred, first.members]).toEqual([true, MEMBER_EVENTS_MAX_MEMBERS]);
+    // The stored cursor is the hash position of the first member the run did not read (the 51st in keyed-hash order).
+    const stored = await cursorOf(g);
+    const at = order[MEMBER_EVENTS_MAX_MEMBERS] ?? new Uint8Array(32);
+    expect(stored).toBe(hashPosition(at));
+    const after = order.filter((h) => hashPosition(h) >= (stored ?? -1));
+
+    // "Restart": a new Tenant on the same member D1, keys imported again, a new scheduledTick; forget_log reads recorded.
+    const rec = recordingForgetLog();
+    const fresh = (): Promise<ReplayDeps> => importHubKeys(hub.secrets).then((keys) => ({ tenant: new Tenant(hub.d1.members, fixedClock(T0)), forgetLog: rec.db, keys, members: hub.d1.members }));
+    const tick = await scheduledTick(await fresh(), T0 + 15 * MIN);
+    expect([tick.replay.resumed, tick.replay.members, tick.purgeSkipped, tick.deferred]).toEqual([1, after.length, 1, false]);
+    // It read only the members at or after the cursor: no hash of the members before it was bound.
+    const bound = rec.log.flatMap((l) => l.binds.slice(1, -2)).map((b) => toHex(b as Uint8Array));
+    expect(bound.sort()).toEqual(after.map(toHex).sort());
+    expect(order.filter((h) => hashPosition(h) < (stored ?? 0)).some((h) => bound.includes(toHex(h)))).toBe(false);
+    // The pass finished: the cursor is deleted, and the next tick (another fresh start) reads every member again.
+    expect(await cursorOf(g)).toBeNull();
+    rec.log.length = 0;
+    const next = await scheduledTick(await fresh(), T0 + 30 * MIN);
+    expect([next.replay.resumed, next.replay.members, next.purgeSkipped]).toEqual([0, 71, 0]);
+  });
+});
+
+describe("review 1 High 2 (option A): restore-replay applies every orphan at once; the hub reopens only when canReopen", () => {
+  it("a young orphan full-member requested after a restore (deletion committed, completed lost): reopen is refused until restore-replay applies it at once (no 15-minute wait) and the verifier is clean", async () => {
+    const g = await seedGuild(hub);
+    const m = await richMember(g);
+    const file = join(tempDir(), "members.json");
+    await snapshotMembers(hub.d1.members, file);
+    hub.now = T0 + 5 * MIN;
+    const lost = recordingForgetLog(true);
+    expect((await hub.call(await hub.sign(m.device, g.guildId, "POST", "/v1/me/forget", {}), undefined, lost.db as never)).status).toBe(500);
+    expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(true);
+    expect(await cycle(g, m)).toEqual([["requested", null]]);
+
+    // A prompt restore brings the member back, Discord ID included.
+    await restoreMembers(hub.d1.members, file);
+    expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(false);
+    const now = hub.now + MIN;
+    expect(now - T0 - 5 * MIN).toBeLessThan(ORPHAN_GRACE_MS);
+
+    // Reopen is refused: the young orphan is outstanding.
+    const before = await reopenCheck(await deps(), now);
+    expect([before.canReopen, before.outstanding, before.findings]).toEqual([false, 1, []]);
+    // The live cron keeps its grace and leaves it alone, so no tick makes reopening safe.
+    const tick = await scheduledTick(await deps(), now);
+    expect([tick.replay.fullApplied, tick.replay.youngOrphans]).toEqual([0, 1]);
+    expect((await reopenCheck(await deps(), now)).canReopen).toBe(false);
+    expect(await discordCount(g, m)).toBe(4);
+
+    // Restore-replay applies it at once, verifies it and heals it with one completed; then reopening is allowed.
+    const rr = await restoreReplay(await deps(), now);
+    expect([rr.applied.fullApplied, rr.applied.healed, rr.applied.youngOrphans, rr.applied.findings]).toEqual([1, 1, 0, []]);
+    expect([rr.check.outstanding, rr.check.findings, rr.check.canReopen, rr.canReopen]).toEqual([0, [], true, true]);
+    expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(true);
+    expect(await discordCount(g, m)).toBe(0);
+    expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
+    expect((await reopenCheck(await deps(), now)).canReopen).toBe(true);
+  });
+
+  it("a completed group-off brought back by a restore: reopen is refused until restore-replay; the check then verifies the group off; a later re-grant does not block reopening", async () => {
+    const g = await seedGuild(hub);
+    const m = await richMember(g);
+    const file = join(tempDir(), "members.json");
+    await snapshotMembers(hub.d1.members, file);
+    hub.now = T0 + 5 * MIN;
+    expect((await revoke(g, m)).status).toBe(200);
+    await restoreMembers(hub.d1.members, file);
+    const rows = await guildRows(g.guildId);
+    const before = await reopenCheck(await deps(), hub.now + MIN);
+    expect([before.canReopen, before.outstanding]).toEqual([false, 1]);
+    // The check is a dry run: it changed nothing.
+    expect(await guildRows(g.guildId)).toEqual(rows);
+    expect(await activeConsent(g, m, KIND)).toBe(1);
+    const rr = await restoreReplay(await deps(), hub.now + MIN);
+    expect([rr.applied.groupsApplied, rr.check.outstanding, rr.check.findings, rr.canReopen]).toEqual([1, 0, [], true]);
+    expect([await activeConsent(g, m, KIND), await sectionsOf(g, m, KIND), await activeConsent(g, m, OTHER)]).toEqual([0, 0, 1]);
+    // The member re-grants later: their newer choice stands and does not block reopening.
+    hub.now = T0 + 30 * MIN;
+    expect((await hub.signed(m.device, g.guildId, "POST", "/v1/consent/grant", grantBody)).status).toBe(200);
+    const after = await reopenCheck(await deps(), hub.now);
+    expect([after.canReopen, after.superseded]).toEqual([true, 1]);
+  });
+
+  it("canReopen (pure) refuses any outstanding cycle, verifier finding, deferral or orphan left alone", () => {
+    expect(canReopen(emptyReplay())).toBe(true);
+    for (const bad of [{ outstanding: 1 }, { youngOrphans: 1 }, { deferred: true }, { findings: ["member.member_id: 1 row(s) remain"] }]) expect(canReopen({ ...emptyReplay(), ...bad })).toBe(false);
+  });
+});
+
+describe("review 1 Medium 1: the group-off re-check runs in the revoke batch", () => {
+  it("a re-grant between replay's consent pre-read and its revoke batch is left on: superseded, not applied, not healed (the newer grant wins)", async () => {
+    const g = await seedGuild(hub);
+    const m = await richMember(g);
+    const file = join(tempDir(), "members.json");
+    await snapshotMembers(hub.d1.members, file);
+    hub.now = T0 + 5 * MIN;
+    expect((await revoke(g, m)).status).toBe(200);
+    await restoreMembers(hub.d1.members, file);
+    expect(await activeConsent(g, m, KIND)).toBe(1);
+
+    // The member re-grants KIND just after replay's pre-read, before its batch commits.
+    const regrantAt = T0 + 20 * MIN;
+    let raced = 0;
+    const racing = recordingD1(hub.d1.members, async (sqls) => {
+      if (raced > 0 || !sqls.includes(QUERIES.consentRevokeReplay.sql)) return;
+      raced++;
+      await hub.tenant.query({ guildId: g.guildId, memberId: m.memberId }, "consentGrant", { consent_group: KIND, audience: "guild", catalog_version: 1, section_version: 1, granted_at: regrantAt });
+    }).db;
+    const r = await replayGuild({ ...(await deps()), tenant: new Tenant(racing, fixedClock(T0)) }, g.guildId, T0 + 30 * MIN, RESTORE);
+    expect(raced).toBe(1);
+    expect([r.groupsApplied, r.superseded, r.healed, r.findings]).toEqual([0, 1, 0, []]);
+    expect(await activeConsent(g, m, KIND)).toBe(1);
+    expect(await hub.count("SELECT count(*) AS n FROM consent WHERE guild_id = ? AND member_id = ? AND consent_group = ? AND granted_at = ?", g.guildId, m.memberId, KIND, regrantAt)).toBe(1);
+    expect(await cycle(g, m)).toEqual([["requested", KIND], ["completed", KIND]]);
+    // POST /v1/consent/revoke's statement is unchanged; replay's is its twin with the granted_at pin.
+    expect(QUERIES.consentRevoke.sql).toBe("UPDATE consent SET revoked_at = ? WHERE guild_id = ? AND member_id = ? AND consent_group = ? AND revoked_at IS NULL");
+    expect(QUERIES.consentRevokeReplay.sql).toBe(`${QUERIES.consentRevoke.sql} AND granted_at = ?`);
   });
 });

@@ -24,6 +24,9 @@ describe("docs/privacy-note.md", () => {
     ["30 days after the last successful upload or heartbeat", "30 days after your last successful upload or heartbeat"],
     ["turning a group off deletes that group's data at once", "that group's data is deleted at once"],
     ["a receipt with no member data", "a receipt that holds no member data"],
+    // H-07c review 1 Medium 2: the forget log's retention, stated beside the 30-day marker.
+    ["the forget log keeps keyed hashes of the guild and member, never raw ids", "the append-only forget log keeps keyed hashes of your guild and of you (never your raw IDs or your Discord ID)"],
+    ["the forget log has no expiry, so forgets can be replayed after a restore", "with no expiry, so the forget can be applied again after a restore"],
   ])("states %s", (_fact, text) => {
     expect(note).toContain(text);
   });
@@ -36,9 +39,14 @@ describe("docs/restore-policy.md (RULINGS #5)", () => {
     ["replay forgets after a restore", "Replay forgets from `forget_log`."],
     ["the signed offline export fallback", "replay from Nathan's signed offline export instead"],
     ["run the verifier", "Run the verifier."],
-    ["reopen only when clean", "Reopen only when every tick passes with no deferred work and no finding."],
     ["no reopen in the gap", "Do not reopen in the gap where forgotten rows have reappeared"],
+    // Kitguide Lead ruling 2026-12-06 5:38 AM CT (review 1 High 2, option A): the narrowed wording.
+    ["the hub stays closed until every forget is applied and verified", "Keep the hub closed from the restore until every forget is applied and verified."],
+    ["restore-replay always runs before reopen", "Restore-replay always runs before reopen."],
+    ["restore-replay applies every orphan requested at once", "every orphan `requested` (no later `completed`) at once, whatever its age"],
+    ["grace only on the live cron", "The 15-minute grace window applies only to the live cron sweep"],
     ["the 15-minute grace window", "older than the 15-minute grace window"],
+    ["reopen only on canReopen", "Reopen only when restore-replay reports `canReopen`: every forget applied and verified."],
   ])("states %s", (_fact, text) => {
     expect(policy).toContain(text);
   });

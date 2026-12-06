@@ -46,7 +46,7 @@ function validRow(table: string): Record<string, string | number | null | Uint8A
     else if (spec.class === "section_json") row[col] = JSON.stringify({ kind: "addons.inventory", entries: [] });
     else if (spec.class === "time_ms") row[col] = col === "expires_at" ? T0 + 1000 : T0;
     else if (spec.class === "version" || spec.class === "limit" || spec.class === "count") row[col] = 1;
-    else if (spec.class === "sub_ms_ns") row[col] = 0;
+    else if (spec.class === "sub_ms_ns" || spec.class === "hash_position") row[col] = 0;
     else row[col] = bytes(32);
   }
   // H-04b: a nonce row names a real device (foreign key + guard) and lives at least 10 minutes; a policy row's
@@ -61,8 +61,8 @@ const insertSql = (table: string, row: Record<string, unknown>) =>
 const insert = (table: string, row: Record<string, string | number | null | Uint8Array>) => sqlError(d1.members, insertSql(table, row), ...Object.values(row));
 
 describe("member D1 schema", () => {
-  it("has the H-03 tables, H-04b's, H-04c's, H-04d's, H-04e's and H-05b1's (the forget manifest is checked separately)", () => {
-    expect(members.tables.map((t) => t.name).sort()).toEqual(["attempt", "attempt_counter", "audit", "consent", "contact_consent", "device", "guard_policy", "guild", "invite", "member", "oauth_state", "pair_claim", "pairing", "request_nonce", "section", "tombstone", "upload_claim"]);
+  it("has the H-03 tables, H-04b's, H-04c's, H-04d's, H-04e's, H-05b1's and H-07c's (the forget manifest is checked separately)", () => {
+    expect(members.tables.map((t) => t.name).sort()).toEqual(["attempt", "attempt_counter", "audit", "consent", "contact_consent", "device", "guard_policy", "guild", "invite", "member", "oauth_state", "pair_claim", "pairing", "replay_cursor", "request_nonce", "section", "tombstone", "upload_claim"]);
   });
 
   it("every tenant table has guild_id NOT NULL and an index leading with it", () => {

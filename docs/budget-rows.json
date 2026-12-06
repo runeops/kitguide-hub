@@ -413,6 +413,26 @@
       "rows_read": 3,
       "rows_written": 0
     },
+    "members.consentRevokeReplay": {
+      "case": "replay: re-apply a group-off to the grant the pre-read saw (granted_at pinned; 1 consent, set up just before; 0002's trigger finds no section)",
+      "rows_read": 3,
+      "rows_written": 1
+    },
+    "members.replayCursorPut": {
+      "case": "replay cursor: a tick deferred mid-guild stores where it stopped (new row)",
+      "rows_read": 0,
+      "rows_written": 1
+    },
+    "members.replayCursorGet": {
+      "case": "replay cursor: read on every guild visit (the row just stored)",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.replayCursorClear": {
+      "case": "replay cursor: the guild's pass finished (the row just stored)",
+      "rows_read": 1,
+      "rows_written": 1
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,

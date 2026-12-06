@@ -7,24 +7,34 @@
 // full-member forget; a catalog key: that group turned off), planCycles (pure) decides:
 //   * A `completed` cycle is re-applied at once: it already finished, so a member (or a group) present again can only
 //     have come back from a backup. No grace window.
-//   * An orphan cycle (its latest event is `requested`, no later `completed`) is applied only once that `requested` is
-//     older than ORPHAN_GRACE_MS (15 minutes), so replay never races a forget or revoke still in flight. A younger
-//     orphan is left alone: nothing applied, nothing appended. Applying an old orphan errs toward forgetting (Kitguide
-//     Lead option B, 2026-12-06; H-07b High ruling): the member, or an officer, asked for it.
+//   * An orphan cycle (its latest event is `requested`, no later `completed`) is applied once that `requested` is older
+//     than the run's grace (opts.graceMs; Kitguide Lead ruling 2026-12-06 5:38 AM CT, review 1 High 2, option A):
+//       - the live cron sweep (src/forget/purge.ts scheduledTick) passes ORPHAN_GRACE_MS (15 minutes), so it never
+//         races a forget or revoke still in flight; a younger orphan is left alone: nothing applied, nothing appended;
+//       - operator restore-replay (restoreReplay below) passes RESTORE_GRACE_MS (0): it applies every orphan at once,
+//         whatever its age. That is safe because the hub is closed during a restore, so no forget can be in flight.
+//     Applying an orphan errs toward forgetting (Kitguide Lead option B, 2026-12-06; H-07b High ruling): the member, or
+//     an officer, asked for it.
 //   * Applying: a full-member forget runs memberForgetCalls (src/forget/member.ts: every member-keyed row of every
 //     FORGET_MANIFEST delete_rows table, the member row with its Discord ID and linked-role columns last, then the
 //     hashed member tombstone and one forget_complete audit row with no actor or subject) in one batch. It supersedes
-//     the member's group cycles. A group-off runs [consentRevoke, auditInsert (consent_revoke, no actor, the member as
-//     subject)] in one batch; member migration 0002's trigger deletes that group's sections in the same statement.
-//     Nothing else of the member is touched: the member row, devices, other groups, Discord and linked-role columns.
+//     the member's group cycles. A group-off runs [consentRevokeReplay, auditInsert (consent_revoke, no actor, the
+//     member as subject)] in one batch; member migration 0002's trigger deletes that group's sections in the same
+//     statement. Nothing else of the member is touched: the member row, devices, other groups, Discord and linked-role
+//     columns.
 //   * A group-off is re-applied only to a consent row granted at or before the forget it replays (granted_at <= the
 //     event's at). A later grant is the member's newer choice (a re-grant after a revoke), so it stands: the cycle is
 //     "superseded", nothing is applied, and an orphan stays open until the member's next revoke finishes it. (A
-//     full-member forget has no such case: a member who comes back enrolls again under a new member id.)
+//     full-member forget has no such case: a member who comes back enrolls again under a new member id.) Review 1
+//     Medium 1: the pre-read's verdict is re-checked inside the revoke batch. consentRevokeReplay revokes only while the
+//     row still has the granted_at the pre-read saw (an equality pin, stricter than granted_at <= at), so a re-grant
+//     between the pre-read and the batch changes 0 rows: replay counts it superseded, does not count it applied, does not
+//     verify it and does not heal it, and the newer grant stands. (That batch's audit row still lands; see the leftover
+//     note in docs/adr/0001-d1-schema-and-local-d1.md.)
 //   * Heal: after an orphan cycle is applied (or its target is already gone: the group was off, the consent row
-//     absent), replay appends one `completed` for it (a new receipt id, consent_group as the cycle's). Never for a
-//     young orphan, never for a cycle that already has its `completed`, so applying a completed cycle again is a no-op
-//     heal that appends nothing. That is replay's only forget_log write: it never UPDATEs or DELETEs forget_log
+//     absent), replay appends one `completed` for it (a new receipt id, consent_group as the cycle's). Never for an
+//     orphan left alone, never for a cycle that already has its `completed`, so applying a completed cycle again is a
+//     no-op heal that appends nothing. That is replay's only forget_log write: it never UPDATEs or DELETEs forget_log
 //     (append-only; the database refuses both), and it never writes `replayed` or `verified`, so the routes' latest-event
 //     lookups (latestGroupEvent, latestMemberEvent) read the same cycles they wrote.
 //   * Verify (opts.verify): after each apply, the read-only verifier (src/forget/verify.ts) checks it:
@@ -33,14 +43,31 @@
 // Every member-D1 statement goes through the tenant layer (declared statements, guild-scoped, the forgotten member's
 // member scope); replay prepares nothing. One clock reading per run (fixedClock). Nothing here logs.
 //
+// The member cursor (review 1 High 1; member migration 0009, replay_cursor). A guild's members are visited in keyed-hash
+// order (their forget-member hash). When a budgeted tick defers mid-guild, it stores the hash position (hashPosition:
+// the hash's first two bytes, 0..65535; never an id, never a whole hash) of the first member it did not finish; the next
+// run with opts.resume (the cron) starts there, so a later chunk's apply is reached however many members come before it,
+// across Worker restarts (the cursor lives in the member D1, not in memory). Members sharing that position and already
+// finished are read again (idempotent: a forgotten member is gone, a group already off is a no-op). When the guild's
+// pass finishes, the cursor row is deleted, so the next pass starts at the first member. Restore-replay ignores a stored
+// cursor (it always starts at the first member) and clears it when it finishes the guild.
+//
+// The budget (review 1 High 1). A tick checks each step's cost before it starts it and always keeps CURSOR_WRITE free,
+// so it can store where it stopped. APPLY_RESERVE is one full-member forget with its verification and one heal, the
+// expensive step: the cron's purge for a guild is skipped when the guild already has a stored cursor (a deferred
+// replay) or when the guild has replay work and the budget cannot cover the purge plus APPLY_RESERVE. A guild that
+// resumes from its cursor reads only its cursor, its member list and one events page before that member's apply, so a
+// tick that starts with it always fits one apply-and-verify (test/integration/forget-replay.test.ts pins the figures).
+//
 // What replay cannot reach: an orphan `requested` whose member is no longer in the member D1 (the forget committed but
 // its `completed` append failed). Its hashes match no present member, so replay never sees it; the data is already gone,
 // and the log keeps one open `requested` (an officer removal of that id still heals it, src/routes/forget.ts).
 //
-// Who runs it: the scheduled handler (src/index.ts scheduled -> src/forget/purge.ts scheduledTick), every tick, within
-// its statement budget. After a member-D1 restore the hub stays closed while those ticks (which the operator may
-// trigger at once) replay, and reopens only when they finish clean (docs/restore-policy.md). No route reaches replay.
-// Tests call replayGuild / replayAll (no budget) with an injected clock.
+// Who runs it: the scheduled handler (src/index.ts scheduled -> src/forget/purge.ts scheduledTick) every tick, within
+// its statement budget, with the 15-minute grace; and, after a member-D1 restore, restoreReplay (operator-run while the
+// hub is closed, always before reopening; no route reaches it). The hub reopens only when canReopen is true: reopenCheck,
+// a dry run with no grace that applies nothing, finds every forget applied and verified (docs/restore-policy.md). Tests
+// call replayGuild / replayAll / restoreReplay / reopenCheck with an injected clock.
 import { lookupHash, type HubKeys } from "../crypto/at-rest.ts";
 import { newHubId, toHex } from "../crypto/encoding.ts";
 import type { D1Database } from "../db/d1.ts";
@@ -51,8 +78,10 @@ import { FORGET_MANIFEST } from "./manifest.ts";
 import { memberForgetCalls } from "./member.ts";
 import { verifyGroupOff, verifyMemberForgotten } from "./verify.ts";
 
-/** The grace window: an orphan `requested` younger than this is left alone (it may be a forget still in flight). */
+/** The live cron's grace window: an orphan `requested` younger than this is left alone (it may be in flight). */
 export const ORPHAN_GRACE_MS = 15 * 60 * 1000;
+/** Restore-replay's grace (Lead ruling, review 1 High 2, option A): none. The hub is closed, nothing is in flight. */
+export const RESTORE_GRACE_MS = 0;
 /** Guild ids per guild-cursor page (one statement each). */
 export const GUILD_PAGE = 100;
 
@@ -66,9 +95,32 @@ export interface ReplayDeps {
   readonly members: D1Database;
 }
 
+/** The cron's expiry purge of one guild, handed to replayGuild so it runs only when the guild is not heavy with replay. */
+export interface GuildPurge {
+  /** Statements the purge batch counts. */
+  readonly statements: number;
+  run(): Promise<void>;
+}
+
 export interface ReplayOptions {
+  /**
+   * The orphan grace, always explicit: ORPHAN_GRACE_MS for the live cron, RESTORE_GRACE_MS (0) for restore-replay. An
+   * orphan is applied when now - at > graceMs; with 0, every orphan is applied whatever its age.
+   */
+  readonly graceMs: number;
   /** Run the verifier after each apply (default true). */
   readonly verify?: boolean;
+  /** The statement budget (default: none). */
+  readonly budget?: StatementBudget;
+  /** Start at the guild's stored member cursor (the cron). Default false: start at the first member. */
+  readonly resume?: boolean;
+  /** The cron's purge for the guild (scheduledTick); run at most once, after the first events page. */
+  readonly purge?: GuildPurge;
+  /**
+   * Check only (reopenCheck): apply, heal and store nothing; count every cycle that is due as outstanding, and verify
+   * every group cycle that is already off. Default false.
+   */
+  readonly dryRun?: boolean;
 }
 
 /**
@@ -96,11 +148,11 @@ export class StatementBudget {
 export interface CyclePlan {
   /** null: the full-member cycle; a catalog key: that group's. */
   readonly consentGroup: string | null;
-  /** The forget time to re-apply: the latest `completed` event's at, or an old orphan's; null: nothing to apply. */
+  /** The forget time to re-apply: the latest `completed` event's at, or a due orphan's; null: nothing to apply. */
   readonly applyAt: number | null;
-  /** The latest event is a `requested` older than the grace window: heal it with one `completed` once applied. */
+  /** The latest event is a `requested` past the run's grace: heal it with one `completed` once applied. */
   readonly healOrphan: boolean;
-  /** The latest event is a `requested` inside the grace window: left alone. */
+  /** The latest event is a `requested` inside the run's grace: left alone. */
   readonly youngOrphan: boolean;
 }
 
@@ -112,10 +164,12 @@ export interface PlanEvent {
 }
 
 /**
- * Pure: the cycles of one member's events (in event order) at `now`. Only `requested` and `completed` count (nothing
- * writes `replayed` or `verified`). An orphan is older than the grace window when now - at > ORPHAN_GRACE_MS.
+ * Pure: the cycles of one member's events (in event order) at `now`, with the run's orphan grace. Only `requested` and
+ * `completed` count (nothing writes `replayed` or `verified`). An orphan is due when graceMs <= 0 (restore-replay:
+ * every orphan, whatever its age) or now - at > graceMs (the cron: older than the grace window).
  */
-export function planCycles(events: readonly PlanEvent[], now: number): CyclePlan[] {
+export function planCycles(events: readonly PlanEvent[], now: number, graceMs: number): CyclePlan[] {
+  if (!Number.isSafeInteger(graceMs)) throw new TypeError("replay: graceMs must be an integer (ORPHAN_GRACE_MS or RESTORE_GRACE_MS)");
   const cycles = new Map<string | null, { completedAt: number | null; latest: PlanEvent | null }>();
   for (const e of events) {
     if (e.action !== "requested" && e.action !== "completed") continue;
@@ -126,11 +180,14 @@ export function planCycles(events: readonly PlanEvent[], now: number): CyclePlan
   }
   return [...cycles].map(([consentGroup, c]) => {
     const orphan = c.latest?.action === "requested";
-    const old = orphan && now - (c.latest?.at ?? now) > ORPHAN_GRACE_MS;
-    const at = [c.completedAt, old ? (c.latest?.at ?? null) : null].filter((x): x is number => x !== null);
-    return { consentGroup, applyAt: at.length ? Math.max(...at) : null, healOrphan: old, youngOrphan: orphan && !old };
+    const due = orphan && (graceMs <= 0 || now - (c.latest?.at ?? now) > graceMs);
+    const at = [c.completedAt, due ? (c.latest?.at ?? null) : null].filter((x): x is number => x !== null);
+    return { consentGroup, applyAt: at.length ? Math.max(...at) : null, healOrphan: due, youngOrphan: orphan && !due };
   });
 }
+
+/** Pure: a keyed hash's position in keyed-hash order, its first two bytes big-endian (0..65535). The member cursor. */
+export const hashPosition = (h: Uint8Array): number => ((h[0] ?? 0) << 8) | (h[1] ?? 0);
 
 /** What replay did (counts only: no id, no hash, no value). */
 export interface ReplayResult {
@@ -140,21 +197,25 @@ export interface ReplayResult {
   fullApplied: number;
   /** Group-offs re-applied. */
   groupsApplied: number;
-  /** `completed` events appended for old orphans. */
+  /** `completed` events appended for orphans. */
   healed: number;
-  /** Orphans inside the grace window, left alone. */
+  /** Orphans inside the run's grace window, left alone. */
   youngOrphans: number;
+  /** Dry run only: due cycles found unapplied or unhealed (a present member with a due forget counts once). */
+  outstanding: number;
   /** Group cycles not applied because the consent was granted after the forget (the member's newer choice). */
   superseded: number;
   /** Statements run (both D1s; the verifier included). */
   statements: number;
+  /** Guilds started from a stored member cursor (opts.resume). */
+  resumed: number;
   /** The run stopped for its statement budget; the rest is the next tick's. */
   deferred: boolean;
   /** Verifier findings (table, column and count only). */
   findings: string[];
 }
 
-export const emptyReplay = (): ReplayResult => ({ members: 0, fullApplied: 0, groupsApplied: 0, healed: 0, youngOrphans: 0, superseded: 0, statements: 0, deferred: false, findings: [] });
+export const emptyReplay = (): ReplayResult => ({ members: 0, fullApplied: 0, groupsApplied: 0, healed: 0, youngOrphans: 0, outstanding: 0, superseded: 0, statements: 0, resumed: 0, deferred: false, findings: [] });
 
 /** Pure: add b's counts into a. */
 export function addReplay(a: ReplayResult, b: ReplayResult): void {
@@ -163,16 +224,26 @@ export function addReplay(a: ReplayResult, b: ReplayResult): void {
   a.groupsApplied += b.groupsApplied;
   a.healed += b.healed;
   a.youngOrphans += b.youngOrphans;
+  a.outstanding += b.outstanding;
   a.superseded += b.superseded;
   a.statements += b.statements;
+  a.resumed += b.resumed;
   a.deferred ||= b.deferred;
   a.findings.push(...b.findings);
 }
 
 /** Statements verifyMemberForgotten runs (one count per member key, plus one per Discord column of that table). */
-const VERIFY_MEMBER_STATEMENTS = Object.values(FORGET_MANIFEST).reduce((n, t) => (t.action === "delete_rows" ? n + t.memberKeys.length * (1 + t.discordColumns.length) : n), 0);
+export const VERIFY_MEMBER_STATEMENTS = Object.values(FORGET_MANIFEST).reduce((n, t) => (t.action === "delete_rows" ? n + t.memberKeys.length * (1 + t.discordColumns.length) : n), 0);
 /** Statements verifyGroupOff runs (memberFootprint: the Discord, device, contact, consent and section reads and the member count). */
-const VERIFY_GROUP_STATEMENTS = 6;
+export const VERIFY_GROUP_STATEMENTS = 6;
+/** Statements of one full-member forget batch (memberForgetCalls; pure, so counted once here). */
+export const FULL_APPLY_STATEMENTS = memberForgetCalls("0".repeat(32), 0, new Uint8Array(32)).length;
+/** One apply-and-verify, the expensive step a tick must be able to finish: a full-member forget, its verification, one heal. */
+export const APPLY_RESERVE = FULL_APPLY_STATEMENTS + VERIFY_MEMBER_STATEMENTS + 1;
+/** Kept free at every step: the statement that stores (or clears) the guild's member cursor. */
+export const CURSOR_WRITE = 1;
+/** What a guild costs before its first apply: its cursor, its member list and one events page. */
+export const GUILD_READS = 3;
 
 interface RunCtx {
   readonly deps: ReplayDeps;
@@ -182,6 +253,7 @@ interface RunCtx {
   readonly guildKeyHash: Uint8Array;
   readonly budget: StatementBudget;
   readonly verify: boolean;
+  readonly dryRun: boolean;
   readonly out: ReplayResult;
 }
 
@@ -189,24 +261,62 @@ const spend = (r: RunCtx, n: number) => {
   r.budget.spend(n);
   r.out.statements += n;
 };
+/** The budget covers `n` statements and still keeps the cursor write. */
+const fits = (r: RunCtx, n: number) => r.budget.fits(n + CURSOR_WRITE);
 
-/** Append one `completed` for an old orphan cycle (its own receipt id; the member's keyed hashes). */
+/** Append one `completed` for an orphan cycle (its own receipt id; the member's keyed hashes). */
 async function heal(r: RunCtx, memberKeyHash: Uint8Array, consentGroup: string | null): Promise<void> {
   await appendForgetEvent(r.deps.forgetLog, { receiptId: newHubId(), guildKeyHash: r.guildKeyHash, memberKeyHash, action: "completed", at: r.now, consentGroup });
   spend(r, 1);
   r.out.healed++;
 }
 
+/** Pure: the member's plan has something to apply or heal. */
+const hasWork = (plans: readonly CyclePlan[]) => plans.some((p) => p.applyAt !== null || p.healOrphan);
+
+/**
+ * Dry run (reopenCheck): count what is due, apply and heal nothing. A present member with a due full-member forget is
+ * outstanding; a group cycle is outstanding while its consent is still active from a grant at or before the forget, or
+ * while it is an orphan without its `completed`; a group that is off is verified (verifyGroupOff). Unbudgeted.
+ */
+async function checkMember(r: RunCtx, memberId: string, plans: readonly CyclePlan[]): Promise<void> {
+  r.out.youngOrphans += plans.filter((p) => p.youngOrphan).length;
+  if (plans.some((p) => p.consentGroup === null && p.applyAt !== null)) {
+    r.out.outstanding++;
+    return;
+  }
+  const groups = plans.filter((p): p is CyclePlan & { consentGroup: string; applyAt: number } => p.consentGroup !== null && p.applyAt !== null);
+  if (!groups.length) return;
+  const ctx = { guildId: r.guildId, memberId };
+  const consents = (await r.tenant.query(ctx, "consentList", {})).rows;
+  spend(r, 1);
+  for (const p of groups) {
+    const row = consents.find((c) => c["consent_group"] === p.consentGroup);
+    const grantedAt = row?.["granted_at"];
+    const active = row !== undefined && row["revoked_at"] === null && typeof grantedAt === "number";
+    if (active && grantedAt > p.applyAt) {
+      r.out.superseded++;
+      continue;
+    }
+    if (active || p.healOrphan) r.out.outstanding++;
+    if (!active) {
+      const v = await verifyGroupOff(r.deps.members, { ...ctx, consentGroup: p.consentGroup });
+      spend(r, VERIFY_GROUP_STATEMENTS);
+      r.out.findings.push(...v.findings);
+    }
+  }
+}
+
 /** Apply one member's plan. False: the budget cannot cover it (nothing was run for this member). */
 async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Array, plans: readonly CyclePlan[]): Promise<boolean> {
-  r.out.youngOrphans += plans.filter((p) => p.youngOrphan).length;
   const heals = plans.filter((p) => p.healOrphan);
   const full = plans.find((p) => p.consentGroup === null && p.applyAt !== null);
   const ctx = { guildId: r.guildId, memberId };
   if (full) {
     // The full-member forget supersedes every group cycle of the member: their data goes with it.
     const calls = memberForgetCalls(memberId, r.now, await lookupHash(r.deps.keys, "member-tombstone", memberId));
-    if (!r.budget.fits(calls.length + heals.length + (r.verify ? VERIFY_MEMBER_STATEMENTS : 0))) return false;
+    if (!fits(r, calls.length + heals.length + (r.verify ? VERIFY_MEMBER_STATEMENTS : 0))) return false;
+    r.out.youngOrphans += plans.filter((p) => p.youngOrphan).length;
     await r.tenant.batch(ctx, calls);
     spend(r, calls.length);
     r.out.fullApplied++;
@@ -219,9 +329,10 @@ async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Arr
     return true;
   }
   const groups = plans.filter((p): p is CyclePlan & { consentGroup: string; applyAt: number } => p.consentGroup !== null && p.applyAt !== null);
+  const worst = groups.length ? 1 + groups.length * (2 + (r.verify ? VERIFY_GROUP_STATEMENTS : 0)) + heals.length : 0;
+  if (!fits(r, worst)) return false;
+  r.out.youngOrphans += plans.filter((p) => p.youngOrphan).length;
   if (!groups.length) return true;
-  const worst = 1 + groups.length * (2 + (r.verify ? VERIFY_GROUP_STATEMENTS : 0)) + heals.length;
-  if (!r.budget.fits(worst)) return false;
   const consents = (await r.tenant.query(ctx, "consentList", {})).rows;
   spend(r, 1);
   for (const p of groups) {
@@ -234,12 +345,19 @@ async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Arr
     }
     if (active) {
       const calls: Call[] = [
+        // Re-checked in the batch (review 1 Medium 1): only the grant the pre-read saw, so a re-grant since stands.
         // revoked_at may not precede granted_at (0001's CHECK), even if the forget_log clock ran ahead of this one.
-        ["consentRevoke", { consent_group: p.consentGroup, revoked_at: Math.max(r.now, grantedAt) }],
+        ["consentRevokeReplay", { consent_group: p.consentGroup, revoked_at: Math.max(r.now, grantedAt), granted_at: grantedAt }],
         ["auditInsert", { at: r.now, actor_member_id: null, action: "consent_revoke", subject_member_id: memberId }],
       ];
-      await r.tenant.batch(ctx, calls);
+      const res = await r.tenant.batch(ctx, calls);
       spend(r, calls.length);
+      if ((res[0]?.changes ?? 0) === 0) {
+        // No row matched (D1 also counts the 0002 trigger's section deletes, so a match is > 0, not exactly 1): the row
+        // changed since the pre-read (a re-grant, or a revoke). Not applied, not healed; the next run re-plans it.
+        r.out.superseded++;
+        continue;
+      }
       r.out.groupsApplied++;
       if (r.verify) {
         const v = await verifyGroupOff(r.deps.members, { ...ctx, consentGroup: p.consentGroup });
@@ -247,33 +365,73 @@ async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Arr
         r.out.findings.push(...v.findings);
       }
     }
-    // Applied now, or already off (revoked, or no consent row at all): an old orphan is finished.
+    // Applied now, or already off (revoked, or no consent row at all): an orphan is finished.
     if (p.healOrphan) await heal(r, memberKeyHash, p.consentGroup);
   }
   return true;
 }
 
 /**
- * Replay forget_log against one guild of the member D1 at `now`: every present member's cycles, as planned above. With
- * a budget, it stops before a step the budget cannot cover (deferred: the next run carries on; every step is
- * idempotent). Throws if the guild's member list fills MAX_LIMIT (fail closed: never skip a member).
+ * Replay forget_log against one guild of the member D1 at `now`: every present member's cycles, as planned above, in
+ * keyed-hash order (from the stored member cursor with opts.resume). With a budget, it stops before a step the budget
+ * cannot cover and stores the hash position of the first member it did not finish (deferred: the next run carries on;
+ * every step is idempotent); a finished pass deletes the stored cursor. Throws if the guild's member list fills
+ * MAX_LIMIT (fail closed: never skip a member).
  */
-export async function replayGuild(deps: ReplayDeps, guildId: string, now: number, budget: StatementBudget = new StatementBudget(Infinity), opts: ReplayOptions = {}): Promise<ReplayResult> {
+export async function replayGuild(deps: ReplayDeps, guildId: string, now: number, opts: ReplayOptions): Promise<ReplayResult> {
+  const budget = opts.budget ?? new StatementBudget(Infinity);
   const out = emptyReplay();
   const tenant = deps.tenant.withClock(fixedClock(now));
-  if (!budget.fits(2)) return { ...out, deferred: true };
-  const listed = (await tenant.query({ guildId }, "memberListAll", { limit: MAX_LIMIT })).rows;
-  const r: RunCtx = { deps, tenant, now, guildId, guildKeyHash: await lookupHash(deps.keys, "forget-guild", guildId), budget, verify: opts.verify ?? true, out };
+  const G = { guildId };
+  const r: RunCtx = { deps, tenant, now, guildId, guildKeyHash: await lookupHash(deps.keys, "forget-guild", guildId), budget, verify: opts.verify ?? true, dryRun: opts.dryRun ?? false, out };
+  // 1. The guild's member cursor: read on every visit (a finished pass deletes it).
+  if (!fits(r, 1)) return { ...out, deferred: true };
+  const row = (await tenant.query(G, "replayCursorGet", {})).rows[0];
+  spend(r, 1);
+  const storedAt = row?.["resume_at"];
+  const stored = typeof storedAt === "number" ? storedAt : null;
+  const resumeAt = opts.resume && stored !== null ? stored : 0;
+  if (opts.resume && stored !== null) out.resumed++;
+  /** Stop here: store the position the next run starts at (unless it is already stored). */
+  const deferAt = async (position: number): Promise<ReplayResult> => {
+    if (position !== stored && !r.dryRun) {
+      await tenant.query(G, "replayCursorPut", { resume_at: position });
+      spend(r, CURSOR_WRITE);
+    }
+    return { ...out, deferred: true };
+  };
+  let purgeDecided = opts.purge === undefined;
+  /** The cron's purge, once, unless the guild is heavy with replay (a stored cursor, or work the purge would starve). */
+  const maybePurge = async (work: boolean): Promise<void> => {
+    if (purgeDecided || !opts.purge) return;
+    purgeDecided = true;
+    const heavy = stored !== null || (work && !fits(r, opts.purge.statements + APPLY_RESERVE));
+    if (heavy || !fits(r, opts.purge.statements)) return;
+    await opts.purge.run();
+    spend(r, opts.purge.statements);
+  };
+
+  // 2. The member list, in keyed-hash order, from the resume position.
+  if (!fits(r, 1)) return deferAt(resumeAt);
+  const listed = (await tenant.query(G, "memberListAll", { limit: MAX_LIMIT })).rows;
   spend(r, 1);
   if (listed.length >= MAX_LIMIT) throw new Error("replay: the guild's member list reached its cap");
-  const members = listed.map((row) => String(row["member_id"])).sort();
+  const all = await Promise.all(listed.map(async (x) => {
+    const memberId = String(x["member_id"]);
+    const hash = await lookupHash(deps.keys, "forget-member", memberId);
+    return { memberId, hash, hex: toHex(hash), position: hashPosition(hash) };
+  }));
+  const members = all.filter((m) => m.position >= resumeAt).sort((a, b) => (a.hex < b.hex ? -1 : a.hex > b.hex ? 1 : 0));
+
+  // 3. Per chunk of members: their events (paged), then each member's plan.
   for (let i = 0; i < members.length; i += MEMBER_EVENTS_MAX_MEMBERS) {
     const chunk = members.slice(i, i + MEMBER_EVENTS_MAX_MEMBERS);
-    const hashes = await Promise.all(chunk.map((m) => lookupHash(deps.keys, "forget-member", m)));
+    const first = chunk[0];
+    if (!first) break;
     const byMember = new Map<string, PlanEvent[]>();
     for (let after = 0; ; ) {
-      if (!budget.fits(1)) return { ...out, deferred: true };
-      const page = await memberEventsPage(deps.forgetLog, r.guildKeyHash, hashes, after, MEMBER_EVENTS_PAGE);
+      if (!fits(r, 1)) return deferAt(first.position);
+      const page = await memberEventsPage(deps.forgetLog, r.guildKeyHash, chunk.map((m) => m.hash), after, MEMBER_EVENTS_PAGE);
       spend(r, 1);
       for (const e of page) {
         const k = toHex(e.memberKeyHash);
@@ -284,29 +442,83 @@ export async function replayGuild(deps: ReplayDeps, guildId: string, now: number
       after = last.eventId;
     }
     out.members += chunk.length;
-    for (const [j, memberId] of chunk.entries()) {
-      const hash = hashes[j];
-      const events = hash ? byMember.get(toHex(hash)) : undefined;
-      if (!hash || !events) continue;
-      if (!(await replayMember(r, memberId, hash, planCycles(events, now)))) return { ...out, deferred: true };
+    const plans = chunk.map((m) => planCycles(byMember.get(m.hex) ?? [], now, opts.graceMs));
+    await maybePurge(plans.some(hasWork));
+    for (const [j, m] of chunk.entries()) {
+      const plan = plans[j] ?? [];
+      if (!plan.length) continue;
+      if (r.dryRun) await checkMember(r, m.memberId, plan);
+      else if (!(await replayMember(r, m.memberId, m.hash, plan))) return deferAt(m.position);
     }
+  }
+  // A guild with no member to read still gets its purge.
+  await maybePurge(false);
+  // 4. The pass is finished: the next one starts at the first member.
+  if (stored !== null && !r.dryRun) {
+    await tenant.query(G, "replayCursorClear", {});
+    spend(r, CURSOR_WRITE);
   }
   return out;
 }
 
 /** Replay every guild of the member D1 (the guild cursor, a page at a time), with no budget. */
-export async function replayAll(deps: ReplayDeps, now: number, opts: ReplayOptions = {}): Promise<ReplayResult & { guilds: number }> {
+export async function replayAll(deps: ReplayDeps, now: number, opts: Omit<ReplayOptions, "budget" | "purge" | "resume">): Promise<ReplayResult & { guilds: number }> {
   const out = emptyReplay();
   let guilds = 0;
   for (let after: string | null = null; ; ) {
     const page: string[] = await deps.tenant.guildPage(after, GUILD_PAGE);
     out.statements++;
     for (const g of page) {
-      addReplay(out, await replayGuild(deps, g, now, new StatementBudget(Infinity), opts));
+      addReplay(out, await replayGuild(deps, g, now, opts));
       guilds++;
     }
     if (page.length < GUILD_PAGE) break;
     after = page.at(-1) ?? null;
   }
   return { ...out, guilds };
+}
+
+/** reopenCheck's verdict: a dry run over every guild (counts only) and whether the hub may reopen. */
+export type ReopenCheck = ReplayResult & { guilds: number; canReopen: boolean };
+
+/**
+ * Pure: the reopen rule (Lead ruling, review 1 High 2). True only when a dry run over every guild with grace 0 finished
+ * (nothing deferred), found no due cycle unapplied or unhealed (a young orphan `requested` included), no orphan left
+ * alone, and a clean verifier (every group cycle that is off was verified). A superseded group cycle (the member
+ * re-granted after that forget) is the member's newer choice and does not block reopening.
+ */
+export function canReopen(check: ReplayResult): boolean {
+  return !check.deferred && check.findings.length === 0 && check.outstanding === 0 && check.youngOrphans === 0;
+}
+
+/**
+ * The reopen check (no route reaches it): a dry run of restore-replay over every guild and member at `now` with no
+ * grace. It applies, heals and stores nothing. canReopen is false while any forget is unapplied or unverified, so it
+ * stays false after a restore until restoreReplay has run.
+ */
+export async function reopenCheck(deps: ReplayDeps, now: number): Promise<ReopenCheck> {
+  const check = await replayAll(deps, now, { graceMs: RESTORE_GRACE_MS, verify: true, dryRun: true });
+  return { ...check, canReopen: canReopen(check) };
+}
+
+/** What restoreReplay did: the applying pass, then the reopen check. Counts only. */
+export interface RestoreReplayResult {
+  /** The applying pass (every guild, every member, grace 0, each apply verified). */
+  readonly applied: ReplayResult & { guilds: number };
+  /** reopenCheck right after it. */
+  readonly check: ReopenCheck;
+  /** The hub may reopen: the applying pass had no deferral and no finding, and the check passed. */
+  readonly canReopen: boolean;
+}
+
+/**
+ * Operator restore-replay (RULINGS #5; Lead ruling, review 1 High 2, option A). Run after every member-D1 restore,
+ * while the hub is closed, and always before reopening: every guild from its first member (a stored cursor is ignored,
+ * then cleared), every completed cycle and every orphan `requested` applied at once whatever its age
+ * (RESTORE_GRACE_MS), each apply verified; then reopenCheck. The hub stays closed until canReopen is true.
+ */
+export async function restoreReplay(deps: ReplayDeps, now: number): Promise<RestoreReplayResult> {
+  const applied = await replayAll(deps, now, { graceMs: RESTORE_GRACE_MS, verify: true });
+  const check = await reopenCheck(deps, now);
+  return { applied, check, canReopen: !applied.deferred && applied.findings.length === 0 && check.canReopen };
 }

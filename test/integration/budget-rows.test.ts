@@ -218,6 +218,12 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     ["sectionExpire", "purge (system scope): the guild's expired sections (1, set up just before; LIMIT PURGE_CAP)", G, { limit: 500 }, () => d1.members.prepare("INSERT INTO section (guild_id, member_id, kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, content_hash, body) VALUES (?, ?, 'addons.expired', 1, 1, 'addons.expired', ?, ?, ?, ?, ?, '{}')").bind(g.guildId, M.memberId, T0, T0, T0, T0 + 50, new Uint8Array(32).fill(15)).run()],
     ["guildPageFirst", "guild cursor (system scope): the first page of guild ids (every guild of the seed and the cases)", { guildId: "0".repeat(32) }, { limit: 100 }],
     ["guildPageAfter", "guild cursor (system scope): the guild ids after the all-zero id (every guild of the seed and the cases)", { guildId: "0".repeat(32) }, { limit: 100 }],
+    // H-07c review 1 (appended; no deterministic bytes drawn): replay's group-off re-check (Medium 1) on a group granted
+    // just before its case, and the per-guild member cursor (High 1; member migration 0009): stored, read, cleared.
+    ["consentRevokeReplay", "replay: re-apply a group-off to the grant the pre-read saw (granted_at pinned; 1 consent, set up just before; 0002's trigger finds no section)", M, { consent_group: "addons.replayed", revoked_at: T0 + 7, granted_at: T0 }, () => db.query(M, "consentGrant", { consent_group: "addons.replayed", audience: "guild", catalog_version: 1, section_version: 1, granted_at: T0 })],
+    ["replayCursorPut", "replay cursor: a tick deferred mid-guild stores where it stopped (new row)", G, { resume_at: 4660 }],
+    ["replayCursorGet", "replay cursor: read on every guild visit (the row just stored)", G, {}],
+    ["replayCursorClear", "replay cursor: the guild's pass finished (the row just stored)", G, {}],
   ];
 }
 
