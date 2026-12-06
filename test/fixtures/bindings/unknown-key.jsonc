@@ -1,0 +1,11 @@
+// Bad: routes is not an allowlisted top-level key.
+{
+  "name": "kitguide-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "hub.example.invalid/*" }],
+  "d1_databases": [
+    { "binding": "members", "database_name": "kitguide-hub-members" },
+    { "binding": "forget_log", "database_name": "kitguide-hub-forget-log" }
+  ]
+}

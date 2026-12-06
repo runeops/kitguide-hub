@@ -1,0 +1,13 @@
+// Bad: a __proto__ env is parsed into the prototype, hiding its KV binding from Object.keys.
+{
+  "name": "kitguide-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    { "binding": "members", "database_name": "kitguide-hub-members" },
+    { "binding": "forget_log", "database_name": "kitguide-hub-forget-log" }
+  ],
+  "env": {
+    "__proto__": { "kv_namespaces": [{ "binding": "cache" }] }
+  }
+}

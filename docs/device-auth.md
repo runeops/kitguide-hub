@@ -1,0 +1,186 @@
+# Device auth: signed requests (the App-lane contract, H-04b)
+
+How the Kitguide App signs requests to the hub, and what the hub promises in return. This is the signed-request half, plus the OAuth start routes (H-04c) and the OAuth callback that redeems the invite and issues the pairing code (H-04d). H-04e adds the pair route that turns the code into a device and `GET /v1/devices/me`, which tells a device its own status (below; the enroll half of the contract is summarised in "Enrollment end to end"). Auth is Discord `identify` + officer invite + per-device key, with no Cloudflare Access in v0 (RULINGS-2026-12-02 #1, KITGUIDE §4, D-025).
+
+Source of truth: `src/auth/device-key.ts`, `src/routes/admin.ts`, member migration `0003_signed_writes.sql` (and for the starts `src/routes/enroll.ts`, migration `0004_oauth_start.sql`; for the callback `src/routes/oauth-callback.ts`, migration `0005_oauth_callback.sql`, tests `test/integration/oauth-callback.test.ts`). Tests: `test/unit/device-auth.test.ts`, `test/integration/signed-write-guard.test.ts`, `test/integration/signed-routes.test.ts`. Design: `docs/adr/0002-signed-writes.md`.
+
+The Kitguide App lane agreed to this contract on 2026-12-03. Contract items are marked **(a)**, **(b)** and **(c)**.
+
+## Device key
+
+- **Type:** Ed25519. One key pair per App install. The private key never leaves the PC; store it in Windows Credential Manager (App lane), never in a file, log or share document.
+- **Public key on the wire:** the raw 32 bytes, base64url without padding (43 characters).
+- **Device id:** lowercase hex of the first 16 bytes of `SHA-256("kitguide-hub/device-id/v1\0" ‖ raw public key)` (32 hex characters). It is unique per guild, so one key is one device.
+- **One active device per member.** Pairing a new device (H-04e) revokes the others. The App warns the member before pairing. A revoked or replaced device gets `auth_invalid`, including for a write already in flight.
+
+## Signed requests
+
+Headers on every signed request:
+
+| Header | Value |
+|---|---|
+| `Kitguide-Guild` | guild id (32 lowercase hex) |
+| `Kitguide-Device` | device id (32 lowercase hex) |
+| `Kitguide-Timestamp` | epoch milliseconds, 13 decimal digits |
+| `Kitguide-Signature` | Ed25519 signature of the canonical string, base64url (64 bytes) |
+
+**Canonical string (KG-SIG-V1):** UTF-8, the seven lines below joined by `\n`, with no trailing newline:
+
+```
+KG-SIG-V1
+<METHOD>                 e.g. POST
+<PATH>                   pathname plus query exactly as sent, e.g. /v1/admin/approve
+<TIMESTAMP>              the Kitguide-Timestamp value
+<GUILD ID>               the Kitguide-Guild value
+<DEVICE ID>              the Kitguide-Device value
+<BODY SHA-256>           lowercase hex SHA-256 of the exact body bytes (of the empty string if no body)
+```
+
+- **Clock window:** the timestamp must be within ±5 minutes of the hub's clock, edges included.
+- **Body cap:** 4096 bytes on these routes (`413 body_too_large`).
+
+### Timestamps are unique per device (b)
+
+The hub accepts each device timestamp **once**, across **all** signed routes. The App:
+
+- sends `max(now_ms, last_sent_ms + 1)`;
+- persists `last_sent_ms` across restarts;
+- serializes signed writes per device: one at a time, in timestamp order.
+
+A second request with a timestamp the device already used gets `401 auth_replayed` and writes nothing, even if its method, path or body differ. Another device may use the same number.
+
+### Each signed write is single use (a)
+
+Every state-changing signed request is accepted **at most once**. The hub keeps a keyed hash of the canonical string, never the signature or body, for **at least 10 minutes** after accepting it (today 15: the full ±5 minute window plus a skew margin). The same signed bytes sent again, or several copies at once, write once. Every other copy gets `401 auth_replayed`, which is its own code: not `auth_stale`, not `auth_invalid`.
+
+- **Lost response:** re-sign with a new timestamp. Never resend the same bytes; that is a replay, even when the first attempt's response was lost. For invites, the first code is gone: it is shown once and the hub keeps only its hash. Re-signing makes a second, separate invite.
+- **Refused requests are not consumed.** If a signed write is refused (any code other than `auth_replayed`), nothing was stored. Sending the same bytes again gets the same refusal while the window lasts.
+- **Authorization is re-checked inside the write.** The device, the member's status and role, and the guild's state are checked again in the same database transaction that writes. If any changed after the request was sent, nothing is written and the request gets `auth_invalid`, `member_suspended`, `forbidden_role` or `guild_frozen`.
+
+H-05 adds a per-device monotonic sequence for uploads. It is in addition to these rules, not a replacement.
+
+### Stale timestamps (c)
+
+`401 auth_stale` carries the hub's `Date` header, so the App can measure its clock offset. It echoes nothing from the request. The body is exactly `{"ok":false,"error":"auth_stale"}`.
+
+## Routes (H-04b)
+
+| Route | Body | Who | Success |
+|---|---|---|---|
+| `POST /v1/admin/invites` | `{}` (member invite) or `{"role":"officer"}` | an active officer or owner; only the owner may invite an officer | `201 {"ok":true,"invite_id","invite_code","role","expires_at"}` |
+| `POST /v1/admin/approve` | `{"member_id"}` | an active officer or owner | `200 {"ok":true,"member_id","status":"active"}` |
+
+- **Invite:** single use, expires after 7 days. The code is returned once; the hub stores only a keyed hash. The officer sends the member the code and the guild id out of band. Enroll start (below) checks it; the callback (H-04d) redeems it.
+- **Approve:** only a `pending` member becomes `active`. A member who is already active, suspended, or not in this guild is refused, and nothing is written. Two officers approving at once get one success and one `409 already_active`. The officer confirms out of band who they are approving.
+
+## Enroll and login start (H-04c)
+
+Unsigned JSON routes. The member's **browser** sends the start, receives the cookie, then navigates to `authorize_url`; Discord's redirect brings it back to the callback (H-04d) with the same cookie. Source: `src/routes/enroll.ts`; design: `docs/adr/0002-signed-writes.md`, "H-04c".
+
+| Route | Body | Success |
+|---|---|---|
+| `POST /v1/enroll/start` | `{"guild_id","invite_code","linked_roles"?}` | `200 {"ok":true,"authorize_url"}` + `Set-Cookie` |
+| `POST /v1/login/start` | `{"guild_id","linked_roles"?}` | `200 {"ok":true,"authorize_url"}` + `Set-Cookie` |
+
+- **Body:** at most 1024 bytes. Any other field, or `linked_roles` that is not a JSON boolean, is `400 bad_request`.
+- **Scopes (D-025):** `identify`. Only `"linked_roles": true` adds `role_connections.write`. Nothing else can be asked for.
+- **Invite:** enroll start checks the code (this guild's, unredeemed, unrevoked, and valid for longer than the state's 10 minutes) and does **not** redeem it. An invite with 10 minutes or less left gets `403 invite_invalid`: it cannot start an enrollment. Each failed code counts against the client (below). The check is made again inside the write, so an invite revoked or used at the same moment gets `403 invite_invalid` and nothing is stored.
+- **State:** the `state` in `authorize_url` and the cookie `__Host-kg_oauth` (`Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=600`) belong together. The hub keeps only keyed hashes of both, for 10 minutes, and accepts each state once, from the browser holding that cookie. Do not log `authorize_url`.
+- **Limits** (per client, per guild, per fixed 15-minute window starting at :00, :15, :30 and :45 UTC): 5 failed invite codes and 10 starts (enroll and login together) per client. The per-client limit is checked first, and an attempt over it is never counted, so one address cannot use up the guild's allowance for others. A client is one IPv4 address, or one IPv6 /64 (H-04e: every address in the same /64 counts as one client; an IPv4-mapped IPv6 address counts as its IPv4 address); requests with a missing or malformed address all count as one shared client. Guild-wide backstops: 250 failed codes and 500 starts (H-04d: 10x a 24-member guild's busiest enrollment window; were 50 and 100). **Daily start budget** (H-04d fixup 2): also at most 20 starts per client and 1,000 per guild per UTC day (00:00 to 00:00 UTC), enroll and login together; refused starts are not counted. Over a window limit: `429 rate_limited` with `Retry-After` set to the seconds left in the current window (1 to 900; H-04d: was always 900). Over a daily budget (this client's, or the guild's): `429 rate_limited` with `Retry-After` set to the seconds until the next 00:00 UTC (at least 1, up to 86,400). The App should show "try again later" and not retry before `Retry-After`; it cannot tell the two apart, and does not need to. Windows are fixed, so up to twice a window limit can pass across a window boundary (the daily budget still holds). A valid enroll start does not use a failed-invite slot. When the guild's daily budget turns starts away, the hub records it once that day in the guild's audit (the action and the time only).
+- A frozen or closed guild refuses both starts.
+
+## OAuth callback (H-04d)
+
+Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&state=…` with the `__Host-kg_oauth` cookie its start set. Source: `src/routes/oauth-callback.ts`; design: `docs/adr/0002-signed-writes.md`, "H-04d". JSON only for now (H-09 adds a landing page).
+
+- **Success:** `200 {"ok":true,"member_id","pairing_code","status"}` with `Cache-Control: no-store`. `status` is `pending` after an enroll (an officer approves later) and the member's status (`pending` or `active`) after a login. Every response on this path, success or error, clears the cookie (`Set-Cookie: __Host-kg_oauth=; Max-Age=0; …`).
+- **State:** accepted once, only with the cookie from the same start, within 10 minutes of the start. A state without its cookie (a forwarded link) or with another browser's is `400 oauth_state_invalid` and is not used up; the right browser can still finish. Once a state is accepted it is used up whatever happens next (Discord refusal, scope mismatch, any error): start again.
+- **Enroll** (the start named an invite): redeems the invite and creates a `pending` member, in one transaction that re-checks the invite. An invite used, revoked or expired since the start gets `403 invite_invalid` and nothing is created. A Discord account already in this guild gets `409 already_enrolled` and the invite stays unused (the officer can give it to someone else).
+- **Login** (no invite): issues a new pairing code for the Discord account's member, replacing any earlier code. Unknown account: `403 not_enrolled`; suspended: `403 member_suspended`.
+- **Pairing code:** `XXXX-XXXX-XXXX`, Crockford base32 (`0-9`, `A-Z` without `I L O U`); the hub ignores case, spaces and dashes when it is typed. Single use, valid 10 minutes, one live code per member. Shown once, in this response; the hub keeps only its keyed hash. The member types it into the App, which pairs its device key with it (H-04e). Do not log it.
+- **Discord data (D-025):** by default the hub keeps only a keyed hash of the Discord user id, to recognise the member's next Discord login. Only when the start asked for `linked_roles: true` does it store the Discord id and the role-connection token, both encrypted, and record the `linked_role` opt-in (stoppable in one step).
+- **Scopes:** Discord must grant exactly the scopes asked for, or the callback is `502 discord_scope_mismatch` and nothing is stored.
+- **Guild:** a frozen or closed guild refuses both enroll and login (`403 guild_frozen` / `403 guild_closed`), also when it changed while the callback was in flight.
+
+## Device pairing (H-04e)
+
+`POST /v1/devices/pair` with body `{"public_key","pairing_code"}` (exactly these two fields; at most 4096 bytes). It is a signed request (KG-SIG-V1, headers above) signed by the **new** device's key: `Kitguide-Device` is that key's device id, and `public_key` is the raw 32-byte key, base64url without padding. Source: `src/routes/pair.ts`; schema and guard: member migration `0006_device_pair.sql`; tests: `test/integration/pair.test.ts`.
+
+- **Success:** `201 {"ok":true,"device_id","member_id","status"}` with `Cache-Control: no-store`. `status` is the member's (`pending` or `active`). The new device is the member's one active device: every other device of the member is revoked in the same transaction, so the member's other PC is signed out (it gets `401 auth_invalid` from then on, including for a write in flight).
+- **One transaction.** Taking the code, revoking the other devices, adding the new device, recording the request and the audit row (`device_pair`: member and time only, no device id, code, key or address) happen together or not at all. The checks are made inside that transaction: the code is this guild's, live (within its 10 minutes), unused and still the member's current code; the member is `pending` or `active`; the guild is active; the key has never been used in this guild. A new login (which replaces the code) or a parallel pair with the same code at the same moment leaves exactly one winner; the other gets `403 pairing_invalid` and nothing is written.
+- **Single use.** A code pairs one device once. Sending the pair again after a success (re-signed or not) gets `403 pairing_invalid` and creates nothing. **Lost 201:** do not pair again; ask `GET /v1/devices/me` (below) with the new key whether the device is paired. If the code is gone and the device is not paired, log in again for a new code.
+- **Timestamps:** the pair request's `Kitguide-Timestamp` is the first on the new device's sequence (contract (b)); the hub records it like any signed write.
+- **Limits** (per client as for the starts: an IPv4 address or an IPv6 /64; per guild as backstop): 5 failed pairs per client and 250 per guild per 15-minute window (a successful pair does not use a slot), and 20 pairs per client and 75 per guild per UTC day (every pair counts, successful or not). Why: a 24-member guild's busiest window is enrollment night, every member pairing once and mistyping once (25 failures), and the guild cap is 10x that; 75 a day is about 3 per member, and keeps 3 guilds' start and pair budgets, every attempt at its costliest path, within half the D1 Free daily writes (Kitguide Lead rulings 2026-12-03 9:35 and 9:59 PM CT; was 500, then 250). A pair counts in the UTC day it is sent, whenever its code was issued. Over a limit: `429 rate_limited` with `Retry-After` as for the starts (window: 1 to 900 seconds; day: up to 00:00 UTC). A full guild day budget is audited once that day (`pair_budget_exhausted`, time only). The App should show a `429` from pairing over the daily budget as "pairing is full for today, try again after <local time>", the local time computed from `Retry-After`.
+- **Refusals:** frozen guild `403 guild_frozen`, closed `403 guild_closed` (not audited, like the starts), suspended member `403 member_suspended`, unknown/expired/used/replaced/other member's or other guild's code `403 pairing_invalid`, a key already used in this guild `409 device_key_reused`, a key that does not match `Kitguide-Device` or a bad signature `401 auth_invalid`.
+
+## Device status (H-04e)
+
+`GET /v1/devices/me`, no body, no query string. A signed request (KG-SIG-V1, headers above) by the device asking: the canonical string's method is `GET`, its path `/v1/devices/me`, and its body hash the SHA-256 of the empty string. Source: `src/routes/devices-me.ts`; tests: `test/integration/enroll-e2e.test.ts`.
+
+| Case | Response |
+|---|---|
+| The device is paired and not revoked | `200 {"ok":true,"device":{"status":"active"},"member":{"status":"pending"\|"active"\|"suspended"}}` |
+| The device was revoked (replaced by a newer pair) | `200 {"ok":true,"device":{"status":"revoked"}}` |
+| The key was never paired in this guild, the guild id is another guild's, or the signature is bad | `401 auth_invalid` |
+| Missing or malformed headers / timestamp outside ±5 minutes | `401 auth_missing` / `401 auth_stale` (with `Date`) |
+| A query string or a body | `400 bad_request` |
+| Another method | `405`, `Allow: GET` |
+
+- **Only its own status.** Nothing about any other device or member, and no id, key, code, Discord ID or time. `Cache-Control: no-store`.
+- **Revoked.** The hub checks the signature against the stored key even when the device is revoked, then says `revoked` (and nothing about the member). Signed writes from that device still get `401 auth_invalid`. The App on the replaced PC can tell the member "this PC was signed out because another PC was paired" and stop retrying.
+- **Lost 201 after a pair.** Ask with the new key: `active` means the pair went through (keep the key, do not pair again); `401 auth_invalid` means it did not (if the code is still within its 10 minutes, pair again with it; otherwise log in again for a new code).
+- **A read, not a write.** It records nothing: no replay row, no rate-limit slot. The ±5-minute window applies, but the same signed GET sent again inside it gets the same answer (not `auth_replayed`), and its timestamp is not used up for later writes. Keep the timestamp rule (b) anyway: send `max(now_ms, last_sent_ms + 1)` for every signed request.
+- **Frozen or closed guild:** answered as usual.
+- **Cost:** 2 rows read (active) or 1 (revoked), 0 written (`docs/budget-rows.json`, `device_me`).
+
+## Enrollment end to end (the enroll half of the contract)
+
+1. **Officer:** `POST /v1/admin/invites` (signed) → an invite code, shown once. The officer sends it and the guild id to the new member out of band. A forwarded invite alone grants nothing: it only lets a browser *start* an enrollment, and Discord login must follow in that same browser.
+2. **Member's browser:** `POST /v1/enroll/start {"guild_id","invite_code","linked_roles"?}` → `authorize_url` + cookie; Discord asks only for `identify` (plus `role_connections.write` only with `"linked_roles": true`).
+3. **Discord → hub:** `GET /v1/oauth/callback` → a `pending` member and a pairing code (10 minutes, single use). The Discord user id is kept only as a keyed hash unless the member opted in to linked roles; then it and the token are stored encrypted. Tokens are never logged.
+4. **App:** makes a fresh Ed25519 key, then `POST /v1/devices/pair {"public_key","pairing_code"}` signed by it → `201`, the member's one active device (any other device is revoked).
+5. **App, if the 201 was lost:** `GET /v1/devices/me` with the new key (above). Never pair twice with the same code.
+6. **Officer:** `POST /v1/admin/approve {"member_id"}` → `active`. Until then the member's signed writes that need an approved member are `403 member_pending`.
+7. **New PC or lost key:** `POST /v1/login/start` → callback → a new pairing code → pair the new key; the old PC is revoked in the same transaction.
+
+Refusals on the way: a used, revoked or expired invite `403 invite_invalid`; a bad pairing code `403 pairing_invalid`; too many failed invite codes, starts or pairs from one client `429 rate_limited` with `Retry-After`. End-to-end acceptance: `test/integration/enroll-e2e.test.ts`.
+
+## Freeze
+
+While the guild is frozen, every signed write is refused with `403 guild_frozen`, except a member's own forget (H-07) and an officer's unfreeze (H-08). Pending and suspended members may still forget themselves. Each refused request leaves one audit row (action, actor member id, time; no device id, body or Discord ID), and a replay of that request adds no second row. A `closed` guild refuses every signed write with `403 guild_closed`.
+
+## Error codes
+
+Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value from the request.
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `bad_request` | Malformed JSON, an unknown field, a wrong type or a malformed id; `GET /v1/devices/me` with a query string or a body |
+| 401 | `auth_missing` | A signing header is missing or malformed |
+| 401 | `auth_stale` | Timestamp outside ±5 minutes. Carries the hub's `Date` header |
+| 401 | `auth_invalid` | Unknown, revoked or replaced device, a device of another guild, or a bad signature (wrong key, path or body), including a device revoked or replaced while the write was in flight. `GET /v1/devices/me`: unknown device, another guild's, or a bad signature (a revoked device with a good signature gets `200` `revoked` instead) |
+| 401 | `auth_replayed` | This signed request, or another with the same device timestamp, was already accepted. Nothing was written. Re-sign with a new timestamp to repeat the action |
+| 403 | `member_pending` | Signed correctly, but not approved yet |
+| 403 | `member_suspended` | The signer is suspended (also when suspended while the write was in flight). Pair: the code's member is suspended. Callback (login): the member is suspended (also while the callback was in flight); no pairing code |
+| 403 | `forbidden_role` | The route needs an officer, or the owner for officer invites (also when demoted in flight) |
+| 403 | `guild_frozen` | The guild is frozen; only self-forget and unfreeze pass. The refusal is audited. The OAuth starts and the callback are refused too (not audited) |
+| 403 | `guild_closed` | The guild is closed |
+| 400 | `oauth_state_invalid` | Callback: no state or cookie, a malformed one, a state without its own cookie, or a state that is unknown, expired or already used |
+| 400 | `oauth_denied` | Callback: Discord sent back an error (the member declined) or no code; the state is used up |
+| 403 | `invite_invalid` | Enroll start: the invite code is unknown, malformed, used, revoked, expired or another guild's (also when that changed while the start was in flight). Callback: the start's invite was used, revoked or expired since (also while the callback was in flight); nothing was created |
+| 403 | `pairing_invalid` | Pair: the pairing code is malformed, unknown, expired, already used, replaced by a newer login, another member's or another guild's (also when that changed while the pair was in flight). Nothing was written |
+| 409 | `device_key_reused` | Pair: this device key is already, or was ever, a device of this guild. Make a new key pair |
+| 403 | `not_enrolled` | Callback (login): this Discord account is not a member of the guild |
+| 409 | `already_enrolled` | Callback (enroll): this Discord account is already a member of the guild; the invite stays unused |
+| 502 | `discord_unavailable` | Callback: Discord's token exchange or user lookup failed; nothing was stored; the state is used up |
+| 502 | `discord_scope_mismatch` | Callback: Discord granted other scopes than were asked for; nothing was stored |
+| 404 | `guild_not_found` | Enroll or login start for a guild the hub does not know |
+| 404 | `member_not_found` | Approve of a member not in this guild |
+| 404 | `not found` | Unknown path |
+| 405 | `method not allowed` | `Allow` names the method |
+| 409 | `already_active` | Approve of an active member, including one approved by another officer at the same time |
+| 409 | `member_suspended` | Approve of a suspended member |
+| 413 | `body_too_large` | |
+| 429 | `rate_limited` | (H-04e: also failed pairs, 5 per client / 250 per guild per window, and pairs per UTC day, 20 / 75.) Too many failed invite codes or OAuth starts from this client, that is this IPv4 address or IPv6 /64 (or, past the guild-wide backstop, this guild), in the current 15-minute window: `Retry-After` gives the seconds until that window ends (1 to 900). Or (H-04d fixup 2) this client's or this guild's daily start budget (20 / 1,000 per UTC day) is used up: `Retry-After` gives the seconds until 00:00 UTC (at least 1) |
+| 503 | `hub_not_configured` | A binding or secret (for the starts and the callback, also a Discord secret) is missing or malformed; nothing was read or written (a callback's state is not used up) |
+| 500 | `internal_error` | |

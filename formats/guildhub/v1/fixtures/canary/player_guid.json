@@ -1,0 +1,44 @@
+{
+  "format": "guildhub-share",
+  "schema_version": 1,
+  "generated_by": "addonwell",
+  "generated_at": "2026-12-15T23:10:00Z",
+  "sections": [
+    {
+      "kind": "addons.inventory",
+      "section_version": 1,
+      "consent_group": "addons.inventory",
+      "observed_at": "2026-12-15T23:09:30Z",
+      "source": "addon_files",
+      "confidence": "verified",
+      "entries": [
+        {
+          "family": "sample-raid-timers",
+          "version": "Player-4372-0A1B2C3D",
+          "managed": true,
+          "forever_compatible": true
+        },
+        {
+          "family": "sample-quest-helper",
+          "version": "4.1.0-beta2",
+          "managed": true,
+          "forever_compatible": false
+        },
+        {
+          "family": "sample-bag-tools",
+          "version": null,
+          "version_unknown_reason": "no_version_line",
+          "managed": false,
+          "forever_compatible": true
+        },
+        {
+          "family": "sample_unit_frames",
+          "version": "r1203",
+          "managed": false,
+          "forever_compatible": null,
+          "unknown_reason": "interface_not_recognized"
+        }
+      ]
+    }
+  ]
+}

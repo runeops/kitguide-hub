@@ -1,0 +1,872 @@
+{
+  "note": "Rows read/written per statement (D1 result meta), measured on local D1 by test/integration/budget-rows.test.ts. Input for H-10's budget test. Writes count index rows; reads count FK and trigger lookups.",
+  "measured_on": "miniflare 4.20260730.0 (local D1, in memory)",
+  "seed": {
+    "guilds": 2,
+    "members_per_guild": 5,
+    "per_member": "1 device, 1 consent, 2 contact opt-ins, 1 consented section",
+    "clock": "T0 + 100 ms",
+    "per_guild": "3 invites, 3 tombstones, 10 audit rows",
+    "forget_events": 2,
+    "member_0": "1 expired request_nonce row",
+    "guild_0": "2 expired invite counters (client and guild; H-04d fixup 0), 1 expired oauth_state row (H-04c), 1 live oauth_state row (H-04d)"
+  },
+  "statements": {
+    "members.guildInsert": {
+      "case": "new guild",
+      "rows_read": 1,
+      "rows_written": 2
+    },
+    "members.guildGet": {
+      "case": "by id",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.memberInsert": {
+      "case": "new member",
+      "rows_read": 2,
+      "rows_written": 4
+    },
+    "members.memberGet": {
+      "case": "own row",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.memberSetDiscord": {
+      "case": "link Discord (D-025)",
+      "rows_read": 1,
+      "rows_written": 2
+    },
+    "members.memberSetRoleConnection": {
+      "case": "store linked-role connection",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.memberGetDiscord": {
+      "case": "own row",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.memberFindByDiscord": {
+      "case": "lookup by keyed hash",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.memberMarkUpload": {
+      "case": "throttle stamp",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.memberSetStatus": {
+      "case": "approve: pending -> active",
+      "rows_read": 2,
+      "rows_written": 1
+    },
+    "members.deviceInsert": {
+      "case": "second device",
+      "rows_read": 0,
+      "rows_written": 3
+    },
+    "members.deviceGet": {
+      "case": "by id",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.deviceFind": {
+      "case": "signed-request pre-read by (guild, device id)",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.requestNonceInsert": {
+      "case": "signed-write guard row (trigger passes)",
+      "rows_read": 6,
+      "rows_written": 2
+    },
+    "members.requestNonceTrim": {
+      "case": "signer's rows: 1 expired of 2",
+      "rows_read": 4,
+      "rows_written": 1
+    },
+    "members.deviceRevoke": {
+      "case": "revoke",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.inviteInsert": {
+      "case": "new invite",
+      "rows_read": 0,
+      "rows_written": 3
+    },
+    "members.inviteFindByCode": {
+      "case": "lookup by code hash",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.inviteRedeem": {
+      "case": "redeem once, unexpired",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.consentGrant": {
+      "case": "new consent group",
+      "rows_read": 0,
+      "rows_written": 2
+    },
+    "members.consentRevoke": {
+      "case": "revoke",
+      "rows_read": 3,
+      "rows_written": 1
+    },
+    "members.consentList": {
+      "case": "own rows (2)",
+      "rows_read": 3,
+      "rows_written": 0
+    },
+    "members.contactOptIn": {
+      "case": "new kind",
+      "rows_read": 0,
+      "rows_written": 2
+    },
+    "members.contactStop": {
+      "case": "one-step stop",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.contactList": {
+      "case": "own rows (3)",
+      "rows_read": 4,
+      "rows_written": 0
+    },
+    "members.sectionUpsert": {
+      "case": "replace latest under active consent (D-024 steady state)",
+      "rows_read": 2,
+      "rows_written": 2
+    },
+    "members.sectionHeartbeat": {
+      "case": "extend expiry, 1 consented section",
+      "rows_read": 5,
+      "rows_written": 2
+    },
+    "members.sectionGet": {
+      "case": "own section, consented and unexpired",
+      "rows_read": 2,
+      "rows_written": 0
+    },
+    "members.sectionListGuild": {
+      "case": "guild read, 5 members, consented and unexpired",
+      "rows_read": 11,
+      "rows_written": 0
+    },
+    "members.tombstonePut": {
+      "case": "new tombstone",
+      "rows_read": 0,
+      "rows_written": 2
+    },
+    "members.tombstoneAdd": {
+      "case": "freeze-refusal key (once per request)",
+      "rows_read": 0,
+      "rows_written": 2
+    },
+    "members.tombstoneGet": {
+      "case": "lookup",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.auditInsert": {
+      "case": "append",
+      "rows_read": 0,
+      "rows_written": 2
+    },
+    "members.auditListGuild": {
+      "case": "latest 50 of 10",
+      "rows_read": 11,
+      "rows_written": 0
+    },
+    "members.attemptCountTrim": {
+      "case": "reservation: 1 of the bucket's 2 counters of an ended window (fixup 2: LIMIT CLEANUP_CAP.counterRows)",
+      "rows_read": 4,
+      "rows_written": 1
+    },
+    "members.attemptCount": {
+      "case": "a client's first count in a window (new counter row; a later count updates it in place)",
+      "rows_read": 0,
+      "rows_written": 1
+    },
+    "members.attemptUncount": {
+      "case": "give that invite slot back (n - 1)",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.oauthStatePut": {
+      "case": "enroll state (trigger: guild active, invite live)",
+      "rows_read": 4,
+      "rows_written": 2
+    },
+    "members.oauthStateTrim": {
+      "case": "guild's states: 1 expired of 3 (fixup 2: LIMIT CLEANUP_CAP.states)",
+      "rows_read": 5,
+      "rows_written": 1
+    },
+    "members.oauthStateGet": {
+      "case": "callback pre-read: a live state for this browser",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.oauthStateTake": {
+      "case": "callback: single-use take of that state",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.inviteGet": {
+      "case": "callback pre-read: the state's invite",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.memberEnroll": {
+      "case": "enroll: pending member with the login hash",
+      "rows_read": 2,
+      "rows_written": 4
+    },
+    "members.memberFindByLogin": {
+      "case": "callback pre-read: by keyed login hash",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.memberLinkDiscord": {
+      "case": "linked-roles opt-in: encrypted ID, lookup hash, encrypted token",
+      "rows_read": 1,
+      "rows_written": 2
+    },
+    "members.pairingPut": {
+      "case": "new pairing code (trigger: guild active, member pending or active)",
+      "rows_read": 5,
+      "rows_written": 2
+    },
+    "members.attemptCountGet": {
+      "case": "refusal follow-up: one counter by primary key (is a day budget full?)",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.pairingFind": {
+      "case": "pair pre-read: a live code by its keyed hash",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.pairClaim": {
+      "case": "pair guard (trigger: guild active, code live and the member's, member pending or active, key unused)",
+      "rows_read": 5,
+      "rows_written": 1
+    },
+    "members.pairingTake": {
+      "case": "pair: single-use take of that code",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.deviceRevokeAll": {
+      "case": "pair: revoke the member's other unrevoked device (1)",
+      "rows_read": 3,
+      "rows_written": 1
+    },
+    "members.pairClaimClear": {
+      "case": "pair: clear the member's claim row",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.deviceStatus": {
+      "case": "devices/me pre-read by (guild, device id), revoked or not",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "forget_log.appendForgetEvent": {
+      "case": "append",
+      "rows_read": 2,
+      "rows_written": 3
+    }
+  },
+  "signed_writes": {
+    "case": "officer, steady state: the signed batch [guard, route writes, trim] trims one expired nonce row of the signer; pre_read is the device lookup before the signature check",
+    "overhead": "pre_read + guard + trim: what a signed write adds to its route's own writes (H-05 uploads pay the same)",
+    "invite": {
+      "pre_read": {
+        "rows_read": 1,
+        "rows_written": 0
+      },
+      "guard": {
+        "rows_read": 8,
+        "rows_written": 2
+      },
+      "route_writes": {
+        "rows_read": 0,
+        "rows_written": 5
+      },
+      "trim": {
+        "rows_read": 3,
+        "rows_written": 1
+      },
+      "batch": {
+        "rows_read": 11,
+        "rows_written": 8
+      },
+      "request": {
+        "rows_read": 12,
+        "rows_written": 8
+      },
+      "overhead": {
+        "rows_read": 12,
+        "rows_written": 3
+      }
+    },
+    "approve": {
+      "pre_read": {
+        "rows_read": 1,
+        "rows_written": 0
+      },
+      "guard": {
+        "rows_read": 8,
+        "rows_written": 2
+      },
+      "route_writes": {
+        "rows_read": 6,
+        "rows_written": 3
+      },
+      "trim": {
+        "rows_read": 3,
+        "rows_written": 1
+      },
+      "batch": {
+        "rows_read": 17,
+        "rows_written": 6
+      },
+      "request": {
+        "rows_read": 18,
+        "rows_written": 6
+      },
+      "overhead": {
+        "rows_read": 12,
+        "rows_written": 3
+      }
+    },
+    "daily": {
+      "members": 24,
+      "signed_writes_per_member_per_day": 96,
+      "signed_writes_per_day": 2304,
+      "overhead_per_write": {
+        "rows_read": 12,
+        "rows_written": 3
+      },
+      "rows_read_per_day": 27648,
+      "rows_written_per_day": 6912,
+      "free_rows_read_per_day": 5000000,
+      "free_rows_written_per_day": 100000,
+      "share_of_free_rows_read_pct": 0.55,
+      "share_of_free_rows_written_pct": 6.91,
+      "h10_thresholds_pct": {
+        "rows_read": 5,
+        "rows_written": 20
+      }
+    }
+  },
+  "oauth_starts": {
+    "case": "one client, one guild, steady state: each measured start trims its previous start's expired rows (16 minutes earlier; fixup 2: at most CLEANUP_CAP a batch). pre_read is the guild lookup (and, for enroll, the invite lookup); second_batch is the state batch [oauthStatePut, (attemptUncount x2), oauthStateTrim]. H-04d: a 429 is one aborted reservation batch (composed: see limiter_at_caps) and, fixup 2, one read of a day counter",
+    "enroll_start": {
+      "pre_read": {
+        "rows_read": 2,
+        "rows_written": 0
+      },
+      "reservation": {
+        "rows_read": 11,
+        "rows_written": 8
+      },
+      "second_batch": {
+        "rows_read": 11,
+        "rows_written": 5
+      },
+      "request": {
+        "rows_read": 24,
+        "rows_written": 13
+      }
+    },
+    "login_start": {
+      "pre_read": {
+        "rows_read": 1,
+        "rows_written": 0
+      },
+      "reservation": {
+        "rows_read": 7,
+        "rows_written": 5
+      },
+      "second_batch": {
+        "rows_read": 8,
+        "rows_written": 3
+      },
+      "request": {
+        "rows_read": 16,
+        "rows_written": 8
+      }
+    },
+    "refusal_429": {
+      "case": "enroll start, the client's 6th failed invite in the window (the client's invite counter refuses; nothing is counted or written; the client's oauth day counter is read, not full)",
+      "pre_read": {
+        "rows_read": 2,
+        "rows_written": 0
+      },
+      "reservation": {
+        "rows_read": 0,
+        "rows_written": 0
+      },
+      "lockout_audit": {
+        "rows_read": 0,
+        "rows_written": 0
+      },
+      "request": {
+        "rows_read": 2,
+        "rows_written": 0
+      }
+    }
+  },
+  "oauth_callbacks": {
+    "case": "one member in a fresh guild per case: pre_read is the state, guild, member-by-login-hash (and, for enroll, invite) lookups; take is the single-use state delete; write_batch is the one guarded batch. A login replaces the member's earlier pairing code (the upsert's update path). Add the start's own rows (oauth_starts) for a whole Discord login.",
+    "enroll": {
+      "pre_read": {
+        "rows_read": 3,
+        "rows_written": 0
+      },
+      "take": {
+        "rows_read": 1,
+        "rows_written": 1
+      },
+      "write_batch": {
+        "rows_read": 11,
+        "rows_written": 11
+      },
+      "request": {
+        "rows_read": 15,
+        "rows_written": 12
+      }
+    },
+    "enroll_linked_roles": {
+      "pre_read": {
+        "rows_read": 3,
+        "rows_written": 0
+      },
+      "take": {
+        "rows_read": 1,
+        "rows_written": 1
+      },
+      "write_batch": {
+        "rows_read": 12,
+        "rows_written": 19
+      },
+      "request": {
+        "rows_read": 16,
+        "rows_written": 20
+      }
+    },
+    "login": {
+      "pre_read": {
+        "rows_read": 3,
+        "rows_written": 0
+      },
+      "take": {
+        "rows_read": 1,
+        "rows_written": 1
+      },
+      "write_batch": {
+        "rows_read": 5,
+        "rows_written": 2
+      },
+      "request": {
+        "rows_read": 9,
+        "rows_written": 3
+      }
+    },
+    "login_linked_roles": {
+      "pre_read": {
+        "rows_read": 3,
+        "rows_written": 0
+      },
+      "take": {
+        "rows_read": 1,
+        "rows_written": 1
+      },
+      "write_batch": {
+        "rows_read": 6,
+        "rows_written": 10
+      },
+      "request": {
+        "rows_read": 10,
+        "rows_written": 11
+      }
+    }
+  },
+  "device_pairs": {
+    "case": "one pair per fresh guild. pre_read: guild, pairing by code hash, member status after; reservation: the pair window and pair_day counters (client, guild) and their trims; write_batch: [pairClaim (guard), pairingTake, deviceRevokeAll, deviceInsert, requestNonceInsert, auditInsert, attemptUncount x2, pairClaimClear]. Add the login's own rows (oauth_starts, oauth_callbacks.login) for a whole new-PC pairing.",
+    "first_device": {
+      "pre_read": {
+        "rows_read": 3,
+        "rows_written": 0
+      },
+      "reservation": {
+        "rows_read": 6,
+        "rows_written": 4
+      },
+      "write_batch": {
+        "rows_read": 16,
+        "rows_written": 12
+      },
+      "request": {
+        "rows_read": 25,
+        "rows_written": 16
+      }
+    },
+    "replace_device": {
+      "pre_read": {
+        "rows_read": 3,
+        "rows_written": 0
+      },
+      "reservation": {
+        "rows_read": 6,
+        "rows_written": 4
+      },
+      "write_batch": {
+        "rows_read": 17,
+        "rows_written": 13
+      },
+      "request": {
+        "rows_read": 26,
+        "rows_written": 17
+      }
+    }
+  },
+  "device_me": {
+    "case": "one signed GET: active = deviceStatus + memberGet; revoked = deviceStatus only. No write (no request_nonce row, no reservation)",
+    "active": {
+      "rows_read": 2,
+      "rows_written": 0
+    },
+    "revoked": {
+      "rows_read": 1,
+      "rows_written": 0
+    }
+  },
+  "limiter_at_caps": {
+    "case": "worst cases at the new caps, one guild, one 15-minute window. Admissions: real routes (pre_read, reservation batch, state batch). Refusals: one aborted reservation batch, which D1 reports no meta for, so reservation is composed from the same counter statements, at the same state, with the limit lifted, up to the one that aborts; a refusal counts nothing (pre_read includes fixup 2's day counter read; lockout_audit is the once-a-day audit batch, measured). H-04d fixup 0: counter rows, so these do not grow with the cap (H-04d's count-based limiter read 1507 / 2014 / 503 / 12 here).",
+    "caps": {
+      "invite": {
+        "perClient": 5,
+        "perGuild": 250,
+        "windowMs": 900000
+      },
+      "oauth": {
+        "perClient": 10,
+        "perGuild": 500,
+        "windowMs": 900000,
+        "day": {
+          "bucket": "oauth_day",
+          "perClient": 20,
+          "perGuild": 1000,
+          "lockoutAudit": "start_budget_exhausted"
+        }
+      },
+      "pair": {
+        "perClient": 5,
+        "perGuild": 250,
+        "windowMs": 900000,
+        "day": {
+          "bucket": "pair_day",
+          "perClient": 20,
+          "perGuild": 75,
+          "lockoutAudit": "pair_budget_exhausted"
+        }
+      }
+    },
+    "cleanup_cap": {
+      "counterRows": 1,
+      "states": 2
+    },
+    "cases": {
+      "login_start_admitted_at_cap": {
+        "case": "oauth bucket at cap - 1 (499 clients counted, 499 live states)",
+        "pre_read": {
+          "rows_read": 1,
+          "rows_written": 0
+        },
+        "reservation": {
+          "rows_read": 6,
+          "rows_written": 4
+        },
+        "second_batch": {
+          "rows_read": 6,
+          "rows_written": 2
+        },
+        "request": {
+          "rows_read": 13,
+          "rows_written": 6
+        }
+      },
+      "enroll_start_admitted_at_cap": {
+        "case": "oauth bucket at cap - 1 and invite bucket at cap - 1 (a valid invite)",
+        "pre_read": {
+          "rows_read": 2,
+          "rows_written": 0
+        },
+        "reservation": {
+          "rows_read": 9,
+          "rows_written": 6
+        },
+        "second_batch": {
+          "rows_read": 9,
+          "rows_written": 4
+        },
+        "request": {
+          "rows_read": 20,
+          "rows_written": 10
+        }
+      },
+      "refusal_guild_cap": {
+        "case": "login start from a new client, the oauth bucket full (500 counted): the client's count passes, the guild's refuses",
+        "pre_read": {
+          "rows_read": 1,
+          "rows_written": 0
+        },
+        "reservation": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "lockout_audit": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "request": {
+          "rows_read": 1,
+          "rows_written": 0
+        }
+      },
+      "refusal_flooding_client": {
+        "case": "login start from a client at its own limit (10) in a guild at the cap: the client's counter refuses first",
+        "pre_read": {
+          "rows_read": 2,
+          "rows_written": 0
+        },
+        "reservation": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "lockout_audit": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "request": {
+          "rows_read": 2,
+          "rows_written": 0
+        }
+      },
+      "refusal_guild_day_budget_first": {
+        "case": "fixup 2: login start from a new client, the guild's oauth day budget full (1000): the guild's day counter refuses; the first such refusal of the UTC day writes the lockout audit [tombstoneAdd budget_lockout, auditInsert start_budget_exhausted]",
+        "pre_read": {
+          "rows_read": 2,
+          "rows_written": 0
+        },
+        "reservation": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "lockout_audit": {
+          "rows_read": 0,
+          "rows_written": 4
+        },
+        "request": {
+          "rows_read": 2,
+          "rows_written": 4
+        }
+      },
+      "refusal_guild_day_budget_later": {
+        "case": "fixup 2: the next such refusal that day: the audit batch aborts on the day's tombstone, nothing written",
+        "pre_read": {
+          "rows_read": 2,
+          "rows_written": 0
+        },
+        "reservation": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "lockout_audit": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "request": {
+          "rows_read": 2,
+          "rows_written": 0
+        }
+      },
+      "first_admission_after_full_window": {
+        "case": "login start 11 minutes into the window after a full one (500 client counters, the guild's, 500 states, all ended): fixup 2: it deletes CLEANUP_CAP of them (1 counter per bucket, 2 states), not all (H-04d before fixup 2: 501 counters and 500 states, ~1,005 rows written); later admissions take the rest",
+        "pre_read": {
+          "rows_read": 1,
+          "rows_written": 0
+        },
+        "reservation": {
+          "rows_read": 7,
+          "rows_written": 5
+        },
+        "second_batch": {
+          "rows_read": 11,
+          "rows_written": 4
+        },
+        "request": {
+          "rows_read": 19,
+          "rows_written": 9
+        }
+      }
+    }
+  },
+  "attack_day": {
+    "case": "fixup 2: the worst UTC day of one guild's start budget, and 3 guilds, against the D1 Free daily allowance. Admitted starts are bounded by the guild day budget (1,000, login and enroll together); a refusal counts nothing and writes nothing but the day's one lockout audit. worst_per_admitted_start: each start path measured on the real routes with a backlog in every bucket it trims (each trim deletes its CLEANUP_CAP); the bound takes the worst path for every start.",
+    "free_plan_per_day": {
+      "worker_requests": 100000,
+      "d1_rows_read": 5000000,
+      "d1_rows_written": 100000
+    },
+    "day_budget": {
+      "bucket": "oauth_day",
+      "perClient": 20,
+      "perGuild": 1000,
+      "lockoutAudit": "start_budget_exhausted"
+    },
+    "cleanup_cap": {
+      "counterRows": 1,
+      "states": 2
+    },
+    "per_admitted_start_with_full_trims": {
+      "login_start": {
+        "rows_read": 20,
+        "rows_written": 10
+      },
+      "enroll_start_bad_invite": {
+        "rows_read": 13,
+        "rows_written": 9
+      },
+      "enroll_start_valid_invite": {
+        "rows_read": 28,
+        "rows_written": 15
+      }
+    },
+    "worst_per_admitted_start": {
+      "rows_read": 28,
+      "rows_written": 15
+    },
+    "lockout_audit": {
+      "first_refusal_of_the_day": {
+        "rows_read": 0,
+        "rows_written": 4
+      },
+      "later_refusals": {
+        "rows_read": 2,
+        "rows_written": 0
+      }
+    },
+    "one_guild_day_bound": {
+      "admitted_starts": 1000,
+      "rows_written": 15004,
+      "rows_read": 28000,
+      "share_of_free_rows_written_pct": 15
+    },
+    "three_guilds": {
+      "guilds": 3,
+      "rows_written": 45012,
+      "share_of_free_rows_written_pct": 45.01
+    },
+    "with_pairs": {
+      "case": "H-04e: the pair bucket's UTC-day budget (pair_day 75 per guild; Kitguide Lead rulings 2026-12-03 9:35 and 9:59 PM CT, was 500 then 250), every admitted pair at the most rows any pair path writes (with full trims), plus the day's one pair lockout audit",
+      "pair_day_budget": {
+        "bucket": "pair_day",
+        "perClient": 20,
+        "perGuild": 75,
+        "lockoutAudit": "pair_budget_exhausted"
+      },
+      "per_admitted_pair_with_full_trims": {
+        "failed_pair_unknown_code": {
+          "rows_read": 9,
+          "rows_written": 6
+        },
+        "pair_replacing_a_device": {
+          "rows_read": 28,
+          "rows_written": 19
+        }
+      },
+      "worst_per_admitted_pair": {
+        "rows_read": 28,
+        "rows_written": 19
+      },
+      "one_guild_pair_day_bound": {
+        "admitted_pairs": 75,
+        "rows_written": 1429,
+        "rows_read": 2100,
+        "share_of_free_rows_written_pct": 1.43
+      },
+      "informational": {
+        "failed_pair_unknown_code_rows_written": 6,
+        "note": "informational only, not used in any bound: an anonymous failed pair (well signed, unknown code) writes only its reservation; every bound prices each admitted pair at worst_per_admitted_pair"
+      }
+    },
+    "every_day_cap_at_worst_path": {
+      "case": "every day-budgeted bucket of every guild at its guild day cap, each admitted attempt at the most rows written by any measured path of that bucket (full trims), plus that bucket's lockout audit, in 3 guilds on the same UTC day; no path excluded as unreachable. Asserted <= 50% of the D1 Free writes. The 50% covers attempts the limiter admits; writes behind a member's Discord login or device key are member activity (H-10)",
+      "guilds": 3,
+      "buckets": [
+        {
+          "bucket": "oauth",
+          "day_bucket": "oauth_day",
+          "guild_day_cap": 1000,
+          "worst_path": "worst_per_admitted_start",
+          "worst_path_rows_written": 15,
+          "lockout_audit_rows_written": 4,
+          "rows_written": 15004
+        },
+        {
+          "bucket": "pair",
+          "day_bucket": "pair_day",
+          "guild_day_cap": 75,
+          "worst_path": "worst_per_admitted_pair",
+          "worst_path_rows_written": 19,
+          "lockout_audit_rows_written": 4,
+          "rows_written": 1429
+        }
+      ],
+      "arithmetic": "3 x (1,000 x 15 + 75 x 19 + 4 + 4) = 3 x 16,433 = 49,299 rows written = 49.30% of 100,000",
+      "rows_written": 49299,
+      "share_of_free_rows_written_pct": 49.3
+    },
+    "simulated_day": {
+      "case": "one guild, day 2 of two, on scaled limits (H-04e1; day budget 120, 6 per address): 120 enroll starts with a valid invite (20 addresses x 6), then 12 refused starts; measured on the real routes (each admitted start's reservation and state batch, the refusals' reads and the one lockout audit). bound_at_this_budget: admitted x worst_per_admitted_start (+ refused x the worst refusal's reads) + the lockout audit, the one_guild_day_bound formula at this budget",
+      "limits": {
+        "perClient": 3,
+        "perGuild": 60,
+        "windowMs": 900000,
+        "day": {
+          "bucket": "oauth_day",
+          "perClient": 6,
+          "perGuild": 120,
+          "lockoutAudit": "start_budget_exhausted"
+        }
+      },
+      "admitted": 120,
+      "refused": 12,
+      "measured": {
+        "rows_read": 2925,
+        "rows_written": 1585
+      },
+      "bound_at_this_budget": {
+        "rows_read": 3384,
+        "rows_written": 1804
+      },
+      "lockout_audits_both_days": 2
+    },
+    "hub_wide_reads": {
+      "note": "every Workers Free request of the day (any guilds, addresses, admitted or refused) at the worst rows read per request",
+      "requests_per_day": 100000,
+      "rows_read_per_request": 28,
+      "rows_read": 2800000,
+      "share_of_free_rows_read_pct": 56
+    }
+  }
+}

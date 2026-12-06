@@ -1,0 +1,19 @@
+// Bad: an env override adds a third D1.
+{
+  "name": "kitguide-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    { "binding": "members", "database_name": "kitguide-hub-members" },
+    { "binding": "forget_log", "database_name": "kitguide-hub-forget-log" }
+  ],
+  "env": {
+    "staging": {
+      "d1_databases": [
+        { "binding": "members", "database_name": "staging-members" },
+        { "binding": "forget_log", "database_name": "staging-forget-log" },
+        { "binding": "scratch", "database_name": "staging-scratch" }
+      ]
+    }
+  }
+}

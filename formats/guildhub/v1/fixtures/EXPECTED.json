@@ -1,0 +1,467 @@
+{
+  "description": "Expected validateShare result for every fixture (paths relative to fixtures/). Reasons are exact: code and JSON Pointer. Importers in other lanes may reuse this table.",
+  "fixtures": {
+    "valid/share.json": {
+      "ok": true
+    },
+    "invalid/bad_json.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "bad_json",
+          "path": ""
+        }
+      ]
+    },
+    "invalid/canary.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/2/family"
+        }
+      ]
+    },
+    "invalid/duplicate_entry.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "duplicate_entry",
+          "path": "/sections/0/entries/1"
+        }
+      ]
+    },
+    "invalid/duplicate_key.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "duplicate_key",
+          "path": ""
+        }
+      ]
+    },
+    "invalid/enum_mismatch.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "enum_mismatch",
+          "path": "/sections/0/confidence"
+        }
+      ]
+    },
+    "invalid/free_text.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "free_text",
+          "path": "/sections/0/entries/1/version"
+        }
+      ]
+    },
+    "invalid/id_not_in_catalog.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "id_not_in_catalog",
+          "path": "/sections/0/consent_group"
+        }
+      ]
+    },
+    "invalid/missing_field.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "missing_field",
+          "path": "/sections/0/entries/1/managed"
+        }
+      ]
+    },
+    "invalid/out_of_range.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "out_of_range",
+          "path": "/sections"
+        }
+      ]
+    },
+    "invalid/pattern_mismatch.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "pattern_mismatch",
+          "path": "/sections/0/entries/0/family"
+        }
+      ]
+    },
+    "invalid/pattern_mismatch_digit_family.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "pattern_mismatch",
+          "path": "/sections/0/entries/0/family"
+        }
+      ]
+    },
+    "invalid/too_large.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "too_large",
+          "path": ""
+        }
+      ]
+    },
+    "invalid/unexpected_field.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "unexpected_field",
+          "path": "/sections/0/entries/0/unknown_reason"
+        }
+      ]
+    },
+    "invalid/unknown_field.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "unknown_field",
+          "path": "/sections/0/entries/0"
+        }
+      ]
+    },
+    "invalid/unknown_format.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "unknown_format",
+          "path": "/format"
+        }
+      ]
+    },
+    "invalid/unknown_schema_version.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "unknown_schema_version",
+          "path": "/schema_version"
+        }
+      ]
+    },
+    "invalid/unknown_section_kind.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "unknown_section_kind",
+          "path": "/sections/0/kind"
+        }
+      ]
+    },
+    "invalid/unknown_section_version.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "unknown_section_version",
+          "path": "/sections/0/section_version"
+        }
+      ]
+    },
+    "invalid/wrong_family.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "wrong_family",
+          "path": "/format"
+        }
+      ]
+    },
+    "invalid/wrong_type.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "wrong_type",
+          "path": "/sections/0/entries/0/managed"
+        }
+      ]
+    },
+    "canary/battletag.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/1/family"
+        }
+      ]
+    },
+    "canary/battletag_combining_mark.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/1/family"
+        }
+      ]
+    },
+    "canary/email.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/0/family"
+        }
+      ]
+    },
+    "canary/email_idn.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/3/family"
+        }
+      ]
+    },
+    "canary/email_long_label.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/0/family"
+        }
+      ]
+    },
+    "canary/game_guid_battlepet.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/0/version"
+        }
+      ]
+    },
+    "canary/game_guid_cast.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/3/family"
+        }
+      ]
+    },
+    "canary/game_guid_creature.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/2/family"
+        }
+      ]
+    },
+    "canary/game_guid_gameobject_upper_case.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/3/version"
+        }
+      ]
+    },
+    "canary/game_guid_item.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/0/version"
+        }
+      ]
+    },
+    "canary/game_guid_pet_mixed_case.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/1/version"
+        }
+      ]
+    },
+    "canary/game_guid_vignette.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/1/family"
+        }
+      ]
+    },
+    "canary/long_number_family.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/0/family"
+        }
+      ]
+    },
+    "canary/long_number_family_suffix.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/1/family"
+        }
+      ]
+    },
+    "canary/long_number_version.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/3/version"
+        }
+      ]
+    },
+    "canary/player_guid.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/0/version"
+        }
+      ]
+    },
+    "canary/player_guid_long_server.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/2/family"
+        }
+      ]
+    },
+    "canary/player_guid_long_server_mixed_case.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/1/version"
+        }
+      ]
+    },
+    "canary/windows_path_drive.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/1/version"
+        }
+      ]
+    },
+    "canary/windows_path_glued_drive.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/3/version"
+        }
+      ]
+    },
+    "canary/windows_path_nt_unc.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/2/family"
+        }
+      ]
+    },
+    "canary/windows_path_unc.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/2/family"
+        }
+      ]
+    },
+    "canary/windows_path_unc_slash.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/0/family"
+        }
+      ]
+    },
+    "canary/wtf_account_backslash.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/3/version"
+        }
+      ]
+    },
+    "canary/wtf_account_no_folder.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/0/version"
+        }
+      ]
+    },
+    "canary/wtf_account_slash.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/0/version"
+        }
+      ]
+    },
+    "canary/wtf_account_tripled_slash.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "canary",
+          "path": "/sections/0/entries/3/version"
+        }
+      ]
+    },
+    "refuse-family/addon-checks.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "wrong_family",
+          "path": "/format"
+        }
+      ]
+    },
+    "refuse-family/feature-owner-map.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "wrong_family",
+          "path": "/format"
+        }
+      ]
+    },
+    "refuse-family/feature-plan-proposals.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "wrong_family",
+          "path": "/format"
+        }
+      ]
+    },
+    "refuse-family/waypoint-suggestions.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "wrong_family",
+          "path": "/format"
+        }
+      ]
+    }
+  }
+}

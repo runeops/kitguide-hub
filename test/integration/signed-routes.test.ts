@@ -1,0 +1,89 @@
+// W1 at run time (H-04b acceptance 1): every mounted signed write route makes exactly one state-changing D1
+// batch, whose first statement is the guard (requestNonceInsert) and last the trim; everything outside that
+// batch is a SELECT. The only second batch is the documented freeze-refusal audit, after the guard aborted.
+// Also the /v1 router: methods, unknown paths, fail-closed dependencies, and security headers.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { QUERIES } from "../../src/db/queries.ts";
+import worker, { handle, SIGNED_ROUTES } from "../../src/index.ts";
+import { addPending, HOST, openHub, recordingD1, seedGuild, type Hub, type Seeded } from "../helpers-hub.ts";
+
+let hub: Hub;
+let g: Seeded;
+beforeAll(async () => {
+  hub = await openHub();
+  g = await seedGuild(hub);
+});
+afterAll(() => hub.dispose());
+
+/** A valid body per mounted route. A route mounted without a fixture here fails the first test. */
+const FIXTURES: Record<string, () => Promise<unknown>> = {
+  "/v1/admin/invites": () => Promise.resolve({}),
+  "/v1/admin/approve": async () => ({ member_id: await addPending(hub, g.guildId) }),
+};
+
+describe("W1: one state-changing batch per signed write, guard first", () => {
+  it("every mounted signed route has a fixture here", () => {
+    expect(Object.keys(FIXTURES).sort()).toEqual(Object.keys(SIGNED_ROUTES).sort());
+  });
+
+  it.each(Object.keys(SIGNED_ROUTES))("%s: one batch [requestNonceInsert, …, requestNonceTrim]; only SELECTs outside it", async (path) => {
+    const fixture = FIXTURES[path];
+    if (!fixture) throw new Error("no fixture");
+    const [method] = SIGNED_ROUTES[path] ?? [];
+    const rec = recordingD1(hub.d1.members);
+    const res = await hub.call(await hub.sign(g.owner.device, g.guildId, method ?? "POST", path, await fixture()), rec.db);
+    expect(res.status).toBeLessThan(300);
+    const batches = new Set(rec.log.map((r) => r.batch).filter((b) => b !== null));
+    expect(batches.size).toBe(1);
+    const batch = rec.log.filter((r) => r.batch !== null);
+    expect(batch[0]?.sql).toBe(QUERIES.requestNonceInsert.sql);
+    expect(batch.at(-1)?.sql).toBe(QUERIES.requestNonceTrim.sql);
+    expect(batch.length).toBeGreaterThan(2);
+    for (const r of rec.log.filter((x) => x.batch === null)) expect(r.sql).toMatch(/^SELECT /);
+  });
+
+  it("a freeze refusal: the aborted guarded batch, then one bounded audit batch [tombstoneAdd, auditInsert]", async () => {
+    const frozen = await seedGuild(hub, "frozen");
+    const rec = recordingD1(hub.d1.members);
+    const res = await hub.call(await hub.sign(frozen.owner.device, frozen.guildId, "POST", "/v1/admin/invites", {}), rec.db);
+    expect(res.status).toBe(403);
+    const byBatch = [0, 1].map((n) => rec.log.filter((r) => r.batch === n).map((r) => r.sql));
+    expect(byBatch[0]?.[0]).toBe(QUERIES.requestNonceInsert.sql);
+    expect(byBatch[1]).toEqual([QUERIES.tombstoneAdd.sql, QUERIES.auditInsert.sql]);
+    expect(rec.log.filter((r) => r.batch !== null && r.batch > 1)).toEqual([]);
+  });
+});
+
+describe("/v1 router", () => {
+  it.each(Object.entries(SIGNED_ROUTES))("%s refuses other methods with 405", async (path, [method]) => {
+    const res = await hub.call(new Request(`${HOST}${path}`, { method: "GET" }));
+    expect([res.status, res.headers.get("Allow")]).toEqual([405, method]);
+  });
+
+  it("an unknown /v1 path is 404", async () => {
+    expect((await hub.call(new Request(`${HOST}/v1/admin/nope`, { method: "POST" }))).status).toBe(404);
+  });
+
+  it("route responses carry the security headers", async () => {
+    const res = await hub.signed(g.owner.device, g.guildId, "POST", "/v1/admin/invites", {});
+    expect(res.status).toBe(201);
+    for (const [h, v] of Object.entries({ "Content-Type": "application/json", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" })) {
+      expect([h, res.headers.get(h)]).toEqual([h, v]);
+    }
+  });
+
+  it("fails closed with 503 hub_not_configured when the Worker has no binding or keys, before reading anything", async () => {
+    const req = await hub.sign(g.owner.device, g.guildId, "POST", "/v1/admin/invites", {});
+    expect(await (await worker.fetch(req.clone())).json()).toEqual({ ok: false, error: "hub_not_configured" });
+    expect(await (await handle(req.clone())).json()).toEqual({ ok: false, error: "hub_not_configured" });
+    const noLookupKey = { members: hub.d1.members, HUB_DATA_KEY: hub.secrets.HUB_DATA_KEY };
+    const res = await (worker.fetch as (r: Request, e: unknown) => Promise<Response>)(req.clone(), noLookupKey);
+    expect([res.status, await res.json()]).toEqual([503, { ok: false, error: "hub_not_configured" }]);
+  });
+
+  it("an unexpected error is a bare 500 internal_error", async () => {
+    const broken = recordingD1(hub.d1.members, () => Promise.reject(new Error("database detail that must not leak")));
+    const res = await hub.call(await hub.sign(g.owner.device, g.guildId, "POST", "/v1/admin/invites", {}), broken.db);
+    expect([res.status, await res.text()]).toEqual([500, '{"ok":false,"error":"internal_error"}']);
+  });
+});

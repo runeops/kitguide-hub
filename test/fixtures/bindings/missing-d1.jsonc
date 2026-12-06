@@ -1,0 +1,7 @@
+// Bad: forget_log is missing.
+{
+  "name": "kitguide-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [{ "binding": "members", "database_name": "kitguide-hub-members" }]
+}

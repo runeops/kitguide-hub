@@ -1,0 +1,92 @@
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { checkBindings } from "../../scripts/check-bindings.mjs";
+import { ROOT, runScript, tempDir } from "../helpers.ts";
+
+const FIXTURES = join(ROOT, "test/fixtures/bindings");
+const badFixtures = readdirSync(FIXTURES).filter((f) => f.endsWith(".jsonc"));
+
+const D1 = [
+  { binding: "members", database_name: "m" },
+  { binding: "forget_log", database_name: "f" },
+];
+const base = () => ({ name: "kitguide-hub", main: "src/index.ts", compatibility_date: "2026-12-01", d1_databases: D1 });
+// Id keys are assembled at run time so no committed file carries one.
+const ID = (kind: string) => `${kind}_` + "id";
+const FAKE = "0".repeat(32);
+
+describe("check-bindings", () => {
+  it("passes the repo wrangler.jsonc (comments and all)", () => {
+    expect(checkBindings(readFileSync(join(ROOT, "wrangler.jsonc"), "utf8"))).toEqual([]);
+    expect(runScript("check-bindings.mjs").code).toBe(0);
+  });
+
+  it("passes a minimal good config, a narrowing env override, several full envs, and an empty env map", () => {
+    expect(checkBindings(JSON.stringify(base()))).toEqual([]);
+    expect(checkBindings(JSON.stringify({ ...base(), env: { staging: { name: "s", d1_databases: D1 } } }))).toEqual([]);
+    expect(checkBindings(JSON.stringify({ ...base(), env: { staging: { d1_databases: D1 }, production: { d1_databases: D1 } } }))).toEqual([]);
+    expect(checkBindings(JSON.stringify({ ...base(), env: {} }))).toEqual([]);
+  });
+
+  it.each(badFixtures)("CLI exits 1 on committed bad fixture %s", (file) => {
+    const { code, output } = runScript("check-bindings.mjs", [join(FIXTURES, file)]);
+    expect(code).toBe(1);
+    expect(output).toContain(file);
+  });
+
+  // [case, config, expected finding substring]
+  it.each<[string, () => unknown, string]>([
+    ["top-level account id", () => ({ ...base(), [ID("account")]: FAKE }), "ids must never be committed"],
+    ["database id on a D1", () => ({ ...base(), d1_databases: [{ ...D1[0], [ID("database")]: FAKE }, D1[1]] }), "ids must never be committed"],
+    ["preview database id", () => ({ ...base(), d1_databases: [{ ...D1[0], [ID("preview_database")]: FAKE }, D1[1]] }), "ids must never be committed"],
+    ["account id inside env", () => ({ ...base(), env: { prod: { [ID("account")]: FAKE } } }), "ids must never be committed"],
+    ["vars", () => ({ ...base(), vars: { MODE: "x" } }), "$.vars: key not allowed"],
+    ["durable objects", () => ({ ...base(), durable_objects: { bindings: [] } }), "$.durable_objects: key not allowed"],
+    ["services in env", () => ({ ...base(), env: { prod: { services: [] } } }), "$.env.prod.services: key not allowed"],
+    ["extra D1", () => ({ ...base(), d1_databases: [...D1, { binding: "cache", database_name: "c" }] }), "[2].binding: only members, forget_log"],
+    ["duplicate D1", () => ({ ...base(), d1_databases: [D1[0], D1[0], D1[1]] }), "members must appear exactly once (found 2)"],
+    ["missing members", () => ({ ...base(), d1_databases: [D1[1]] }), "members must appear exactly once (found 0)"],
+    ["no d1_databases", () => ({ name: "kitguide-hub" }), "$.d1_databases: required"],
+    // Wrangler envs do not inherit bindings: each env must declare both D1s itself.
+    ["env with no d1_databases", () => ({ ...base(), env: { production: { name: "p" } } }), "$.env.production.d1_databases: required"],
+    ["empty env scope", () => ({ ...base(), env: { production: {} } }), "$.env.production.d1_databases: required"],
+    ["env with only members", () => ({ ...base(), env: { production: { d1_databases: [D1[0]] } } }), "$.env.production.d1_databases: binding forget_log must appear exactly once (found 0)"],
+    ["env with empty d1_databases", () => ({ ...base(), env: { production: { d1_databases: [] } } }), "$.env.production.d1_databases: binding members must appear exactly once (found 0)"],
+    ["second env missing D1", () => ({ ...base(), env: { staging: { d1_databases: D1 }, production: {} } }), "$.env.production.d1_databases: required"],
+    ["null env scope", () => ({ ...base(), env: { production: null } }), "$.env.production: must be an object"],
+    ["null env", () => ({ ...base(), env: null }), "$.env: must be an object"],
+    ["null d1_databases in env", () => ({ ...base(), env: { production: { d1_databases: null } } }), "$.env.production.d1_databases: must be an array"],
+    ["D1 without database_name", () => ({ ...base(), d1_databases: [{ binding: "members" }, D1[1]] }), "[0].database_name: required"],
+    ["d1_databases not an array", () => ({ ...base(), d1_databases: {} }), "must be an array"],
+    ["env not an object", () => ({ ...base(), env: [] }), "$.env: must be an object"],
+    ["root not an object", () => [], "root must be an object"],
+  ])("flags %s", (_name, make, expected) => {
+    expect(checkBindings(JSON.stringify(make()))).toContainEqual(expect.stringContaining(expected));
+  });
+
+  it("flags a duplicate key that would hide a binding", () => {
+    const text = JSON.stringify(base()).replace(/}$/, ',"d1_databases":' + JSON.stringify(D1) + "}");
+    expect(checkBindings(text)).toContainEqual(expect.stringContaining("duplicate key d1_databases"));
+  });
+
+  // JSON.stringify drops __proto__ keys, so these are written as text.
+  it.each([
+    ["root", `{"name":"x","__proto__":{"d1_databases":${JSON.stringify(D1)}}}`],
+    ["env", JSON.stringify(base()).replace(/}$/, ',"env":{"__proto__":{"kv_namespaces":[]}}}')],
+    ["D1 entry", JSON.stringify(base()).replace('"database_name":"m"', '"database_name":"m","__proto__":{"x":1}')],
+  ])("flags a __proto__ key at %s that would hide config from the checker", (_where, text) => {
+    expect(checkBindings(text)).toContainEqual(expect.stringContaining("key __proto__ not allowed"));
+  });
+
+  it("flags unparseable JSONC", () => {
+    expect(checkBindings("{ name: ").length).toBeGreaterThan(0);
+  });
+
+  it("CLI exits 1 on an id planted at run time, and on a missing file", () => {
+    const file = join(tempDir(), "wrangler.jsonc");
+    writeFileSync(file, JSON.stringify({ ...base(), [ID("account")]: FAKE }));
+    expect(runScript("check-bindings.mjs", [file]).code).toBe(1);
+    expect(runScript("check-bindings.mjs", [join(tempDir(), "missing.jsonc")]).code).toBe(1);
+  });
+});

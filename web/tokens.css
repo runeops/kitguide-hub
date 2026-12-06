@@ -1,0 +1,11 @@
+/* PLACEHOLDER pending vendoring of the Addonwell tokens.css (H-09).
+   Named CSS custom properties only. This is the only file where raw colors may appear (KITGUIDE §4.1). */
+:root {
+  --kg-bg: #15120e;
+  --kg-surface: #201b15;
+  --kg-text: #ece3d0;
+  --kg-muted: #a89c86;
+  --kg-gold: #c9a227;
+  --kg-font-body: "Segoe UI", system-ui, sans-serif;
+  --kg-font-heading: Georgia, serif;
+}

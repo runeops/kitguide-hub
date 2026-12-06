@@ -1,0 +1,10 @@
+Kitguide Hub (kitguide-hub)
+Copyright 2026 runeops
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository does not bundle third-party source files or binaries. Its npm
+dependencies are used under their own licenses, as recorded in package-lock.json.
+
+Note: formats/guildhub/v1/ is also vendored, byte for byte, into the
+kitguide-app repository (first-party, same license).

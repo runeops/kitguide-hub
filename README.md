@@ -1,0 +1,59 @@
+# Kitguide Hub
+
+Part of [Kitguide](https://github.com/runeops/kitguide)
+
+## Intent
+
+This is Kitguide's guild hub. The addon manager stays first; the hub grows out of the guild core addon set and recipes. It is a preview, starting with one small guild.
+
+What it is meant to do (planned, not shipped):
+
+- Run on Cloudflare Workers + D1. The Discord bot lives in this repo under `discord/`, not in a separate repo.
+- Bring Discord in from the start (D-025): a `/kit` command only the caller can see, a live guild board, linked roles, and opt-in DMs. HTTP interactions only, no Gateway. No DMs or other contact until the member opts in to that kind, each kind separately, with a one-step stop.
+- Share by push only: opt-in, previewed and revocable. The hub never pulls other players' data.
+- Let a member "forget me". That deletes their stored Discord IDs (encrypted at rest), with a disclosed 7-day recovery window. Kitguide cannot recall copies already posted to Discord, and says so.
+- Keep versioned core-recipe and pin history where useful; member rows stay latest-only (D-024).
+- Fill in offline guildmates' addon versions from their last consented App sync, each shown with its sync age (D-027). The hub does not receive live in-game version messages.
+- Never automate gameplay. Nothing arriving from the hub installs or changes addons without the player's click.
+
+## Branches
+
+The trunks are `main` and `build/integration`. Slices land fast-forward on `build/integration`; merges to `main` need Nathan. Never force-push.
+
+## Status
+
+On `build/integration`; `main` still holds only the initial commit. Nothing is deployed, and CI never deploys. Synthetic data only: no real members before G0.
+
+Scaffold (H-01): the Worker serves `GET /health` and a fail-closed Discord interactions stub.
+
+Formats (H-02): the `guildhub-share` v1 contract lives in `formats/guildhub/v1/`. It holds the field catalog (only `addons.inventory`), a schema generated from it, synthetic fixtures and digests. The App lane vendors it reader-first; see that folder's README. The pure validator in `src/validate/` refuses unknown fields and kinds, the exchange family, free text and canaries, each with a stable reason code. No route uses it yet (H-05).
+
+D1 (H-03): the member and `forget_log` D1 schemas as numbered, forward-only migrations, the guild-scoped tenant layer (`src/db/tenant.ts`, the only member-D1 query path), the forget manifest, and an insert-only forget log.
+
+Enroll (H-04): Discord `identify` OAuth start and callback, officer invite and approve routes, per-device Ed25519 keys with signed requests, device pairing (one active device per member) and `GET /v1/devices/me`. Discord IDs are encrypted at rest. The App-lane contract is [docs/device-auth.md](docs/device-auth.md).
+
+Not built yet: upload, read, my-sharing, forget and meta routes, the kill switch, `/kit`, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
+
+Rules: `docs/KITGUIDE.md` (pinned project reference), then `docs/MODULE.md` (hub lane rules).
+
+## Commands
+
+Node 24+.
+
+```sh
+npm ci --ignore-scripts
+npm run typecheck           # tsc, strict
+npm run lint                # eslint
+npm test                    # vitest
+npm run secret-scan         # git-tracked files; or: node scripts/secret-scan.mjs <dir>
+npm run check-bindings      # wrangler.jsonc: D1 members + forget_log only, no ids
+npm run check-kitguide-pin  # docs/KITGUIDE.md matches docs/KITGUIDE.pin
+npm run check-tokens        # web/tokens.css matches web/TOKENS.sha256
+npm run check-schema        # formats/guildhub/v1/envelope.schema.json is what catalog.json generates
+npm run check-digests       # formats/guildhub/v1/DIGESTS.txt matches every file in that tree
+npm run check-forget-manifest  # every member-D1 table and Discord column is in src/forget/manifest.ts (local D1)
+npm run check-bundle-deps   # the Worker's import graph is relative-only; no runtime dependencies (miniflare stays test-only)
+npm run apply-migrations    # apply migrations/ to fresh in-memory local D1s (miniflare)
+```
+
+After editing `formats/guildhub/v1/` (catalog, fixtures or README), run `npm run gen-schema` and then `npm run gen-digests`.

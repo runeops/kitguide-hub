@@ -1,0 +1,13 @@
+// Bad: an env declares no d1_databases. Wrangler envs do not inherit bindings, so it would deploy with neither D1.
+{
+  "name": "kitguide-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    { "binding": "members", "database_name": "kitguide-hub-members" },
+    { "binding": "forget_log", "database_name": "kitguide-hub-forget-log" }
+  ],
+  "env": {
+    "production": { "name": "kitguide-hub-production" }
+  }
+}

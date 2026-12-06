@@ -1,0 +1,243 @@
+{
+  "catalog": "guildhub-share",
+  "catalog_version": 1,
+  "description": "Field catalog (the allowlist) for guildhub-share v1. Every path a share document may carry is listed here; nothing else is accepted. envelope.schema.json is generated from this file by scripts/gen-schema.mjs. Source of truth: runeops/kitguide-hub formats/guildhub/v1 (KITGUIDE section 6; hub MODULE rules 1-4).",
+  "family_prefix": "guildhub-",
+  "format": "guildhub-share",
+  "schema_version": 1,
+  "max_bytes": 262144,
+  "vocab": {
+    "audience": {
+      "hub": "Read by the hub to check and route the upload. Never shown to other members.",
+      "guild": "Shown to members of the uploader's guild who can see this section."
+    },
+    "retention": {
+      "request_only": "Used while the upload is checked. Not stored.",
+      "latest_only_30d": "Only the member's latest copy is kept. Deleted 30 days after their last upload or heartbeat, or at once on forget."
+    }
+  },
+  "envelope": [
+    {
+      "path": "format",
+      "type": "string",
+      "const": "guildhub-share",
+      "label": "Document format. Anything that is not guildhub-share is refused.",
+      "example": "guildhub-share",
+      "group": "envelope",
+      "audience": "hub",
+      "retention": "request_only"
+    },
+    {
+      "path": "schema_version",
+      "type": "integer",
+      "const": 1,
+      "label": "Envelope schema version. Any other value is refused.",
+      "example": 1,
+      "group": "envelope",
+      "audience": "hub",
+      "retention": "request_only"
+    },
+    {
+      "path": "generated_by",
+      "type": "string",
+      "enum": ["addonwell", "kitguide"],
+      "label": "Which app built the document (Addonwell until the D-019 rename, then Kitguide).",
+      "example": "addonwell",
+      "group": "envelope",
+      "audience": "hub",
+      "retention": "request_only"
+    },
+    {
+      "path": "generated_at",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "max_length": 30,
+      "label": "When the app built the document (RFC 3339, UTC, ending in Z).",
+      "example": "2026-12-15T23:10:00Z",
+      "group": "envelope",
+      "audience": "hub",
+      "retention": "request_only"
+    },
+    {
+      "path": "sections",
+      "type": "array",
+      "items": "section",
+      "min_items": 1,
+      "max_items": 8,
+      "unique_by": "kind",
+      "label": "The shared sections, at most one of each kind.",
+      "example": [
+        {
+          "kind": "addons.inventory",
+          "section_version": 1,
+          "consent_group": "addons.inventory",
+          "observed_at": "2026-12-15T23:09:30Z",
+          "source": "addon_files",
+          "confidence": "verified",
+          "entries": [
+            { "family": "sample-raid-timers", "version": "10.2.15", "managed": true, "forever_compatible": true }
+          ]
+        }
+      ],
+      "group": "envelope",
+      "audience": "hub",
+      "retention": "request_only"
+    }
+  ],
+  "sections": [
+    {
+      "kind": "addons.inventory",
+      "section_version": 1,
+      "consent_group": "addons.inventory",
+      "label": "Installed addons: family, version, managed flag and Forever-compatible flag, read from addon files only (D-013).",
+      "audience": "guild",
+      "retention": "latest_only_30d",
+      "fields": [
+        {
+          "path": "sections[].kind",
+          "type": "string",
+          "const": "addons.inventory",
+          "label": "Section kind: installed addons.",
+          "example": "addons.inventory",
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].section_version",
+          "type": "integer",
+          "const": 1,
+          "label": "Version of this section's shape. Any other value is refused.",
+          "example": 1,
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].consent_group",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}(\\.[a-z][a-z0-9_]{0,31}){0,3}$",
+          "max_length": 131,
+          "ids": ["addons.inventory"],
+          "label": "The consent the member gave for this section.",
+          "example": "addons.inventory",
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].observed_at",
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+          "max_length": 30,
+          "label": "When the app read the addon files (RFC 3339, UTC, ending in Z).",
+          "example": "2026-12-15T23:09:30Z",
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].source",
+          "type": "string",
+          "enum": ["addon_files"],
+          "label": "Where the values came from: the addon files on the member's PC.",
+          "example": "addon_files",
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].confidence",
+          "type": "string",
+          "enum": ["verified", "likely", "unverified"],
+          "label": "How sure the app is about this section.",
+          "example": "verified",
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].entries",
+          "type": "array",
+          "items": "object",
+          "min_items": 0,
+          "max_items": 500,
+          "unique_by": "family",
+          "label": "One row per installed addon family, at most one per family.",
+          "example": [
+            { "family": "sample-raid-timers", "version": "10.2.15", "managed": true, "forever_compatible": true }
+          ],
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].entries[].family",
+          "type": "string",
+          "pattern": "^[0-9_-]{0,79}[a-z][a-z0-9_-]{0,79}$",
+          "max_length": 80,
+          "label": "Addon family key (lowercase, same style as exchange feature and addon keys), with at least one letter: a family key is never only digits, underscores and hyphens.",
+          "example": "sample-raid-timers",
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].entries[].version",
+          "type": "string",
+          "nullable": true,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$",
+          "max_length": 32,
+          "label": "Installed version as a short token, never the raw TOC text. Null when unknown.",
+          "example": "10.2.15",
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].entries[].version_unknown_reason",
+          "type": "string",
+          "enum": ["no_version_line", "not_a_version_token", "unreadable", "not_scanned"],
+          "present_iff_null": "version",
+          "label": "Why the version is unknown. Present only when version is null.",
+          "example": "no_version_line",
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].entries[].managed",
+          "type": "boolean",
+          "label": "Whether the app manages this addon's updates.",
+          "example": true,
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].entries[].forever_compatible",
+          "type": "boolean",
+          "nullable": true,
+          "label": "Whether the addon's files declare Forever support. Null when unknown, never false by default.",
+          "example": true,
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].entries[].unknown_reason",
+          "type": "string",
+          "enum": ["no_interface_line", "interface_not_recognized", "unreadable", "not_scanned"],
+          "present_iff_null": "forever_compatible",
+          "label": "Why Forever compatibility is unknown. Present only when forever_compatible is null.",
+          "example": "interface_not_recognized",
+          "group": "addons.inventory",
+          "audience": "guild",
+          "retention": "latest_only_30d"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,389 @@
+// Named, pre-declared member-D1 statements (H-03). src/db/tenant.ts runs these and nothing else.
+// Dialect (checked by checkStatement in tenant.ts when the module loads, and by test/unit/queries.test.ts):
+// one table, `?` binds only, no string literals, OR, NOT, CASE, BETWEEN, JOIN or `*`, and no sub-selects except
+// INSERT … SELECT from one table and CONSENT_GUARD (both below); no arithmetic except a counter step, the whole SET
+// assignment `c = c + 1` or `c = c - 1` on a count column (H-04d, the attempt counters); `guild_id = ?`
+// (and a member-scope `member_id = ?`) must be a top-level AND conjunct of the WHERE clause. `binds` names
+// each `?` in order and must match the column it is compared with or inserted into. `guild_id` always comes from the
+// TenantContext; so does `member_id`, which only `scope: "member"` statements may bind. Every statement is
+// guild-scoped, and every write to a member-owned table (one with a member_id column) is member-scoped.
+//
+// Time (fixup 1): a bind named `now` sits at a time column and is bound by the tenant layer from its injected
+// clock (src/time.ts), never from params. Every time comparison in a WHERE (`expires_at > ?`) must bind `now`.
+//
+// Consent and expiry (fixup 1; KITGUIDE §2, MODULE rules 7 and 12): shared sections exist and are seen only
+// under an active share consent for the same group and versions, and only until they expire.
+//   * A section is written only by INSERT … SELECT from its member's active consent row (revoked_at IS NULL)
+//     matching the bound group and versions, so with no such row it writes 0 rows (callers check rowsWritten).
+//   * Every read and every refresh of a section ends its WHERE with `expires_at > ?` (now) AND CONSENT_GUARD.
+//   * Turning a group off deletes that member's sections in the group in the same statement (trigger, member
+//     migration 0002). H-07 adds the forget_log append for that path.
+// Signed writes (H-04b; src/auth/device-key.ts): every state-changing signed request is one batch
+// [requestNonceInsert, ...route writes, requestNonceTrim]. requestNonceInsert is the guard (member migration
+// 0003's trigger re-checks the signer in that transaction); requestNonceTrim is the only DELETE before H-07.
+// guard_policy (a hub config table) is never named here: only migrations write it.
+// Attempt limiter and OAuth start (H-04c; src/auth/rate-limit.ts, src/routes/enroll.ts). H-04d fixup 0: counter
+// rows (member migration 0005's attempt_counter), O(1) rows per request. A reservation is one batch [per bucket:
+// attemptCount for the client, attemptCount for the guild; then attemptCountTrim per bucket]. attemptCount is an
+// upsert that adds 1 to the window's counter and binds the scope's limit; the table's named CHECKs abort the batch
+// when a counter would pass its limit (kg_limit_client, kg_limit_guild), so a refused attempt is never counted.
+// attemptUncount gives an invite slot back (client and guild, never below 0). An OAuth start's one state batch is
+// [oauthStatePut, (attemptUncount x2), oauthStateTrim]; member migration 0004's trigger on oauth_state re-checks
+// the guild and the invite inside it. H-04c's attempt table is retired: no statement names it.
+// OAuth callback (H-04d; src/routes/oauth-callback.ts): oauthStateGet is the pre-read and oauthStateTake the single
+// use take (state hash, browser hash and expiry in its WHERE; callers require changes = 1), the named W1 exception
+// before the Discord call. Then one batch: enroll [memberEnroll, inviteRedeem, auditInsert (invite_redeem: member
+// migration 0005's guard), auditInsert, (memberLinkDiscord, contactOptIn, auditInsert x2), pairingPut (guarded)];
+// login [pairingPut (guarded), (memberLinkDiscord, contactOptIn, auditInsert x2)]. These trims and oauthStateTake
+// are the only DELETEs besides requestNonceTrim before H-07 (the invite slot's release is an UPDATE).
+// attemptCountTrim's and oauthStateTrim's WHERE is a range on a primary-key or index prefix ending in expires_at, so
+// each reads only the expired rows it deletes (oauth_state's index is member migration 0005's).
+// H-04d fixup 2 (Kitguide Lead ruling 2026-12-03 4:37 PM CT): the oauth bucket also has a UTC-day budget, counted
+// in the same reservation batch under the bucket "oauth_day" (all client counters first, then all guild counters,
+// then the trims). Both trims end in `LIMIT ?` (bound to CLEANUP_CAP), so one batch deletes a bounded number of
+// rows however large the backlog. attemptCountGet is the refusal's follow-up read (which budget refused). A refusal
+// by a full guild day budget writes one audit row per guild and UTC day: [tombstoneAdd (budget_lockout, keyed by
+// bucket and day), auditInsert (start_budget_exhausted, no actor or subject)], its own batch after the abort.
+// Device pairing (H-04e; src/routes/pair.ts): pairingFind is the pre-read; then one batch [pairClaim (member
+// migration 0006's guard), pairingTake, deviceRevokeAll, deviceInsert, requestNonceInsert (device_pair), auditInsert,
+// attemptUncount x2, pairClaimClear]. pairingTake and pairClaimClear are DELETEs scoped to the member.
+// Measured rows read/written per statement: docs/budget-rows.json.
+
+export type Scope = "guild" | "member";
+
+export interface Statement {
+  readonly scope: Scope;
+  readonly sql: string;
+  readonly binds: readonly string[];
+}
+
+/**
+ * The one sub-select the dialect allows: a fixed, bind-free text the checker strips before parsing. It may only
+ * be the last top-level WHERE conjunct of a read or refresh of `section` (checkStatement enforces where).
+ */
+export const CONSENT_GUARD =
+  "EXISTS (SELECT 1 FROM consent WHERE consent.guild_id = section.guild_id AND consent.member_id = section.member_id AND consent.consent_group = section.consent_group AND consent.catalog_version = section.catalog_version AND consent.section_version = section.section_version AND consent.revoked_at IS NULL)";
+
+export const QUERIES = {
+  guildInsert: {
+    scope: "guild",
+    sql: "INSERT INTO guild (guild_id, status, created_at) VALUES (?, ?, ?)",
+    binds: ["guild_id", "status", "created_at"],
+  },
+  guildGet: {
+    scope: "guild",
+    sql: "SELECT guild_id, status, created_at FROM guild WHERE guild_id = ?",
+    binds: ["guild_id"],
+  },
+
+  memberInsert: {
+    scope: "member",
+    sql: "INSERT INTO member (guild_id, member_id, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+    binds: ["guild_id", "member_id", "role", "status", "created_at", "updated_at"],
+  },
+  /** H-04d enroll: a pending member holding only the keyed login hash of its Discord ID (no raw ID). */
+  memberEnroll: {
+    scope: "member",
+    sql: "INSERT INTO member (guild_id, member_id, role, status, discord_login_hmac, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    binds: ["guild_id", "member_id", "role", "status", "discord_login_hmac", "created_at", "updated_at"],
+  },
+  /** H-04d: the callback's pre-read (chooses already_enrolled / not_enrolled; the batch decides). */
+  memberFindByLogin: {
+    scope: "guild",
+    sql: "SELECT member_id, role, status FROM member WHERE guild_id = ? AND discord_login_hmac = ?",
+    binds: ["guild_id", "discord_login_hmac"],
+  },
+  memberGet: {
+    scope: "member",
+    sql: "SELECT member_id, role, status, last_upload_at, created_at, updated_at FROM member WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  memberSetDiscord: {
+    scope: "member",
+    sql: "UPDATE member SET discord_id_enc = ?, discord_id_hmac = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
+    binds: ["discord_id_enc", "discord_id_hmac", "updated_at", "guild_id", "member_id"],
+  },
+  memberSetRoleConnection: {
+    scope: "member",
+    sql: "UPDATE member SET role_connection_enc = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
+    binds: ["role_connection_enc", "updated_at", "guild_id", "member_id"],
+  },
+  /**
+   * H-04d linked-roles opt-in (D-025): the encrypted Discord ID, its lookup hash and the encrypted role-connection
+   * token, set together in one statement (0001's CHECKs tie them).
+   */
+  memberLinkDiscord: {
+    scope: "member",
+    sql: "UPDATE member SET discord_id_enc = ?, discord_id_hmac = ?, role_connection_enc = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
+    binds: ["discord_id_enc", "discord_id_hmac", "role_connection_enc", "updated_at", "guild_id", "member_id"],
+  },
+  memberGetDiscord: {
+    scope: "member",
+    sql: "SELECT discord_id_enc, role_connection_enc FROM member WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  memberFindByDiscord: {
+    scope: "guild",
+    sql: "SELECT member_id, role, status FROM member WHERE guild_id = ? AND discord_id_hmac = ?",
+    binds: ["guild_id", "discord_id_hmac"],
+  },
+  memberSetStatus: {
+    scope: "member",
+    sql: "UPDATE member SET status = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
+    binds: ["status", "updated_at", "guild_id", "member_id"],
+  },
+  memberMarkUpload: {
+    scope: "member",
+    sql: "UPDATE member SET last_upload_at = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
+    binds: ["last_upload_at", "updated_at", "guild_id", "member_id"],
+  },
+
+  deviceInsert: {
+    scope: "member",
+    sql: "INSERT INTO device (guild_id, member_id, device_id, key_alg, public_key, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    binds: ["guild_id", "member_id", "device_id", "key_alg", "public_key", "created_at"],
+  },
+  deviceGet: {
+    scope: "member",
+    sql: "SELECT device_id, key_alg, public_key, created_at FROM device WHERE guild_id = ? AND member_id = ? AND device_id = ? AND revoked_at IS NULL",
+    binds: ["guild_id", "member_id", "device_id"],
+  },
+  /** Signed-request pre-read: the unrevoked device a Kitguide-Device header names (unique per guild). */
+  deviceFind: {
+    scope: "guild",
+    sql: "SELECT member_id, public_key FROM device WHERE guild_id = ? AND device_id = ? AND revoked_at IS NULL",
+    binds: ["guild_id", "device_id"],
+  },
+  /**
+   * H-04e GET /v1/devices/me: the device a Kitguide-Device header names, revoked or not (unique per guild), so a
+   * revoked device can still prove its key and learn it is revoked. revoked_at is read, never returned.
+   */
+  deviceStatus: {
+    scope: "guild",
+    sql: "SELECT member_id, public_key, revoked_at FROM device WHERE guild_id = ? AND device_id = ?",
+    binds: ["guild_id", "device_id"],
+  },
+  /** H-04e pair batch: revoke every unrevoked device of the member (one device per member). */
+  deviceRevokeAll: {
+    scope: "member",
+    sql: "UPDATE device SET revoked_at = ? WHERE guild_id = ? AND member_id = ? AND revoked_at IS NULL",
+    binds: ["now", "guild_id", "member_id"],
+  },
+  deviceRevoke: {
+    scope: "member",
+    sql: "UPDATE device SET revoked_at = ? WHERE guild_id = ? AND member_id = ? AND device_id = ? AND revoked_at IS NULL",
+    binds: ["revoked_at", "guild_id", "member_id", "device_id"],
+  },
+
+  inviteInsert: {
+    scope: "guild",
+    sql: "INSERT INTO invite (guild_id, invite_id, code_hash, role, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    binds: ["guild_id", "invite_id", "code_hash", "role", "created_by", "created_at", "expires_at"],
+  },
+  inviteFindByCode: {
+    scope: "guild",
+    sql: "SELECT invite_id, role, expires_at, redeemed_at, revoked_at FROM invite WHERE guild_id = ? AND code_hash = ?",
+    binds: ["guild_id", "code_hash"],
+  },
+  /** H-04d: the callback's pre-read of the state's invite (role; liveness only chooses the error code). */
+  inviteGet: {
+    scope: "guild",
+    sql: "SELECT role, expires_at, redeemed_at, revoked_at FROM invite WHERE guild_id = ? AND invite_id = ?",
+    binds: ["guild_id", "invite_id"],
+  },
+  inviteRedeem: {
+    scope: "guild",
+    sql: "UPDATE invite SET redeemed_by = ?, redeemed_at = ? WHERE guild_id = ? AND invite_id = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?",
+    binds: ["redeemed_by", "now", "guild_id", "invite_id", "now"],
+  },
+
+  consentGrant: {
+    scope: "member",
+    sql: "INSERT INTO consent (guild_id, member_id, consent_group, audience, catalog_version, section_version, granted_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (guild_id, member_id, consent_group) DO UPDATE SET audience = excluded.audience, catalog_version = excluded.catalog_version, section_version = excluded.section_version, granted_at = excluded.granted_at, revoked_at = NULL",
+    binds: ["guild_id", "member_id", "consent_group", "audience", "catalog_version", "section_version", "granted_at"],
+  },
+  consentRevoke: {
+    scope: "member",
+    sql: "UPDATE consent SET revoked_at = ? WHERE guild_id = ? AND member_id = ? AND consent_group = ? AND revoked_at IS NULL",
+    binds: ["revoked_at", "guild_id", "member_id", "consent_group"],
+  },
+  consentList: {
+    scope: "member",
+    sql: "SELECT consent_group, audience, catalog_version, section_version, granted_at, revoked_at FROM consent WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+
+  contactOptIn: {
+    scope: "member",
+    sql: "INSERT INTO contact_consent (guild_id, member_id, kind, opted_in_at) VALUES (?, ?, ?, ?) ON CONFLICT (guild_id, member_id, kind) DO UPDATE SET opted_in_at = excluded.opted_in_at, stopped_at = NULL",
+    binds: ["guild_id", "member_id", "kind", "opted_in_at"],
+  },
+  contactStop: {
+    scope: "member",
+    sql: "UPDATE contact_consent SET stopped_at = ? WHERE guild_id = ? AND member_id = ? AND kind = ? AND stopped_at IS NULL",
+    binds: ["stopped_at", "guild_id", "member_id", "kind"],
+  },
+  contactList: {
+    scope: "member",
+    sql: "SELECT kind, opted_in_at, stopped_at FROM contact_consent WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+
+  sectionUpsert: {
+    scope: "member",
+    sql: `INSERT INTO section (guild_id, member_id, kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, content_hash, body) SELECT guild_id, member_id, ?, section_version, catalog_version, consent_group, ?, ?, ?, ?, ?, ? FROM consent WHERE guild_id = ? AND member_id = ? AND consent_group = ? AND catalog_version = ? AND section_version = ? AND revoked_at IS NULL ON CONFLICT (guild_id, member_id, kind) DO UPDATE SET section_version = excluded.section_version, catalog_version = excluded.catalog_version, consent_group = excluded.consent_group, observed_at = excluded.observed_at, received_at = excluded.received_at, refreshed_at = excluded.refreshed_at, expires_at = excluded.expires_at, content_hash = excluded.content_hash, body = excluded.body`,
+    binds: ["kind", "observed_at", "now", "now", "expires_at", "content_hash", "body", "guild_id", "member_id", "consent_group", "catalog_version", "section_version"],
+  },
+  sectionHeartbeat: {
+    scope: "member",
+    sql: `UPDATE section SET refreshed_at = ?, expires_at = ? WHERE guild_id = ? AND member_id = ? AND expires_at > ? AND ${CONSENT_GUARD}`,
+    binds: ["now", "expires_at", "guild_id", "member_id", "now"],
+  },
+  sectionGet: {
+    scope: "member",
+    sql: `SELECT kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, content_hash, body FROM section WHERE guild_id = ? AND member_id = ? AND kind = ? AND expires_at > ? AND ${CONSENT_GUARD}`,
+    binds: ["guild_id", "member_id", "kind", "now"],
+  },
+  sectionListGuild: {
+    scope: "guild",
+    sql: `SELECT member_id, kind, section_version, observed_at, received_at, refreshed_at, expires_at, content_hash, body FROM section WHERE guild_id = ? AND kind = ? AND expires_at > ? AND ${CONSENT_GUARD} LIMIT ?`,
+    binds: ["guild_id", "kind", "now", "limit"],
+  },
+
+  tombstonePut: {
+    scope: "guild",
+    sql: "INSERT INTO tombstone (guild_id, kind, key_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (guild_id, kind, key_hash) DO UPDATE SET expires_at = excluded.expires_at",
+    binds: ["guild_id", "kind", "key_hash", "created_at", "expires_at"],
+  },
+  /** Plain insert (no upsert): a second insert of the same key fails, so a batch keyed on it runs once. */
+  tombstoneAdd: {
+    scope: "guild",
+    sql: "INSERT INTO tombstone (guild_id, kind, key_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+    binds: ["guild_id", "kind", "key_hash", "now", "expires_at"],
+  },
+  tombstoneGet: {
+    scope: "guild",
+    sql: "SELECT kind, created_at, expires_at FROM tombstone WHERE guild_id = ? AND kind = ? AND key_hash = ?",
+    binds: ["guild_id", "kind", "key_hash"],
+  },
+
+  requestNonceInsert: {
+    scope: "member",
+    sql: "INSERT INTO request_nonce (guild_id, member_id, device_id, request_hash, request_ts, action, min_role, member_statuses, on_freeze, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    binds: ["guild_id", "member_id", "device_id", "request_hash", "request_ts", "action", "min_role", "member_statuses", "on_freeze", "created_at", "expires_at"],
+  },
+  requestNonceTrim: {
+    scope: "member",
+    sql: "DELETE FROM request_nonce WHERE guild_id = ? AND member_id = ? AND expires_at < ?",
+    binds: ["guild_id", "member_id", "now"],
+  },
+
+  /**
+   * H-04d: count one attempt in a window (a client's or the guild's counter). The first attempt inserts n = 1; later
+   * ones add 1 and re-bind the limit. Past n_limit, the table's CHECK kg_limit_client / kg_limit_guild aborts the
+   * batch. created_at is the reservation's own clock reading, the one its window (expires_at) was computed from.
+   */
+  attemptCount: {
+    scope: "guild",
+    sql: "INSERT INTO attempt_counter (guild_id, bucket, expires_at, scope, key_hash, created_at, n, n_limit) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (guild_id, bucket, expires_at, scope, key_hash) DO UPDATE SET n = n + 1, n_limit = excluded.n_limit",
+    binds: ["guild_id", "bucket", "expires_at", "scope", "key_hash", "created_at", "n", "n_limit"],
+  },
+  /** H-04d: give one counted attempt back (a valid invite), never below 0. */
+  attemptUncount: {
+    scope: "guild",
+    sql: "UPDATE attempt_counter SET n = n - 1 WHERE guild_id = ? AND bucket = ? AND expires_at = ? AND scope = ? AND key_hash = ? AND n > 0",
+    binds: ["guild_id", "bucket", "expires_at", "scope", "key_hash"],
+  },
+  /**
+   * H-04d: delete the bucket's counters of ended windows (a primary-key range: reads only those rows). Fixup 2: at
+   * most `limit` of them (CLEANUP_CAP in src/auth/rate-limit.ts), so no batch deletes a backlog at once; the rest go
+   * in later batches.
+   */
+  attemptCountTrim: {
+    scope: "guild",
+    sql: "DELETE FROM attempt_counter WHERE guild_id = ? AND bucket = ? AND expires_at <= ? LIMIT ?",
+    binds: ["guild_id", "bucket", "now", "limit"],
+  },
+  /**
+   * H-04d fixup 2: one counter, by its primary key (a refusal's follow-up read: is this a day budget that is full?).
+   * Chooses only the 429's Retry-After and whether to audit a lockout; the CHECKs decided the refusal.
+   */
+  attemptCountGet: {
+    scope: "guild",
+    sql: "SELECT n, n_limit FROM attempt_counter WHERE guild_id = ? AND bucket = ? AND expires_at = ? AND scope = ? AND key_hash = ?",
+    binds: ["guild_id", "bucket", "expires_at", "scope", "key_hash"],
+  },
+
+  /** The OAuth start's guard statement: member migration 0004's oauth_state_guard_v1 fires on it. */
+  oauthStatePut: {
+    scope: "guild",
+    sql: "INSERT INTO oauth_state (guild_id, state_hash, browser_hash, invite_id, scope_set, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    binds: ["guild_id", "state_hash", "browser_hash", "invite_id", "scope_set", "now", "expires_at"],
+  },
+  /** H-04d: the callback's pre-read of a live state for this browser (its invite and scope set). */
+  oauthStateGet: {
+    scope: "guild",
+    sql: "SELECT invite_id, scope_set FROM oauth_state WHERE guild_id = ? AND state_hash = ? AND browser_hash = ? AND expires_at > ?",
+    binds: ["guild_id", "state_hash", "browser_hash", "now"],
+  },
+  /** H-04d: the single-use take. Only the request whose delete changed the row may go on. */
+  oauthStateTake: {
+    scope: "guild",
+    sql: "DELETE FROM oauth_state WHERE guild_id = ? AND state_hash = ? AND browser_hash = ? AND expires_at > ?",
+    binds: ["guild_id", "state_hash", "browser_hash", "now"],
+  },
+  /** Expired states of the guild, at most `limit` per batch (H-04d fixup 2: CLEANUP_CAP). */
+  oauthStateTrim: {
+    scope: "guild",
+    sql: "DELETE FROM oauth_state WHERE guild_id = ? AND expires_at <= ? LIMIT ?",
+    binds: ["guild_id", "now", "limit"],
+  },
+
+  /**
+   * H-04d: the member's one live pairing code (a new login replaces it). member migration 0005's pairing_guard_v1
+   * (BEFORE INSERT, so it fires on the DO UPDATE path too) requires an active guild and a pending or active member.
+   */
+  pairingPut: {
+    scope: "member",
+    sql: "INSERT INTO pairing (guild_id, member_id, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (guild_id, member_id) DO UPDATE SET code_hash = excluded.code_hash, created_at = excluded.created_at, expires_at = excluded.expires_at",
+    binds: ["guild_id", "member_id", "code_hash", "now", "expires_at"],
+  },
+
+  /** H-04e: the pair route's pre-read: which member's live code has this keyed hash (the guard decides). */
+  pairingFind: {
+    scope: "guild",
+    sql: "SELECT member_id FROM pairing WHERE guild_id = ? AND code_hash = ? AND expires_at > ?",
+    binds: ["guild_id", "code_hash", "now"],
+  },
+  /** H-04e: the pair guard (member migration 0006's pair_claim_guard_v1). First statement of the pair batch. */
+  pairClaim: {
+    scope: "member",
+    sql: "INSERT INTO pair_claim (guild_id, member_id, code_hash, device_id, created_at) VALUES (?, ?, ?, ?, ?)",
+    binds: ["guild_id", "member_id", "code_hash", "device_id", "now"],
+  },
+  /** H-04e: take the member's code, single use (the guard has checked it in the same batch). */
+  pairingTake: {
+    scope: "member",
+    sql: "DELETE FROM pairing WHERE guild_id = ? AND member_id = ? AND code_hash = ? AND expires_at > ?",
+    binds: ["guild_id", "member_id", "code_hash", "now"],
+  },
+  /** H-04e: last statement of the pair batch; pair_claim is empty between batches. */
+  pairClaimClear: {
+    scope: "member",
+    sql: "DELETE FROM pair_claim WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+
+  auditInsert: {
+    scope: "guild",
+    sql: "INSERT INTO audit (guild_id, at, actor_member_id, action, subject_member_id) VALUES (?, ?, ?, ?, ?)",
+    binds: ["guild_id", "at", "actor_member_id", "action", "subject_member_id"],
+  },
+  auditListGuild: {
+    scope: "guild",
+    sql: "SELECT at, actor_member_id, action, subject_member_id FROM audit WHERE guild_id = ? ORDER BY at DESC LIMIT ?",
+    binds: ["guild_id", "limit"],
+  },
+} as const satisfies Record<string, Statement>;
+
+export type QueryName = keyof typeof QUERIES;

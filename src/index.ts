@@ -1,0 +1,134 @@
+// Worker entry (H-01; H-04b mounts the signed /v1 routes, H-04c the OAuth start routes, H-04d the OAuth callback). Router, security
+// headers, JSON error shape. /health and /discord/interactions read no env, secrets or clock. A /v1 route gets its
+// dependencies from `deps.hub()`, built only when one is hit: the members binding, the one real clock and the one
+// outbound fetch (src/runtime.ts), the keys and the Discord IdP; a missing binding, key or Discord secret answers
+// 503 before any read or write. Nothing here logs; every error is a stable code ({"ok":false,"error":"<code>"}),
+// never a message or a request value.
+import { handleInteraction } from "../discord/index.ts";
+import type { SignatureVerifier } from "../discord/verify.ts";
+import { CALLBACK_PATH, discordConfig, HttpDiscordIdP, type DiscordConfig, type DiscordIdP } from "./auth/discord.ts";
+import { CLEAR_STATE_COOKIE } from "./auth/oauth-state.ts";
+import { LIMITS, type Limits } from "./auth/rate-limit.ts";
+import { ConfigError, importHubKeys } from "./crypto/at-rest.ts";
+import { Tenant } from "./db/tenant.ts";
+import type { Env } from "./env.ts";
+import { error, failClosed, json } from "./http.ts";
+import { approveMember, createInvite } from "./routes/admin.ts";
+import type { HubDeps, HubRoute } from "./routes/deps.ts";
+import { startEnroll, startLogin } from "./routes/enroll.ts";
+import { oauthCallback } from "./routes/oauth-callback.ts";
+import { deviceMe } from "./routes/devices-me.ts";
+import { pairDevice } from "./routes/pair.ts";
+import { outboundFetch, systemClock } from "./runtime.ts";
+import type { Clock } from "./time.ts";
+
+export type { HubDeps } from "./routes/deps.ts";
+
+export interface Deps {
+  verifier?: SignatureVerifier;
+  /** The /v1 routes' dependencies; called only when one of them is hit. */
+  hub?: () => Promise<HubDeps>;
+}
+
+/**
+ * The mounted signed write routes: path -> [method, handler]. Each writes only through signedBatch (W1;
+ * test/integration/signed-routes.test.ts checks every entry here, test/unit/signed-write-ban.test.ts the code).
+ */
+export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
+  "/v1/admin/invites": ["POST", createInvite],
+  "/v1/admin/approve": ["POST", approveMember],
+};
+
+/**
+ * The mounted unsigned routes (H-04c): the OAuth starts. Each writes one attempt reservation (the W1 exception)
+ * and one state batch guarded by member migration 0004's trigger (test/integration/oauth-start.test.ts).
+ */
+export const START_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
+  "/v1/enroll/start": ["POST", startEnroll],
+  "/v1/login/start": ["POST", startLogin],
+};
+
+/**
+ * The OAuth callback (H-04d): one state take (the W1 exception before the Discord call) and one write batch guarded
+ * by member migration 0005's triggers (test/integration/oauth-callback.test.ts). Every response on this path, success
+ * or error (405, 503 and 500 included), clears the state cookie.
+ */
+export const CALLBACK_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
+  [CALLBACK_PATH]: ["GET", oauthCallback],
+};
+
+/**
+ * Device pairing (H-04e): signed by the NEW device's key, so it cannot use signedBatch (there is no device row to
+ * guard on yet). One attempt reservation (the W1 exception) and one batch guarded by member migration 0006's trigger
+ * (test/integration/pair.test.ts).
+ */
+export const PAIR_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
+  "/v1/devices/pair": ["POST", pairDevice],
+};
+
+/**
+ * Signed reads (H-04e): the calling device's own status. Verified like a signed write (KG-SIG-V1) but writes nothing
+ * (no replay row, no reservation): src/routes/devices-me.ts, test/integration/enroll-e2e.test.ts.
+ */
+export const SIGNED_READ_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
+  "/v1/devices/me": ["GET", deviceMe],
+};
+
+const ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = { ...SIGNED_ROUTES, ...START_ROUTES, ...CALLBACK_ROUTES, ...PAIR_ROUTES, ...SIGNED_READ_ROUTES };
+
+async function runHubRoute(request: Request, route: HubRoute, deps: Deps): Promise<Response> {
+  try {
+    if (!deps.hub) throw new ConfigError("no hub dependencies");
+    return await route(request, await deps.hub());
+  } catch (e) {
+    return failClosed(e);
+  }
+}
+
+export async function handle(request: Request, deps: Deps = {}): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  if (pathname === "/health") {
+    if (request.method !== "GET") return error(405, "method not allowed", { Allow: "GET" });
+    return json({ ok: true, service: "kitguide-hub" });
+  }
+  if (pathname === "/discord/interactions") {
+    if (request.method !== "POST") return error(405, "method not allowed", { Allow: "POST" });
+    return handleInteraction(request, deps.verifier);
+  }
+  const route = Object.hasOwn(ROUTES, pathname) ? ROUTES[pathname] : undefined;
+  if (route) {
+    const [method, handler] = route;
+    const res = request.method !== method ? error(405, "method not allowed", { Allow: method }) : await runHubRoute(request, handler, deps);
+    if (Object.hasOwn(CALLBACK_ROUTES, pathname)) res.headers.set("Set-Cookie", CLEAR_STATE_COOKIE);
+    return res;
+  }
+  return error(404, "not found");
+}
+
+/** Makes the Discord IdP from validated Discord secrets: HttpDiscordIdP in the Worker, a fake in tests. */
+export type IdpFactory = (cfg: DiscordConfig) => DiscordIdP;
+
+/**
+ * Build the hub dependencies, failing closed: a missing `members` binding or a missing, malformed or reused
+ * key throws ConfigError before any read or write (failClosed in src/http.ts maps it to 503). The Discord secrets
+ * are validated when a route first asks for the IdP, so the signed routes do not need them. `limits` is the
+ * limiter's (H-04e1): LIMITS unless a test passes smaller ones; the Worker passes LIMITS (workerHubDeps).
+ */
+export async function hubDeps(env: Env | undefined, clock: Clock, makeIdp: IdpFactory, limits: Limits = LIMITS): Promise<HubDeps> {
+  if (!env?.members) throw new ConfigError("members binding");
+  const keys = await importHubKeys(env);
+  return { tenant: new Tenant(env.members, clock), clock, keys, idp: () => makeIdp(discordConfig(env)), limits };
+}
+
+/** The Worker's IdP: the only construction of HttpDiscordIdP, on the one outbound fetch (src/runtime.ts). */
+const httpIdp: IdpFactory = (cfg) => new HttpDiscordIdP(cfg, outboundFetch);
+
+/**
+ * The Worker's hub dependencies, on the one real clock and the one outbound fetch (src/runtime.ts), and always the
+ * production limiter limits (LIMITS; H-04e1: the test-only limits seam is hubDeps' last argument, never set here).
+ */
+export const workerHubDeps = (env: Env | undefined): Promise<HubDeps> => hubDeps(env, systemClock, httpIdp, LIMITS);
+
+export default {
+  fetch: (request: Request, env?: Env): Promise<Response> => handle(request, { hub: () => workerHubDeps(env) }),
+};

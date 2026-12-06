@@ -1,0 +1,35 @@
+{
+  "name": "kitguide-hub",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "secret-scan": "node scripts/secret-scan.mjs",
+    "check-bindings": "node scripts/check-bindings.mjs",
+    "check-kitguide-pin": "node scripts/check-kitguide-pin.mjs",
+    "check-tokens": "node scripts/check-tokens.mjs",
+    "gen-schema": "node scripts/gen-schema.mjs",
+    "check-schema": "node scripts/gen-schema.mjs --check",
+    "gen-digests": "node scripts/fixtures-digest.mjs",
+    "check-digests": "node scripts/fixtures-digest.mjs --check",
+    "apply-migrations": "node scripts/apply-migrations.mjs",
+    "check-forget-manifest": "node scripts/check-forget-manifest.mjs",
+    "check-bundle-deps": "node scripts/check-bundle-deps.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.4",
+    "eslint": "10.16.0",
+    "jsonc-parser": "3.3.1",
+    "miniflare": "4.20260730.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}

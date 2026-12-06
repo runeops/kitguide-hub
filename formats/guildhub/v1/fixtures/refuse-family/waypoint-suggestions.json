@@ -1,0 +1,277 @@
+{
+  "format": "waypoint-suggestions",
+  "schema_version": 1,
+  "generated_by": "waypoint",
+  "generated_at": "2026-11-23T15:40:00Z",
+  "based_on_collection": "1756034f875c0c18158a10371470d500026265d9f8fee7a5c3cebd00cd39aa3d",
+  "suggestions": [
+    {
+      "id": "sg_8f6b7206",
+      "addon": {
+        "name": "Deadly Boss Mods",
+        "folders": [
+          "DBM-Core",
+          "DBM-GUI",
+          "DBM-StatusBarTimers"
+        ],
+        "url": "https://www.curseforge.com/wow/addons/deadly-boss-mods",
+        "external": false
+      },
+      "reason": "DBM is gone from the Addonwell collection, including Core. Nathan plans to add the Forever files plus the dungeon and raid packs before December 9. This is the core package; it does nothing without the dungeon and Vanilla/Forever raid modules. Do not also add BigWigs. After install, leave retail dungeon and raid modules disabled.",
+      "recommendation": "add",
+      "version_seen": "12.1.25",
+      "forever_file_verified": true,
+      "interface": 16001,
+      "sources": [
+        {
+          "url": "https://www.curseforge.com/wow/addons/deadly-boss-mods",
+          "date": "2026-11-23",
+          "quote": "Supporting Midnight, Forever, Mists of Pandaria, Wrath Titan, Burning Crusade, Vanilla."
+        }
+      ],
+      "gap_feature": "boss_timers",
+      "overlap": {
+        "rating": "none",
+        "with": [
+          {
+            "url": "https://github.com/EllesmereGaming/EllesmereUI",
+            "feature": "interface",
+            "detail": "EUI cooldown and damage meters are not boss mods."
+          },
+          {
+            "url": "https://www.curseforge.com/wow/addons/dungeonjournal",
+            "feature": "dungeon_journal",
+            "detail": "The journal is not timers."
+          }
+        ]
+      },
+      "settings_to_change": [
+        "After install, disable retail-only DBM modules (Midnight, War Within, and other non-Vanilla/Forever packs)."
+      ],
+      "expires": "2026-12-09",
+      "confidence": "likely"
+    },
+    {
+      "id": "sg_5b1e0a6e",
+      "addon": {
+        "name": "DBM Dungeons",
+        "folders": [
+          "DBM-Party-Forever",
+          "DBM-Party-Vanilla"
+        ],
+        "url": "https://www.curseforge.com/wow/addons/deadly-boss-mods-dbm-dungeons",
+        "external": false
+      },
+      "reason": "The DBM dungeon pack supplies Forever and Vanilla 5-player boss timers (DBM-Party-Forever and DBM-Party-Vanilla). It requires Deadly Boss Mods core and does nothing on its own. Install the Forever-tagged file. Leave later-expansion dungeon modules disabled.",
+      "recommendation": "add",
+      "version_seen": "r273",
+      "forever_file_verified": true,
+      "interface": 16001,
+      "sources": [
+        {
+          "url": "https://www.curseforge.com/wow/addons/deadly-boss-mods-dbm-dungeons",
+          "date": "2026-11-23",
+          "quote": "Adds support to DBM for dungeons, delves, scenarios, and challenges for all game versions, including Forever."
+        }
+      ],
+      "gap_feature": "boss_timers",
+      "overlap": {
+        "rating": "none",
+        "with": []
+      },
+      "settings_to_change": [
+        "Enable DBM-Party-Forever and DBM-Party-Vanilla; leave later-expansion dungeon modules off."
+      ],
+      "expires": "2026-12-09",
+      "confidence": "likely"
+    },
+    {
+      "id": "sg_77210778",
+      "addon": {
+        "name": "DBM Forever and Vanilla",
+        "folders": [
+          "DBM-Raids-Vanilla"
+        ],
+        "url": "https://www.curseforge.com/wow/addons/dbm-vanilla",
+        "external": false
+      },
+      "reason": "This is the Vanilla/Forever raid pack (DBM-Raids-Vanilla) for the December 9 raids: Barrow Deeps, Hyjal Summit, and Onyxia. It requires Deadly Boss Mods core. The current Forever-tagged file is DBM-Vanilla_SoD-r837 (uploaded 23 Nov 2026).",
+      "recommendation": "add",
+      "version_seen": "r837",
+      "forever_file_verified": true,
+      "interface": 16001,
+      "sources": [
+        {
+          "url": "https://www.curseforge.com/wow/addons/dbm-vanilla",
+          "date": "2026-11-23",
+          "quote": "Forever, Season of Discovery, and Vanilla WoW raid mods for Deadly Boss Mods."
+        }
+      ],
+      "gap_feature": "raid_timers",
+      "overlap": {
+        "rating": "none",
+        "with": []
+      },
+      "settings_to_change": [],
+      "expires": "2026-12-09",
+      "confidence": "likely"
+    },
+    {
+      "id": "sg_4b0e9e59",
+      "addon": {
+        "name": "ForeverTotems",
+        "folders": [
+          "ForeverTotems"
+        ],
+        "url": "https://www.curseforge.com/wow/addons/forevertotems",
+        "external": false
+      },
+      "reason": "A clickable totem bar with element flyouts and saved sets, built for Forever only. It leaves Blizzard's TotemFrame alone, so it does not fight EllesmereUI. Keep EUI's Totem Bar module off for shaman (the default). In ForeverTotems, turn off weapon-enhancement expiry and shield-removal sounds and leave imbue and shield reminders to EUI AuraBuff Reminders.",
+      "recommendation": "add",
+      "version_seen": "1.5.0",
+      "forever_file_verified": true,
+      "interface": 16001,
+      "sources": [
+        {
+          "url": "https://www.curseforge.com/wow/addons/forevertotems",
+          "date": "2026-11-23",
+          "quote": "Forever-only totem bar with flyouts and saved sets. TOC Interface 16001, verified in the 1.5.0 zip."
+        }
+      ],
+      "gap_feature": "totem_bar",
+      "overlap": {
+        "rating": "low",
+        "with": [
+          {
+            "url": "https://github.com/EllesmereGaming/EllesmereUI",
+            "feature": "buff_reminders",
+            "detail": "EUI already reminds about imbues and shields; turn those sounds off in ForeverTotems."
+          }
+        ]
+      },
+      "settings_to_change": [
+        "Keep EllesmereUI Totem Bar off for Shaman (the default).",
+        "In ForeverTotems, turn off weapon-enhancement expiry and shield-removal sounds."
+      ],
+      "confidence": "verified"
+    },
+    {
+      "id": "sg_ce7247dd",
+      "addon": {
+        "name": "Sonah Forever",
+        "folders": [
+          "Sonah"
+        ],
+        "url": "https://www.curseforge.com/wow/addons/sonah-forever",
+        "external": false
+      },
+      "reason": "The only spell advisor whose code names EllesmereUI action bars. It already has Forever shaman changes (Lava Burst removed, Riptide, Call of Thunder) for Elemental and Resto, and it covers priest specs for Soulmender. Turn off Suggest buffs and pets and Buff reminder text, because EUI owns those. Optional: turn off Sonah Users sharing, and turn off Group Sync once DBM is back so interrupt alerts are not doubled.",
+      "recommendation": "add",
+      "version_seen": "1.2.9",
+      "forever_file_verified": true,
+      "interface": 16001,
+      "sources": [
+        {
+          "url": "https://www.curseforge.com/wow/addons/sonah-forever",
+          "date": "2026-11-23",
+          "quote": "Named EUI bar support (EABButton) and current Forever shaman data in Classes/Shaman.lua. TOC Interface 16001."
+        }
+      ],
+      "gap_feature": "spell_advisor",
+      "overlap": {
+        "rating": "partial",
+        "with": [
+          {
+            "url": "https://github.com/EllesmereGaming/EllesmereUI",
+            "feature": "buff_reminders",
+            "detail": "Turn off Sonah showReminders and showBuffReminder."
+          }
+        ]
+      },
+      "settings_to_change": [
+        "Sonah: turn off Suggest buffs and pets (showReminders) and Buff reminder text (showBuffReminder).",
+        "Leave Blizzard Assisted Highlight off so EUI does not paint a second next-spell glow.",
+        "Once DBM is installed, turn off Sonah Group Sync if kick alerts feel doubled.",
+        "Optional privacy: Settings, Parsing, Sonah Users off."
+      ],
+      "confidence": "verified"
+    },
+    {
+      "id": "sg_cfbaf247",
+      "addon": {
+        "name": "Waylaid Auction Helper",
+        "folders": [
+          "WaylaidHelper"
+        ],
+        "url": "https://www.curseforge.com/wow/addons/waylaid-auction-helper",
+        "external": false
+      },
+      "reason": "Plans which crates to fill and what Craftsman's Writs will cost. Every purchase still takes your click. Mastercraft's crate scan looks for Waylaid Supplies, not Forever's Waylaid Crate names, so it probably does not see your crates. Do not install it together with Waylaid Crate and Writs Helper; they use the same WaylaidHelper folder.",
+      "recommendation": "add",
+      "version_seen": "v1.3.0-forever",
+      "forever_file_verified": true,
+      "interface": 16001,
+      "sources": [
+        {
+          "url": "https://www.curseforge.com/wow/addons/waylaid-auction-helper",
+          "date": "2026-11-19",
+          "quote": "v1.3.0-forever, TOC Interface 16001. Plans crate fills and writ costs; does not buy or move items."
+        }
+      ],
+      "gap_feature": "waylaid_crates",
+      "overlap": {
+        "rating": "low",
+        "with": [
+          {
+            "url": "https://www.curseforge.com/wow/addons/mastercraft-forever",
+            "feature": "professions",
+            "detail": "Mastercraft misses Forever crate item names; this addon plans crates and writ costs only."
+          },
+          {
+            "url": "https://github.com/fitzforge/polestar",
+            "feature": "leveling_guides",
+            "detail": "Polestar already guides the camp and each writ on foot; this addon adds a cost plan."
+          }
+        ]
+      },
+      "settings_to_change": [],
+      "confidence": "verified"
+    },
+    {
+      "id": "sg_94ee206d",
+      "addon": {
+        "name": "LFG Forever",
+        "folders": [
+          "LFGForever"
+        ],
+        "url": "https://www.curseforge.com/wow/addons/lfg-forever",
+        "external": false
+      },
+      "reason": "Filters Blizzard's Group Finder by role, class and level. EllesmereUI's own Group Finder module is switched off on Forever, so this fills a real gap. Its whisper tools only send when you use them.",
+      "recommendation": "add",
+      "version_seen": "2.5.0",
+      "forever_file_verified": true,
+      "interface": 16001,
+      "sources": [
+        {
+          "url": "https://www.curseforge.com/wow/addons/lfg-forever",
+          "date": "2026-11-22",
+          "quote": "2.5.0, TOC Interface 16001. Group Finder filters for the Forever client."
+        }
+      ],
+      "gap_feature": "group_finder",
+      "overlap": {
+        "rating": "low",
+        "with": [
+          {
+            "url": "https://github.com/EllesmereGaming/EllesmereUI",
+            "feature": "interface",
+            "detail": "EUI Group Finder is in FOREVER_HIDDEN_ADDONS, so it is not active on this client."
+          }
+        ]
+      },
+      "settings_to_change": [],
+      "confidence": "verified"
+    }
+  ]
+}

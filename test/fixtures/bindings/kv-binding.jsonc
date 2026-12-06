@@ -1,0 +1,11 @@
+// Bad: adds a KV binding next to the two D1s.
+{
+  "name": "kitguide-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    { "binding": "members", "database_name": "kitguide-hub-members" },
+    { "binding": "forget_log", "database_name": "kitguide-hub-forget-log" }
+  ],
+  "kv_namespaces": [{ "binding": "cache" }]
+}

@@ -1,0 +1,116 @@
+{
+  "format": "feature-owner-map",
+  "schema_version": 1,
+  "generated_by": "addonwell",
+  "generated_at": "2026-11-23T15:40:00Z",
+  "plan_revision": "2ce44ed34eb2760181324df7d9a65f3dca38359916d7b61e8025249cadd3ec8d",
+  "collection_digest": "1756034f875c0c18158a10371470d500026265d9f8fee7a5c3cebd00cd39aa3d",
+  "features": [
+    {
+      "feature": "interface",
+      "name": "Interface",
+      "scope": "Frames, action bars, raid frames, nameplates, bags, chat, minimap, and the one combat meter.",
+      "owner": {
+        "name": "EllesmereUI",
+        "folders": [
+          "EllesmereUI",
+          "EllesmereUIActionBars",
+          "EllesmereUIAuraBuffReminders",
+          "EllesmereUIBags",
+          "EllesmereUIChat",
+          "EllesmereUICooldownManager",
+          "EllesmereUIDamageMeters",
+          "EllesmereUIForeverEssentials",
+          "EllesmereUIMinimap",
+          "EllesmereUINameplates",
+          "EllesmereUIQuestTracker",
+          "EllesmereUIRaidFrames",
+          "EllesmereUIResourceBars",
+          "EllesmereUIUnitFrames"
+        ],
+        "url": "https://github.com/EllesmereGaming/EllesmereUI",
+        "external": false
+      },
+      "supports": [],
+      "protected": true,
+      "hidden": false,
+      "origin": "accepted Waypoint draft"
+    },
+    {
+      "feature": "quest_tracker",
+      "name": "Quest tracker",
+      "scope": "The on-screen quest objective tracker.",
+      "owner": {
+        "name": "EllesmereUI",
+        "folders": [
+          "EllesmereUI",
+          "EllesmereUIActionBars",
+          "EllesmereUIAuraBuffReminders",
+          "EllesmereUIBags",
+          "EllesmereUIChat",
+          "EllesmereUICooldownManager",
+          "EllesmereUIDamageMeters",
+          "EllesmereUIForeverEssentials",
+          "EllesmereUIMinimap",
+          "EllesmereUINameplates",
+          "EllesmereUIQuestTracker",
+          "EllesmereUIRaidFrames",
+          "EllesmereUIResourceBars",
+          "EllesmereUIUnitFrames"
+        ],
+        "url": "https://github.com/EllesmereGaming/EllesmereUI",
+        "external": false
+      },
+      "supports": [],
+      "protected": true,
+      "hidden": false,
+      "origin": "accepted Waypoint draft"
+    },
+    {
+      "feature": "buff_reminders",
+      "name": "Buff reminders",
+      "scope": "Self buffs, food, flask, and shaman weapon imbues and shields.",
+      "owner": {
+        "name": "EllesmereUI",
+        "folders": [
+          "EllesmereUI",
+          "EllesmereUIActionBars",
+          "EllesmereUIAuraBuffReminders",
+          "EllesmereUIBags",
+          "EllesmereUIChat",
+          "EllesmereUICooldownManager",
+          "EllesmereUIDamageMeters",
+          "EllesmereUIForeverEssentials",
+          "EllesmereUIMinimap",
+          "EllesmereUINameplates",
+          "EllesmereUIQuestTracker",
+          "EllesmereUIRaidFrames",
+          "EllesmereUIResourceBars",
+          "EllesmereUIUnitFrames"
+        ],
+        "url": "https://github.com/EllesmereGaming/EllesmereUI",
+        "external": false
+      },
+      "supports": [],
+      "protected": true,
+      "hidden": false,
+      "origin": "accepted Waypoint draft"
+    },
+    {
+      "feature": "chronicle",
+      "name": "Chronicle",
+      "scope": "Nathan's own character memories and companion (Emberkeep / Wayfarer).",
+      "owner": {
+        "name": "Wayfarer",
+        "folders": [
+          "Wayfarer"
+        ],
+        "external": true
+      },
+      "supports": [],
+      "protected": true,
+      "hidden": false,
+      "origin": "accepted Waypoint draft"
+    }
+  ]
+}

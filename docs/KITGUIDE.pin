@@ -1,0 +1,5 @@
+# KITGUIDE pin. Re-pin only in a rails slice: replace docs/KITGUIDE.md (header + body) and this file together.
+repo=runeops/kitguide-data
+path=docs/KITGUIDE.md
+sha=58a92e275b194d3da66edc1defeba5a2878fd9c6
+sha256=4a2923a3c293b6bd647b856fe2b55f851a3eb174f086138cdc79181df28ae01d

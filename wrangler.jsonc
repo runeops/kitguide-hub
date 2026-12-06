@@ -1,0 +1,11 @@
+// Worker config. No account or database ids are ever committed: Nathan supplies them at deploy time
+// (docs/MODULE.md rule 14). Bindings: these two D1s only (rule 16); scripts/check-bindings.mjs enforces it.
+{
+  "name": "kitguide-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    { "binding": "members", "database_name": "kitguide-hub-members" },
+    { "binding": "forget_log", "database_name": "kitguide-hub-forget-log" }
+  ]
+}

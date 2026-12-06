@@ -1,0 +1,279 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:runeops:kitguide-hub:formats:guildhub-share:v1",
+  "$comment": "GENERATED from catalog.json (catalog_version 1) by scripts/gen-schema.mjs. Do not edit; run npm run gen-schema.",
+  "title": "guildhub-share v1",
+  "description": "guildhub-share share document. Max 262144 bytes (UTF-8). The validator also refuses duplicate JSON keys, a repeated section kind or addon family, and canary strings (GUIDs, Windows paths, WTF\\Account, BattleTags, emails, runs of 11 or more digits), which JSON Schema cannot express.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "schema_version",
+    "generated_by",
+    "generated_at",
+    "sections"
+  ],
+  "properties": {
+    "format": {
+      "description": "Document format. Anything that is not guildhub-share is refused.",
+      "type": "string",
+      "const": "guildhub-share",
+      "examples": [
+        "guildhub-share"
+      ]
+    },
+    "schema_version": {
+      "description": "Envelope schema version. Any other value is refused.",
+      "type": "integer",
+      "const": 1,
+      "examples": [
+        1
+      ]
+    },
+    "generated_by": {
+      "description": "Which app built the document (Addonwell until the D-019 rename, then Kitguide).",
+      "type": "string",
+      "enum": [
+        "addonwell",
+        "kitguide"
+      ],
+      "examples": [
+        "addonwell"
+      ]
+    },
+    "generated_at": {
+      "description": "When the app built the document (RFC 3339, UTC, ending in Z).",
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 30,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "examples": [
+        "2026-12-15T23:10:00Z"
+      ]
+    },
+    "sections": {
+      "description": "The shared sections, at most one of each kind.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/section.addons.inventory"
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "section.addons.inventory": {
+      "description": "Section addons.inventory v1. Installed addons: family, version, managed flag and Forever-compatible flag, read from addon files only (D-013).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "section_version",
+        "consent_group",
+        "observed_at",
+        "source",
+        "confidence",
+        "entries"
+      ],
+      "properties": {
+        "kind": {
+          "description": "Section kind: installed addons.",
+          "type": "string",
+          "const": "addons.inventory",
+          "examples": [
+            "addons.inventory"
+          ]
+        },
+        "section_version": {
+          "description": "Version of this section's shape. Any other value is refused.",
+          "type": "integer",
+          "const": 1,
+          "examples": [
+            1
+          ]
+        },
+        "consent_group": {
+          "description": "The consent the member gave for this section.",
+          "type": "string",
+          "enum": [
+            "addons.inventory"
+          ],
+          "maxLength": 131,
+          "pattern": "^[a-z][a-z0-9_]{0,31}(\\.[a-z][a-z0-9_]{0,31}){0,3}$",
+          "examples": [
+            "addons.inventory"
+          ]
+        },
+        "observed_at": {
+          "description": "When the app read the addon files (RFC 3339, UTC, ending in Z).",
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 30,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+          "examples": [
+            "2026-12-15T23:09:30Z"
+          ]
+        },
+        "source": {
+          "description": "Where the values came from: the addon files on the member's PC.",
+          "type": "string",
+          "enum": [
+            "addon_files"
+          ],
+          "examples": [
+            "addon_files"
+          ]
+        },
+        "confidence": {
+          "description": "How sure the app is about this section.",
+          "type": "string",
+          "enum": [
+            "verified",
+            "likely",
+            "unverified"
+          ],
+          "examples": [
+            "verified"
+          ]
+        },
+        "entries": {
+          "description": "One row per installed addon family, at most one per family.",
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "description": "One item of entries.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "family",
+              "version",
+              "managed",
+              "forever_compatible"
+            ],
+            "properties": {
+              "family": {
+                "description": "Addon family key (lowercase, same style as exchange feature and addon keys), with at least one letter: a family key is never only digits, underscores and hyphens.",
+                "type": "string",
+                "maxLength": 80,
+                "pattern": "^[0-9_-]{0,79}[a-z][a-z0-9_-]{0,79}$",
+                "examples": [
+                  "sample-raid-timers"
+                ]
+              },
+              "version": {
+                "description": "Installed version as a short token, never the raw TOC text. Null when unknown.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 32,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$",
+                "examples": [
+                  "10.2.15"
+                ]
+              },
+              "version_unknown_reason": {
+                "description": "Why the version is unknown. Present only when version is null.",
+                "type": "string",
+                "enum": [
+                  "no_version_line",
+                  "not_a_version_token",
+                  "unreadable",
+                  "not_scanned"
+                ],
+                "examples": [
+                  "no_version_line"
+                ]
+              },
+              "managed": {
+                "description": "Whether the app manages this addon's updates.",
+                "type": "boolean",
+                "examples": [
+                  true
+                ]
+              },
+              "forever_compatible": {
+                "description": "Whether the addon's files declare Forever support. Null when unknown, never false by default.",
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "examples": [
+                  true
+                ]
+              },
+              "unknown_reason": {
+                "description": "Why Forever compatibility is unknown. Present only when forever_compatible is null.",
+                "type": "string",
+                "enum": [
+                  "no_interface_line",
+                  "interface_not_recognized",
+                  "unreadable",
+                  "not_scanned"
+                ],
+                "examples": [
+                  "interface_not_recognized"
+                ]
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "version": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "version"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "version_unknown_reason"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "version_unknown_reason"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "forever_compatible": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "forever_compatible"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "unknown_reason"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "unknown_reason"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
