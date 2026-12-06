@@ -2,10 +2,13 @@
 // full-member forget. One guarded batch deletes every row naming the member in every FORGET_MANIFEST delete_rows table
 // (audit actor and subject, invites created and redeemed, consents, contact opt-ins, sections, devices, pairing, replay
 // rows, the member row with its encrypted Discord ID, hashes and linked-role token) and leaves one hashed member
-// tombstone with a 30-day lifetime; verifyMemberForgotten is clean. Kitguide Lead option B on both D1s, full-member
-// order: forget_log `requested` then `completed` (consent_group NULL, keyed hashes), both BEFORE the members batch, so a
-// self-forget signer can still retry any failure (after the batch their device is gone); a retry appends no second
-// event and answers the existing `completed` receipt; the lookup is SELECT-only and binds only the two keyed hashes. request_nonce_guard v2 (member migration 0008) lets self_forget
+// tombstone with a 30-day lifetime; verifyMemberForgotten is clean. Kitguide Lead option B on both D1s, strict
+// write-ahead (H-07b High ruling, 2026-12-06 4:32 AM CT): forget_log `requested` (consent_group NULL, keyed hashes)
+// before the members batch and `completed` only after it commits. A failed batch leaves the member (and their device)
+// in place, so a retry appends no second `requested`, re-runs the batch and appends `completed` once. A failed
+// `completed` append leaves an orphan `requested` after the data is gone: a self-forget retry is 401 and confirms
+// nothing; a removal of that id heals it; otherwise it is a log gap until H-07c's replay. The lookup is SELECT-only and
+// binds only the two keyed hashes. request_nonce_guard v2 (member migration 0008) lets self_forget
 // through a closed guild; every other action stays guild_closed. The receipt holds no member data. All data is
 // synthetic; every key is made at run time.
 import { readFileSync } from "node:fs";
@@ -284,12 +287,12 @@ describe("POST /v1/me/forget", () => {
     expect(await eventCount()).toBe(n);
   });
 
-  it("the guard probe, then forget_log [lookup, requested, completed], then ONE batch [guard, every forget delete, member row last, tombstone, hub audit, trim]; only SELECTs outside the batch", async () => {
+  it("the guard probe, then forget_log [lookup, requested], then ONE batch [guard, every forget delete, member row last, tombstone, hub audit, trim], then forget_log completed; only SELECTs outside the batch", async () => {
     const g = await seedGuild(hub);
     const { member: m } = await richMember(g);
     hub.now += MIN;
     const fl = forgetLogD1();
-    // What forget_log held when the members forget batch started: both events already.
+    // What forget_log held when the members forget batch started: `requested` only (write-ahead).
     let atBatch: unknown[] | null = null;
     const rec = recordingD1(hub.d1.members, (sqls) => {
       if (sqls.includes(QUERIES.memberForget.sql)) atBatch = fl.log.filter((x) => x.via === "run").map((x) => x.binds[3]);
@@ -304,7 +307,7 @@ describe("POST /v1/me/forget", () => {
     expect(sqls(batches[1])).toEqual([QUERIES.requestNonceInsert.sql, ...calls.map(([n]) => QUERIES[n].sql), QUERIES.requestNonceTrim.sql]);
     for (const r of rec.log.filter((x) => x.batch === null)) expect(r.sql).toMatch(/^SELECT /);
     expect(fl.log.map((x) => [x.via, x.via === "run" ? x.binds[3] : x.sql])).toEqual([["all", LATEST_MEMBER_EVENT_SQL], ["run", "requested"], ["run", "completed"]]);
-    expect(atBatch).toEqual(["requested", "completed"]);
+    expect(atBatch).toEqual(["requested"]);
   });
 
   it("a replay of an accepted forget is 401 auth_invalid (the device is gone; nothing says a forget happened); nothing written", async () => {
@@ -499,7 +502,7 @@ describe("POST /v1/admin/members/remove", () => {
     expect(await eventCount()).toBe(n);
   });
 
-  it("race: the subject becomes an officer after an officer's pre-read; the batch's carrier refuses (403 forbidden_role) and the subject keeps everything; the cycle closed before the batch, so an owner's retry finishes it with the same receipt", async () => {
+  it("race: the subject becomes an officer after an officer's pre-read; the batch's carrier refuses (403 forbidden_role) and the subject keeps everything with one requested and no completed; an owner's retry appends no second requested and completes once", async () => {
     const g = await seedGuild(hub);
     const officer = await addMember(hub, g.guildId, "officer");
     const { member: sub } = await richMember(g);
@@ -508,32 +511,35 @@ describe("POST /v1/admin/members/remove", () => {
     const racing = recordingD1(hub.d1.members, (sqls) => (sqls.includes(QUERIES.memberForget.sql) ? hub.raw("UPDATE member SET role = 'officer' WHERE guild_id = ? AND member_id = ?", g.guildId, sub.memberId) : undefined));
     expect(await out(await hub.call(await hub.sign(officer.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), racing.db))).toEqual(fail(403, "forbidden_role"));
     expect(await holding(g.guildId, sub.memberId)).toEqual(subBefore);
-    // Full-member order: both events landed before the batch the carrier refused; they stay (append-only). H-07c's replay
-    // treats a cycle whose member is still present as a forget to finish (ADR 0001, "Forget").
-    expect(await actions(g, sub.memberId)).toEqual(["requested", "completed"]);
-    const completed = (await memberCycle(g, sub.memberId))[1]?.receipt_id;
+    // Write-ahead: `requested` landed before the batch the carrier refused; it stays (append-only). H-07c's replay
+    // treats an orphan `requested` older than its grace window whose member is still present as a forget to finish.
+    expect(await actions(g, sub.memberId)).toEqual(["requested"]);
     // The officer may no longer remove an officer (refused at the pre-read, nothing written); the owner may.
     hub.now += MIN;
     expect(await out(await remove(officer, g, sub.memberId))).toEqual(fail(403, "forbidden_role"));
-    expect(await out(await remove(g.owner, g, sub.memberId))).toEqual([200, { ok: true, kind: "member_remove", receipt_id: completed, at: hub.now }]);
+    expect(await actions(g, sub.memberId)).toEqual(["requested"]);
+    const j = (await (await remove(g.owner, g, sub.memberId)).json()) as Record<string, unknown>;
+    expect(j).toEqual({ ok: true, kind: "member_remove", receipt_id: expect.stringMatching(/^[0-9a-f]{32}$/) as unknown, at: hub.now });
     await expectForgotten(g, sub.memberId, hub.now);
     expect(await actions(g, sub.memberId)).toEqual(["requested", "completed"]);
+    expect((await memberCycle(g, sub.memberId))[1]?.receipt_id).toBe(j["receipt_id"]);
   });
 
-  it("race: the subject is forgotten by another request after the pre-read; the batch is 404 member_not_found; this cycle closed before the batch, so nothing more is written, then or on a retry", async () => {
+  it("race: the subject is forgotten by another request after the pre-read; the batch is 404 member_not_found and heals this request's requested with one completed; a retry is 404 and writes nothing", async () => {
     const g = await seedGuild(hub);
     const { member: sub } = await richMember(g);
     hub.now += MIN;
     const racing = recordingD1(hub.d1.members, (sqls) => (sqls.includes(QUERIES.memberForget.sql) ? hub.raw("DELETE FROM member WHERE guild_id = ? AND member_id = ?", g.guildId, sub.memberId) : undefined));
     expect(await out(await hub.call(await hub.sign(g.owner.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), racing.db))).toEqual(fail(404, "member_not_found"));
     expect(await actions(g, sub.memberId)).toEqual(["requested", "completed"]);
+    const n = await eventCount();
     hub.now += MIN;
     expect(await out(await remove(g.owner, g, sub.memberId))).toEqual(fail(404, "member_not_found"));
-    expect(await actions(g, sub.memberId)).toEqual(["requested", "completed"]);
+    expect(await eventCount()).toBe(n);
   });
 });
 
-describe("option B on the full-member forget (both routes)", () => {
+describe("option B, strict write-ahead, on the full-member forget (both routes)", () => {
   it("the requested append fails: 500 with a bare code; the member is untouched; no event", async () => {
     const g = await seedGuild(hub);
     const { member: m } = await richMember(g);
@@ -551,7 +557,7 @@ describe("option B on the full-member forget (both routes)", () => {
     expect(await eventCount()).toBe(n);
   });
 
-  it("(1) self-forget: requested and completed land, then the members batch fails: 500, the member is intact, exactly one of each; a second failure adds nothing; the retry forgets with the existing completed receipt; a third call is 401 and writes nothing", async () => {
+  it("(1) self-forget: requested lands, then the members batch fails: 500, the member is intact, one requested and no completed; a second failure adds nothing; the retry (auth still valid) appends no second requested, re-runs the batch and appends completed once; a third call is 401 and writes nothing", async () => {
     const g = await seedGuild(hub);
     const { member: m } = await richMember(g);
     const before = await holding(g.guildId, m.memberId);
@@ -559,54 +565,12 @@ describe("option B on the full-member forget (both routes)", () => {
       hub.now += MIN;
       expect(await out(await hub.call(await hub.sign(m.device, g.guildId, "POST", FORGET, {}), membersBatchFails()))).toEqual(fail(500, "internal_error"));
       expect(await holding(g.guildId, m.memberId)).toEqual(before);
-      expect(await actions(g, m.memberId)).toEqual(["requested", "completed"]);
+      expect(await actions(g, m.memberId)).toEqual(["requested"]);
     }
-    const completed = (await memberCycle(g, m.memberId))[1]?.receipt_id;
-    hub.now += MIN;
-    expect(await out(await forget(m, g))).toEqual([200, { ok: true, kind: "self_forget", receipt_id: completed, at: hub.now }]);
-    await expectForgotten(g, m.memberId, hub.now);
-    expect(await actions(g, m.memberId)).toEqual(["requested", "completed"]);
-    const n = await eventCount();
-    hub.now += MIN;
-    expect(await out(await forget(m, g))).toEqual(fail(401, "auth_invalid"));
-    expect(await eventCount()).toBe(n);
-  });
-
-  it("(1) removal: requested and completed land, then the members batch fails: 500, the subject is intact, exactly one of each; the retry forgets with the existing completed receipt; a third call is 404 and writes nothing", async () => {
-    const g = await seedGuild(hub);
-    const { member: sub } = await richMember(g);
-    const before = await holding(g.guildId, sub.memberId);
-    hub.now += MIN;
-    expect(await out(await hub.call(await hub.sign(g.owner.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), membersBatchFails()))).toEqual(fail(500, "internal_error"));
-    expect(await holding(g.guildId, sub.memberId)).toEqual(before);
-    expect(await actions(g, sub.memberId)).toEqual(["requested", "completed"]);
-    const completed = (await memberCycle(g, sub.memberId))[1]?.receipt_id;
-    hub.now += MIN;
-    expect(await out(await remove(g.owner, g, sub.memberId))).toEqual([200, { ok: true, kind: "member_remove", receipt_id: completed, at: hub.now }]);
-    await expectForgotten(g, sub.memberId, hub.now);
-    expect(await actions(g, sub.memberId)).toEqual(["requested", "completed"]);
-    const n = await eventCount();
-    hub.now += MIN;
-    expect(await out(await remove(g.owner, g, sub.memberId))).toEqual(fail(404, "member_not_found"));
-    expect(await eventCount()).toBe(n);
-  });
-
-  it("(2) self-forget by the guild's last member (an owner nobody can remove): the completed append fails before the batch: 500, the member is intact, one requested, no completed; the member's own retry forgets and appends completed once; a third call is 401 and writes nothing; no officer is involved", async () => {
-    const g = await seedGuild(hub);
-    const m = g.owner;
-    expect(await hub.count("SELECT count(*) AS n FROM member WHERE guild_id = ?", g.guildId)).toBe(1);
-    const before = await holding(g.guildId, m.memberId);
-    hub.now += MIN;
-    const fl = forgetLogD1((n) => n === 2);
-    expect(await out(await hub.call(await hub.sign(m.device, g.guildId, "POST", FORGET, {}), undefined, fl.db))).toEqual(fail(500, "internal_error"));
-    expect(fl.log.filter((x) => x.via === "run").map((x) => x.binds[3])).toEqual(["requested", "completed"]);
-    expect(await holding(g.guildId, m.memberId)).toEqual(before);
-    expect(await actions(g, m.memberId)).toEqual(["requested"]);
     hub.now += MIN;
     const j = (await (await forget(m, g)).json()) as Record<string, unknown>;
     expect(j).toEqual({ ok: true, kind: "self_forget", receipt_id: expect.stringMatching(/^[0-9a-f]{32}$/) as unknown, at: hub.now });
     await expectForgotten(g, m.memberId, hub.now);
-    expect(await hub.count("SELECT count(*) AS n FROM member WHERE guild_id = ?", g.guildId)).toBe(0);
     expect(await actions(g, m.memberId)).toEqual(["requested", "completed"]);
     expect((await memberCycle(g, m.memberId))[1]?.receipt_id).toBe(j["receipt_id"]);
     const n = await eventCount();
@@ -615,26 +579,12 @@ describe("option B on the full-member forget (both routes)", () => {
     expect(await eventCount()).toBe(n);
   });
 
-  it("(2) self-forget of a member with everything: the completed append fails before the batch; the retry needs nobody else", async () => {
-    const g = await seedGuild(hub);
-    const { member: m } = await richMember(g);
-    const before = await holding(g.guildId, m.memberId);
-    hub.now += MIN;
-    expect(await out(await hub.call(await hub.sign(m.device, g.guildId, "POST", FORGET, {}), undefined, forgetLogD1((n) => n === 2).db))).toEqual(fail(500, "internal_error"));
-    expect(await holding(g.guildId, m.memberId)).toEqual(before);
-    expect(await actions(g, m.memberId)).toEqual(["requested"]);
-    hub.now += MIN;
-    expect((await forget(m, g)).status).toBe(200);
-    await expectForgotten(g, m.memberId, hub.now);
-    expect(await actions(g, m.memberId)).toEqual(["requested", "completed"]);
-  });
-
-  it("(2) removal: the completed append fails before the batch: 500, the subject is intact, one requested, no completed; the retry forgets and appends completed once; a third call is 404 and writes nothing", async () => {
+  it("(1) removal: requested lands, then the members batch fails: 500, the subject is intact, one requested and no completed; the retry appends no second requested, re-runs the batch and appends completed once; a third call is 404 and writes nothing", async () => {
     const g = await seedGuild(hub);
     const { member: sub } = await richMember(g);
     const before = await holding(g.guildId, sub.memberId);
     hub.now += MIN;
-    expect(await out(await hub.call(await hub.sign(g.owner.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), undefined, forgetLogD1((n) => n === 2).db))).toEqual(fail(500, "internal_error"));
+    expect(await out(await hub.call(await hub.sign(g.owner.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), membersBatchFails()))).toEqual(fail(500, "internal_error"));
     expect(await holding(g.guildId, sub.memberId)).toEqual(before);
     expect(await actions(g, sub.memberId)).toEqual(["requested"]);
     hub.now += MIN;
@@ -649,7 +599,81 @@ describe("option B on the full-member forget (both routes)", () => {
     expect(await eventCount()).toBe(n);
   });
 
-  it("heal: a gone subject whose latest full-member event is a lone requested (a cycle from before this order, or a crash between the two appends) gets one completed and a 404; a completed cycle writes nothing", async () => {
+  it("(2) self-forget: the batch commits, then the completed append fails: 500, the member is already gone, one requested and no completed; the retry is 401 auth_invalid and confirms nothing; a removal of that id is 404 and heals with one completed; a further call writes nothing", async () => {
+    const g = await seedGuild(hub);
+    const { member: m } = await richMember(g);
+    hub.now += MIN;
+    const at = hub.now;
+    const fl = forgetLogD1((n) => n === 2);
+    expect(await out(await hub.call(await hub.sign(m.device, g.guildId, "POST", FORGET, {}), undefined, fl.db))).toEqual(fail(500, "internal_error"));
+    expect(fl.log.filter((x) => x.via === "run").map((x) => x.binds[3])).toEqual(["requested", "completed"]);
+    await expectForgotten(g, m.memberId, at);
+    expect(await actions(g, m.memberId)).toEqual(["requested"]);
+    // The member cannot heal it and is not asked to: their device went with the batch, so the retry is the unknown-device 401.
+    const n = await eventCount();
+    hub.now += MIN;
+    expect(await out(await forget(m, g))).toEqual(fail(401, "auth_invalid"));
+    expect(await eventCount()).toBe(n);
+    for (let i = 0; i < 2; i++) {
+      hub.now += MIN;
+      expect(await out(await remove(g.owner, g, m.memberId))).toEqual(fail(404, "member_not_found"));
+      expect(await actions(g, m.memberId)).toEqual(["requested", "completed"]);
+    }
+    await expectForgotten(g, m.memberId, at);
+  });
+
+  it("(2) self-forget by the guild's last member (an owner nobody can remove): the completed append fails after the batch: 500, the data is already gone, one orphan requested; the retry is 401 and writes nothing; the orphan stays a log gap until H-07c's replay", async () => {
+    const g = await seedGuild(hub);
+    const m = g.owner;
+    expect(await hub.count("SELECT count(*) AS n FROM member WHERE guild_id = ?", g.guildId)).toBe(1);
+    hub.now += MIN;
+    const at = hub.now;
+    expect(await out(await hub.call(await hub.sign(m.device, g.guildId, "POST", FORGET, {}), undefined, forgetLogD1((n) => n === 2).db))).toEqual(fail(500, "internal_error"));
+    await expectForgotten(g, m.memberId, at);
+    expect(await hub.count("SELECT count(*) AS n FROM member WHERE guild_id = ?", g.guildId)).toBe(0);
+    expect(await actions(g, m.memberId)).toEqual(["requested"]);
+    const n = await eventCount();
+    hub.now += MIN;
+    expect(await out(await forget(m, g))).toEqual(fail(401, "auth_invalid"));
+    expect(await eventCount()).toBe(n);
+    expect(await actions(g, m.memberId)).toEqual(["requested"]);
+  });
+
+  it("(2) removal: the batch commits, then the completed append fails: 500, the subject is already gone, one requested and no completed; the retry is 404 and heals with one completed; a further call writes nothing", async () => {
+    const g = await seedGuild(hub);
+    const { member: sub } = await richMember(g);
+    hub.now += MIN;
+    const at = hub.now;
+    expect(await out(await hub.call(await hub.sign(g.owner.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), undefined, forgetLogD1((n) => n === 2).db))).toEqual(fail(500, "internal_error"));
+    await expectForgotten(g, sub.memberId, at);
+    expect(await actions(g, sub.memberId)).toEqual(["requested"]);
+    hub.now += MIN;
+    expect(await out(await remove(g.owner, g, sub.memberId))).toEqual(fail(404, "member_not_found"));
+    expect(await actions(g, sub.memberId)).toEqual(["requested", "completed"]);
+    const n = await eventCount();
+    hub.now += MIN;
+    expect(await out(await remove(g.owner, g, sub.memberId))).toEqual(fail(404, "member_not_found"));
+    expect(await eventCount()).toBe(n);
+  });
+
+  it("a member still present under a cycle whose latest event is completed (should not happen in this order): the batch runs, no event is appended, the receipt is that completed event's", async () => {
+    const g = await seedGuild(hub);
+    const { member: m } = await richMember(g);
+    const { member: sub } = await richMember(g);
+    for (const [who, call, kind] of [[m, () => forget(m, g), "self_forget"], [sub, () => remove(g.owner, g, sub.memberId), "member_remove"]] as const) {
+      const { gh, mh } = await hashes(g, who.memberId);
+      const done = newId();
+      await appendForgetEvent(hub.d1.forgetLog, { receiptId: newId(), guildKeyHash: gh, memberKeyHash: mh, action: "requested", at: hub.now, consentGroup: null });
+      await appendForgetEvent(hub.d1.forgetLog, { receiptId: done, guildKeyHash: gh, memberKeyHash: mh, action: "completed", at: hub.now, consentGroup: null });
+      const n = await eventCount();
+      hub.now += MIN;
+      expect(await out(await call())).toEqual([200, { ok: true, kind, receipt_id: done, at: hub.now }]);
+      await expectForgotten(g, who.memberId, hub.now);
+      expect(await eventCount()).toBe(n);
+    }
+  });
+
+  it("heal: a gone subject whose latest full-member event is a lone requested (a forget whose batch committed but whose completed append failed) gets one completed and a 404; a completed cycle writes nothing", async () => {
     const g = await seedGuild(hub);
     const gone = newId();
     const { gh, mh } = await hashes(g, gone);
@@ -673,13 +697,14 @@ describe("option B on the full-member forget (both routes)", () => {
       all.push(...fl.log);
       return res.status;
     };
-    // Self-forget: its completed fails (500), the retry (200), a third call (401: no forget_log statement at all).
-    expect(await call(await hub.sign(m.device, g.guildId, "POST", FORGET, {}), forgetLogD1((n) => n === 2))).toBe(500);
+    // Self-forget: its members batch fails (500: requested), the retry (200: completed only), a third call (401: no
+    // forget_log statement at all).
+    expect(await call(await hub.sign(m.device, g.guildId, "POST", FORGET, {}), forgetLogD1(), membersBatchFails())).toBe(500);
     expect(await call(await hub.sign(m.device, g.guildId, "POST", FORGET, {}), forgetLogD1())).toBe(200);
     expect(await call(await hub.sign(m.device, g.guildId, "POST", FORGET, {}), forgetLogD1())).toBe(401);
-    // Removal: its members batch fails (500), the retry (200, read only), a completed cycle (404, read only).
-    expect(await call(await hub.sign(officer.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), forgetLogD1(), membersBatchFails())).toBe(500);
-    expect(await call(await hub.sign(officer.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), forgetLogD1())).toBe(200);
+    // Removal: its completed fails after the batch (500), the retry heals (404: completed), a completed cycle (404, read only).
+    expect(await call(await hub.sign(officer.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), forgetLogD1((n) => n === 2))).toBe(500);
+    expect(await call(await hub.sign(officer.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), forgetLogD1())).toBe(404);
     expect(await call(await hub.sign(officer.device, g.guildId, "POST", REMOVE, { member_id: sub.memberId }), forgetLogD1())).toBe(404);
     const reads = all.filter((x) => x.via !== "run");
     expect(all.some((x) => x.via === "batch")).toBe(false);
@@ -690,7 +715,7 @@ describe("option B on the full-member forget (both routes)", () => {
       for (const row of r.rows ?? []) expect(Object.keys(row).sort()).toEqual(["action", "at", "receipt_id"]);
     }
     const writes = all.filter((x) => x.via === "run");
-    expect(writes.map((w) => w.binds[3])).toEqual(["requested", "completed", "completed", "requested", "completed"]);
+    expect(writes.map((w) => w.binds[3])).toEqual(["requested", "completed", "requested", "completed", "completed"]);
     for (const w of writes) {
       expect(w.binds[5]).toBeNull();
       const own = [h.m, h.sub].find((x) => toHex(x.mh) === toHex(w.binds[2] as Uint8Array));

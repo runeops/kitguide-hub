@@ -53,8 +53,8 @@ export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>
   /** H-07a: turn the signer's own consent group off (its sections go with it), bracketed by forget_log requested / completed (option B). */
   "/v1/consent/revoke": ["POST", revokeConsent],
   /**
-   * H-07b: leave and forget me (self_forget): the signer's full-member forget, after forget_log requested then
-   * completed (option B, full-member order); allowed in active, frozen and closed guilds (request_nonce guard v2).
+   * H-07b: leave and forget me (self_forget): the signer's full-member forget, bracketed by forget_log requested /
+   * completed (option B, strict write-ahead); allowed in active, frozen and closed guilds (request_nonce guard v2).
    */
   "/v1/me/forget": ["POST", forgetMe],
   /** H-07b: an officer or owner removes (forgets) another member of the guild (member_remove), the same cycle. */

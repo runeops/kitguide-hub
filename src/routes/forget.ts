@@ -21,32 +21,33 @@
 //      pre-read of the subject in the signer's guild (memberGet, member-scoped to the subject): missing (never a member,
 //      a member of another guild, or already forgotten) is 404 member_not_found, after a heal if a prior cycle of that
 //      subject is open; the signer's rank against the subject's role (403 forbidden_role).
-//   4. forget_log, both events BEFORE the members batch (Kitguide Lead option B, full-member order): latestMemberEvent
-//      (SELECT only; keyed hashes "forget-guild" and "forget-member" of the forgotten member, consent_group IS NULL; no
-//      raw id), read once.
-//      a. Unless that latest event is `requested` or `completed`, append `requested` (its own receipt id, consent_group
-//         null). If this fails: 500, members untouched, no event.
-//      b. Unless that latest event is `completed`, append `completed` (a distinct receipt id). If this fails: 500,
-//         members untouched, at most one `requested` and no `completed`; the member still exists, so the signer (or
-//         the remover) can retry, and the retry appends no second `requested`.
-//      `completed` goes before the batch, not after it, because after the batch the self-forget signer's device is gone:
-//      a retry would be 401 and could never append a missing `completed`. The group-off revoke (H-07a) keeps its
-//      requested / batch / completed order: its signer survives the batch.
+//   4. Write-ahead (Kitguide Lead option B, strict; H-07b High ruling 2026-12-06 4:32 AM CT): latestMemberEvent (SELECT
+//      only; keyed hashes "forget-guild" and "forget-member" of the forgotten member, consent_group IS NULL; no raw
+//      id), read once. Unless that latest event is `requested` or `completed`, append `requested` (its own receipt id,
+//      consent_group null). If this fails: 500, members untouched, no event.
 //   5. ONE signedBatch on the members D1: [guard, (removal only: auditInsert member_remove, the rank guard carrier of
 //      member migration 0008, re-checking the subject inside the transaction), ...memberForgetCalls (src/forget/member.ts:
 //      every member-keyed row of every FORGET_MANIFEST delete_rows table, the member row last with its Discord
 //      columns, then one member tombstone and one hub audit row forget_complete with no actor or subject), trim]. If it
-//      fails: 500, the member is untouched and forget_log already holds `requested` and `completed`. A retry finds
-//      `completed` latest, appends nothing, runs this batch only and answers the existing `completed` receipt id. A
-//      removal whose subject was forgotten after the pre-read (kg_remove_missing) answers 404 and writes nothing more
-//      (the cycle is already complete).
-//   6. 200 {"ok":true,"kind":"self_forget"|"member_remove","receipt_id","at"}: the receipt id of the `completed` event
-//      (appended in 4b, or found there on a retry) and the request's one clock reading. No member, guild, device or
-//      Discord id, no hash, no section body. The Worker holds no signing key: this JSON is the receipt (Nathan's signed
-//      offline export is the restore fallback, RULINGS #1 and #2, and is not minted here).
+//      fails: 500, the member (and their device) is untouched and forget_log holds `requested` and no `completed`.
+//      Auth is still valid, so a retry finds `requested` latest, appends no second one, re-runs this batch and goes on
+//      to step 6. A removal whose subject was forgotten after the pre-read (kg_remove_missing) heals (below) and
+//      answers 404.
+//   6. Only after that batch commits (and took the member row): append `completed` (a distinct receipt id), unless the
+//      latest event read in step 4 is already `completed` (a member still present under a completed cycle should not
+//      happen under this order; the batch runs and nothing more is appended). If this append fails: 500, the member is
+//      already gone and forget_log holds an orphan `requested`. A self-forget retry is then 401 auth_invalid (the
+//      device is gone; nothing confirms a forget) and cannot finish it; a removal of that id heals it (404), and until
+//      H-07c lands it is otherwise only a log gap: the data is already gone. H-07c's replay finishes an orphan
+//      `requested` older than its 15-minute grace window.
+//   7. 200 {"ok":true,"kind":"self_forget"|"member_remove","receipt_id","at"}: the receipt id of the `completed` event
+//      (appended in step 6, or the existing one in the case above) and the request's one clock reading. No member, guild,
+//      device or Discord id, no hash, no section body. The Worker holds no signing key: this JSON is the receipt
+//      (Nathan's signed offline export is the restore fallback, RULINGS #1 and #2, and is not minted here).
 // Already gone: a self-forget signer is 401 at step 1 (nothing confirms a forget). A removal of a gone subject is 404
-// member_not_found after the heal: if the subject's latest full-member event is `requested` (a crash between 4a and 4b,
-// or a cycle from before this order), append one `completed`; a completed cycle, or no event at all, writes nothing.
+// member_not_found after the heal: if the subject's latest full-member event is `requested` (a forget whose batch
+// committed but whose `completed` append failed), append one `completed`; a completed cycle, or no event at all,
+// writes nothing. The group-off revoke (H-07a, src/routes/consent.ts) has the same requested / batch / completed order.
 // No error carries a body value. Nothing here logs.
 import { guardFirst, requireSigner, signedBatch, type SignerDeps } from "../auth/device-key.ts";
 import { ConfigError, lookupHash, type HubKeys } from "../crypto/at-rest.ts";
@@ -104,10 +105,12 @@ export function rankAllows(actorRole: unknown, subjectRole: unknown): boolean {
   return false;
 }
 
-/** One member's forget cycle on forget_log (option B, full-member order), and the members-D1 calls that forget them. */
+/** One member's forget cycle on forget_log (option B, strict write-ahead), and the members-D1 calls that forget them. */
 interface MemberCycle {
   readonly calls: Call[];
-  /** Step 4: before the members batch, make sure the cycle has `requested` and `completed`; the `completed` receipt id. */
+  /** Step 4, before the members batch: append `requested` unless the latest full-member event is `requested` or `completed`. */
+  open(): Promise<void>;
+  /** Step 6, only after the members batch committed: append `completed` (unless open() found one); its receipt id. */
   close(): Promise<string>;
   /** Heal: the member is gone; append `completed` once if the latest full-member event is `requested`. */
   heal(): Promise<void>;
@@ -122,13 +125,17 @@ async function memberCycle(keys: HubKeys, forgetLog: D1Database, guildId: string
     await appendForgetEvent(forgetLog, { ...key, receiptId, action, at: now, consentGroup: null });
     return receiptId;
   };
+  // The latest event as open() read it (once): close() appends `completed` unless it already was one.
+  let completed: string | null = null;
   return {
     calls,
-    async close() {
+    async open() {
       const latest = await latestMemberEvent(forgetLog, key);
-      if (latest?.action === "completed") return latest.receiptId;
-      if (latest?.action !== "requested") await append("requested");
-      return append("completed");
+      if (latest?.action === "completed") completed = latest.receiptId;
+      else if (latest?.action !== "requested") await append("requested");
+    },
+    async close() {
+      return completed ?? append("completed");
     },
     async heal() {
       if ((await latestMemberEvent(forgetLog, key))?.action === "requested") await append("completed");
@@ -136,10 +143,14 @@ async function memberCycle(keys: HubKeys, forgetLog: D1Database, guildId: string
   };
 }
 
-/** Step 6: the batch committed; its member delete must have taken the row (the guard saw the member in it). */
-function receipt(kind: ForgetKind, receiptId: string, now: number, calls: readonly Call[], results: readonly QueryResult[]): Response {
+/** The batch committed; its member delete must have taken the row (the guard saw the member in it). Before `completed`. */
+function memberDeleted(calls: readonly Call[], results: readonly QueryResult[]): void {
   const deleted = results[calls.findIndex(([name]) => name === "memberForget")];
   if (!deleted || deleted.changes < 1) throw new Error("forget: member row not deleted");
+}
+
+/** Step 7: the receipt. */
+function receipt(kind: ForgetKind, receiptId: string, now: number): Response {
   const body: ForgetReceipt = { ok: true, kind, receipt_id: receiptId, at: now };
   return json(body);
 }
@@ -161,10 +172,11 @@ export async function forgetMe(request: Request, hub: HubDeps): Promise<Response
   await guardFirst(at, signer, "self_forget");
   if (!isEmptyObject(signer.body)) throw new HttpError(400, "bad_request");
   const cycle = await memberCycle(hub.keys, forgetLog, signer.guildId, signer.memberId, now);
-  // Both forget_log events land while the signer can still authenticate, so a failure anywhere is retryable by them.
-  const receiptId = await cycle.close();
+  // Write-ahead: `requested` lands while the signer can still authenticate, so a failed batch is retryable by them.
+  await cycle.open();
   const results = await signedBatch(at, signer, "self_forget", { guildId: signer.guildId, memberId: signer.memberId }, cycle.calls);
-  return receipt("self_forget", receiptId, now, cycle.calls, results);
+  memberDeleted(cycle.calls, results);
+  return receipt("self_forget", await cycle.close(), now);
 }
 
 /** POST /v1/admin/members/remove (member_remove): see the top of this file for the order and the response shape. */
@@ -187,11 +199,19 @@ export async function removeMember(request: Request, hub: HubDeps): Promise<Resp
   }
   const actor = (await at.tenant.query({ guildId: signer.guildId, memberId: signer.memberId }, "memberGet", {})).rows[0];
   if (!rankAllows(actor?.["role"], target["role"])) throw new HttpError(403, "forbidden_role");
-  const receiptId = await cycle.close();
-  // A subject forgotten by another request after the pre-read is 404 here (kg_remove_missing); the cycle is complete.
-  const results = await signedBatch(at, signer, "member_remove", { guildId: signer.guildId, memberId: subject }, [
-    ["auditInsert", { at: now, actor_member_id: signer.memberId, action: "member_remove", subject_member_id: subject }],
-    ...cycle.calls,
-  ]);
-  return receipt("member_remove", receiptId, now, cycle.calls, results.slice(1));
+  await cycle.open();
+  let results: QueryResult[];
+  try {
+    results = await signedBatch(at, signer, "member_remove", { guildId: signer.guildId, memberId: subject }, [
+      ["auditInsert", { at: now, actor_member_id: signer.memberId, action: "member_remove", subject_member_id: subject }],
+      ...cycle.calls,
+    ]);
+  } catch (e) {
+    // A subject forgotten by another request after the pre-read is 404 here (kg_remove_missing): the member is gone,
+    // so heal a `requested` (this request's, or the other forget's) that has no `completed` yet.
+    if (e instanceof HttpError && e.code === "member_not_found") await cycle.heal();
+    throw e;
+  }
+  memberDeleted(cycle.calls, results.slice(1));
+  return receipt("member_remove", await cycle.close(), now);
 }

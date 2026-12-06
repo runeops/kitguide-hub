@@ -13,9 +13,9 @@
 // 2026-12-06) therefore appends `requested` before its members batch and `completed` after it commits, and uses
 // latestGroupEvent to finish a cycle a failed request left open (a `requested` with no `completed`). The lookup
 // binds only the two keyed hashes and the catalog key, and returns receipt_id, action and at only.
-// H-07b: the full-member forget (POST /v1/me/forget, POST /v1/admin/members/remove) uses consentGroup null and
-// appends both `requested` and `completed` before its members batch (that batch deletes a self-forget signer's device,
-// so the signer could not retry after it; src/routes/forget.ts). latestGroupEvent's `consent_group = ?` can never match NULL, so latestMemberEvent is its
+// H-07b: the full-member forget (POST /v1/me/forget, POST /v1/admin/members/remove) uses consentGroup null and the
+// same strict write-ahead order: `requested` before its members batch, `completed` only after it commits
+// (src/routes/forget.ts). latestGroupEvent's `consent_group = ?` can never match NULL, so latestMemberEvent is its
 // full-member twin: `consent_group IS NULL`, binding only the two 32-byte keyed hashes. Still SELECT only.
 import { FORGET_ACTIONS } from "../db/columns.ts";
 import type { D1Database } from "../db/d1.ts";
