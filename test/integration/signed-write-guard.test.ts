@@ -5,7 +5,7 @@
 //       write aborts and nothing is written.
 //   (3) Identical requests at once: one success.  (4) Replay window, per-device timestamps, nonce lifetime.
 //   (5) An abort in a later statement leaves nothing.  (6) Signature, path, body, window, signer state.
-//   (7) Freeze.  (8) Approve only while pending.
+//   (7) Freeze (and, H-07b, closed: request_nonce_guard v2 lets only self_forget through).  (8) Approve only while pending.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CLOCK_WINDOW_MS, NONCE_TTL_MS, requireSigner, signedBatch, type SignedAction } from "../../src/auth/device-key.ts";
 import { HttpError } from "../../src/http.ts";
@@ -430,10 +430,27 @@ describe("(7) freeze", () => {
     expect([await invites(g.guildId), await refusals()]).toEqual([0, 1]);
   });
 
-  it("a closed guild refuses every signed write (guild_closed), freeze-exempt or not, with no refusal audit", async () => {
+  it("a closed guild refuses every signed write (guild_closed) but self_forget (H-07b, request_nonce_guard v2), with no refusal audit", async () => {
     await setGuild(g.guildId, "closed");
     expect(await out(await hub.signed(officer.device, g.guildId, "POST", INVITES, {}))).toEqual(fail(403, "guild_closed"));
-    expect(await viaGuard(officer, "self_forget")).toBe("guild_closed");
+    for (const action of ["unfreeze", "invite_member", "member_approve", "upload", "heartbeat", "consent_grant", "consent_revoke", "member_remove"] as const) expect([action, await viaGuard(officer, action)]).toEqual([action, "guild_closed"]);
+    expect(await audits(g.guildId)).toBe(0);
+  });
+
+  it.each<[string, "active" | "pending" | "suspended"]>([
+    ["an active", "active"],
+    ["a pending", "pending"],
+    ["a suspended", "suspended"],
+  ])("in a closed guild, self_forget by %s member passes the guard (H-07b, v2); a revoked device is still auth_invalid", async (_what, status) => {
+    await setGuild(g.guildId, "closed");
+    const m = await addMember(hub, g.guildId, "member", status);
+    expect(await viaGuard(m, "self_forget")).toBe("ok");
+    expect(await viaGuard(m, "consent_grant")).toBe("guild_closed");
+    // Revoked after the signed pre-read: the guard's device check still refuses inside the batch.
+    const deps = await hub.deps();
+    const signer = await requireSigner(await hub.sign(m.device, g.guildId, "POST", "/v1/test-only", {}), deps);
+    await revoke(g.guildId, m.device.deviceId);
+    expect(await signedBatch(deps, signer, "self_forget", { guildId: g.guildId }, []).catch((e: unknown) => (e as HttpError).code)).toBe("auth_invalid");
     expect(await audits(g.guildId)).toBe(0);
   });
 

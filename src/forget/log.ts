@@ -1,6 +1,6 @@
 // forget_log writer (H-03 append-only writer and types; H-07 uses it). The forget_log D1 is separate and
 // never Time-Travel-restored (RULINGS #5). This module exposes one append (appendForgetEvent, the only write) and,
-// since H-07a, one SELECT-only lookup (latestGroupEvent). Nothing here may UPDATE or DELETE: the database refuses
+// since H-07a, SELECT-only lookups (latestGroupEvent; H-07b latestMemberEvent). Nothing here may UPDATE or DELETE: the database refuses
 // both (migrations/forget-log triggers), and there is no trim. Events hold hashed keys, an action, a time and a
 // receipt id: no member bodies, no hub ids, no Discord IDs. Errors never echo a value.
 //
@@ -13,6 +13,10 @@
 // 2026-12-06) therefore appends `requested` before its members batch and `completed` after it commits, and uses
 // latestGroupEvent to finish a cycle a failed request left open (a `requested` with no `completed`). The lookup
 // binds only the two keyed hashes and the catalog key, and returns receipt_id, action and at only.
+// H-07b: the full-member forget (POST /v1/me/forget, POST /v1/admin/members/remove) uses consentGroup null and
+// appends both `requested` and `completed` before its members batch (that batch deletes a self-forget signer's device,
+// so the signer could not retry after it; src/routes/forget.ts). latestGroupEvent's `consent_group = ?` can never match NULL, so latestMemberEvent is its
+// full-member twin: `consent_group IS NULL`, binding only the two 32-byte keyed hashes. Still SELECT only.
 import { FORGET_ACTIONS } from "../db/columns.ts";
 import type { D1Database } from "../db/d1.ts";
 import { CATALOG_KEY_RE, ID_RE } from "../db/tenant.ts";
@@ -74,11 +78,38 @@ export async function latestGroupEvent(db: D1Database, key: GroupKey): Promise<G
   if (!(key.memberKeyHash instanceof Uint8Array) || key.memberKeyHash.byteLength !== 32) throw new TypeError("forget_log: memberKeyHash must be 32 bytes");
   if (typeof key.consentGroup !== "string" || !consentGroupOk(key.consentGroup)) throw new TypeError("forget_log: consentGroup must be a catalog key");
   const r = await db.prepare(LATEST_GROUP_EVENT_SQL).bind(key.memberKeyHash, key.guildKeyHash, key.consentGroup).all<{ receipt_id: unknown; action: unknown; at: unknown }>();
-  const row = r.results[0];
+  return eventRow(r.results[0]);
+}
+
+/** A looked-up row as a GroupEvent (receipt id, action, time only), or null; throws on any other shape. */
+function eventRow(row: { receipt_id: unknown; action: unknown; at: unknown } | undefined): GroupEvent | null {
   if (!row) return null;
   const { receipt_id: receiptId, action, at } = row;
   if (typeof receiptId !== "string" || !RECEIPT_RE.test(receiptId) || !(FORGET_ACTIONS as readonly unknown[]).includes(action) || typeof at !== "number") throw new Error("forget_log: unexpected event row");
   return { receiptId, action: action as ForgetLogAction, at };
+}
+
+/**
+ * H-07b: the latest full-member event (consent_group IS NULL) of one member of one guild: the newest row (highest
+ * event_id) with these keyed hashes. SELECT only; binds exactly the two 32-byte hashes, never a raw id.
+ */
+export const LATEST_MEMBER_EVENT_SQL = "SELECT receipt_id, action, at FROM forget_event WHERE member_key_hash = ? AND guild_key_hash = ? AND consent_group IS NULL ORDER BY event_id DESC LIMIT 1";
+
+/** The keys a full-member lookup takes: the two keyed hashes only. */
+export interface MemberKey {
+  readonly guildKeyHash: Uint8Array;
+  readonly memberKeyHash: Uint8Array;
+}
+
+/**
+ * H-07b (option B for the full-member forget): the latest full-member forget_log event for this guild hash and member
+ * hash, or null when there is none. SELECT only (`.all()`); a group-off event of the same member is never returned.
+ */
+export async function latestMemberEvent(db: D1Database, key: MemberKey): Promise<GroupEvent | null> {
+  if (!(key.guildKeyHash instanceof Uint8Array) || key.guildKeyHash.byteLength !== 32) throw new TypeError("forget_log: guildKeyHash must be 32 bytes");
+  if (!(key.memberKeyHash instanceof Uint8Array) || key.memberKeyHash.byteLength !== 32) throw new TypeError("forget_log: memberKeyHash must be 32 bytes");
+  const r = await db.prepare(LATEST_MEMBER_EVENT_SQL).bind(key.memberKeyHash, key.guildKeyHash).all<{ receipt_id: unknown; action: unknown; at: unknown }>();
+  return eventRow(r.results[0]);
 }
 
 /** Append one forget event. The only write the hub makes to forget_log. */

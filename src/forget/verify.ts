@@ -18,7 +18,8 @@
 //     member keys (audit actor and subject, invite creator and redeemer, consent, sections, devices, …) and every
 //     Discord column of such a row is gone with it. keep_hashed tables (tombstone) hold hashed keys only, so a member
 //     tombstone is the one allowed residue, with the lifetime H-07b states; no_member_data tables are not walked.
-//     H-07a lands it unmounted; H-07b's leave-and-forget and H-07c's replay call it.
+//     H-07a landed it unmounted. H-07b's tests run it after every leave-and-forget and officer removal
+//     (test/integration/forget.test.ts); H-07c's replay will call it. The routes do not (it is read-only cost).
 import type { D1Database, D1Value } from "../db/d1.ts";
 import { CATALOG_KEY_RE, ID_RE } from "../db/tenant.ts";
 import { FORGET_MANIFEST, type ForgetManifest } from "./manifest.ts";

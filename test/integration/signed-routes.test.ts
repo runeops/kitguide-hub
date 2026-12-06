@@ -1,4 +1,4 @@
-// W1 at run time (H-04b acceptance 1; H-05c adds the consent grant and the heartbeat, H-07a the consent revoke): every mounted signed write route makes exactly one state-changing D1
+// W1 at run time (H-04b acceptance 1; H-05c adds the consent grant and the heartbeat, H-07a the consent revoke, H-07b the forget routes): every mounted signed write route makes exactly one state-changing D1
 // batch, in which only declared replay-class statements (REPLAY_STATEMENTS: the upload's device mark) may precede the
 // guard (requestNonceInsert), and whose last statement is the trim; everything outside that batch is a SELECT. The only second batch is the documented freeze-refusal audit, after the guard aborted.
 // Also the /v1 router: methods, unknown paths, fail-closed dependencies, and security headers.
@@ -10,7 +10,7 @@ import { QUERIES } from "../../src/db/queries.ts";
 import { UPLOAD_SLOT_MS } from "../../src/routes/upload.ts";
 import worker, { handle, SIGNED_ROUTES } from "../../src/index.ts";
 import { ROOT } from "../helpers.ts";
-import { addPending, HOST, openHub, recordingD1, seedGuild, type Hub, type Seeded } from "../helpers-hub.ts";
+import { addMember, addPending, HOST, openHub, recordingD1, seedGuild, type Hub, type Seeded, type TestMember } from "../helpers-hub.ts";
 
 let hub: Hub;
 let g: Seeded;
@@ -44,7 +44,22 @@ const FIXTURES: Record<string, () => Promise<unknown>> = {
     await hub.tenant.query({ guildId: g.guildId, memberId: g.owner.memberId }, "consentGrant", { consent_group: "addons.inventory", audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now });
     return { consent_group: "addons.inventory", catalog_version: 1, section_version: 1 };
   },
+  // H-07b: an empty body, signed by a fresh member (SIGNERS) who forgets themselves.
+  "/v1/me/forget": () => Promise.resolve({}),
+  // H-07b: the owner removes a fresh plain member.
+  "/v1/admin/members/remove": async () => ({ member_id: (await addMember(hub, g.guildId)).memberId }),
 };
+
+/** H-07b: who signs a route's fixture when it is not the owner (a self-forget must not forget the owner the other tests use). */
+const SIGNERS: Record<string, () => Promise<TestMember>> = {
+  "/v1/me/forget": () => addMember(hub, g.guildId),
+};
+/**
+ * Routes whose accepted request also runs guardFirst's probe [guard, tombstoneAdd K, tombstoneAdd K] (it always rolls
+ * back): Kitguide Lead option B lets replay and the guard answer before the forget_log `requested` append (ADR 0001,
+ * "Forget"): the consent revoke (H-07a) and the two full-member forget routes (H-07b).
+ */
+const PROBED = ["/v1/consent/revoke", "/v1/me/forget", "/v1/admin/members/remove"];
 
 describe("W1: one state-changing batch per signed write; only declared replay-class statements precede the guard", () => {
   it("every mounted signed route has a fixture here", () => {
@@ -55,17 +70,18 @@ describe("W1: one state-changing batch per signed write; only declared replay-cl
     const fixture = FIXTURES[path];
     if (!fixture) throw new Error("no fixture");
     const [method] = SIGNED_ROUTES[path] ?? [];
+    const signer = (await SIGNERS[path]?.()) ?? g.owner;
+    const body = await fixture();
     const rec = recordingD1(hub.d1.members);
-    const res = await hub.call(await hub.sign(g.owner.device, g.guildId, method ?? "POST", path, await fixture()), rec.db);
+    const res = await hub.call(await hub.sign(signer.device, g.guildId, method ?? "POST", path, body), rec.db);
     expect(res.status).toBeLessThan(300);
     const ids = [...new Set(rec.log.map((r) => r.batch).filter((b) => b !== null))];
     // A batch that never committed carries no meta. The only one allowed on an accepted request is guardFirst's probe
-    // [guard, tombstoneAdd K, tombstoneAdd K] (it always rolls back), and only on the consent revoke: Kitguide Lead
-    // option B lets replay and the guard answer before its forget_log `requested` append (ADR 0001, "Forget").
+    // [guard, tombstoneAdd K, tombstoneAdd K] (it always rolls back), and only on the PROBED routes.
     const committed = ids.filter((b) => rec.log.some((r) => r.batch === b && r.meta !== undefined));
     const probes = ids.filter((b) => !committed.includes(b)).map((b) => rec.log.filter((r) => r.batch === b).map((r) => r.sql));
     expect(committed.length).toBe(1);
-    expect(probes).toEqual(path === "/v1/consent/revoke" ? [[QUERIES.requestNonceInsert.sql, QUERIES.tombstoneAdd.sql, QUERIES.tombstoneAdd.sql]] : []);
+    expect(probes).toEqual(PROBED.includes(path) ? [[QUERIES.requestNonceInsert.sql, QUERIES.tombstoneAdd.sql, QUERIES.tombstoneAdd.sql]] : []);
     const batch = rec.log.filter((r) => r.batch === committed[0]);
     // Only declared replay-class statements may precede the guard (fixup 2; Lead ruling 10:33 AM CT #1): the upload's
     // device mark, so a below-mark replay answers auth_replayed before the guard's codes. Every other route: none.

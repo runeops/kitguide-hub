@@ -65,9 +65,11 @@ export type EncColumn = "discord_id_enc" | "role_connection_enc";
  * frozen guild's refused heartbeats and uploads are audited once per device per window.
  * (H-07a) "forget-guild" and "forget-member": forget_event.guild_key_hash and member_key_hash in the forget_log D1, keyed
  * hashes of the hub guild id and member id, so that D1 never holds a raw hub id (src/forget/log.ts).
+ * (H-07b) "member-tombstone": tombstone.key_hash of a forgotten member's one residue row (kind "member"), a keyed hash
+ * of the member id in its own domain, so it never equals the forget_log member hash or any other key.
  * Later slices add theirs.
  */
-export type LookupDomain = "discord-id" | "invite-code" | "signed-request" | "client" | "oauth-state" | "oauth-browser" | "discord-login" | "pairing-code" | "refused-slot" | "forget-guild" | "forget-member";
+export type LookupDomain = "discord-id" | "invite-code" | "signed-request" | "client" | "oauth-state" | "oauth-browser" | "discord-login" | "pairing-code" | "refused-slot" | "forget-guild" | "forget-member" | "member-tombstone";
 
 function keyBytes(name: keyof KeySecrets, value: string | undefined): Uint8Array {
   const raw = fromBase64(value);

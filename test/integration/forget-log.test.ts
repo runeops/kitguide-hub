@@ -63,13 +63,33 @@ describe("forget_log", () => {
     expect(await snapshot()).toEqual(before);
   });
 
-  it("log.ts exposes one append and (H-07a, option B) one SELECT-only lookup; neither can UPDATE or DELETE", () => {
+  it("log.ts exposes one append and (H-07a, option B; H-07b) two SELECT-only lookups; none can UPDATE or DELETE", () => {
     const fns = Object.entries(log).filter(([, v]) => typeof v === "function").map(([k]) => k).sort();
-    expect(fns).toEqual(["appendForgetEvent", "latestGroupEvent"]);
+    expect(fns).toEqual(["appendForgetEvent", "latestGroupEvent", "latestMemberEvent"]);
+    expect(log.LATEST_MEMBER_EVENT_SQL).toMatch(/^SELECT receipt_id, action, at FROM forget_event WHERE member_key_hash = \? AND guild_key_hash = \? AND consent_group IS NULL ORDER BY event_id DESC LIMIT 1$/);
+    expect(log.LATEST_MEMBER_EVENT_SQL).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE)\b|;/);
     expect(log.APPEND_SQL).toMatch(/^INSERT INTO forget_event \(/);
     expect(log.APPEND_SQL).not.toMatch(/\b(UPDATE|DELETE|REPLACE|OR)\b/);
     expect(log.LATEST_GROUP_EVENT_SQL).toMatch(/^SELECT receipt_id, action, at FROM forget_event WHERE member_key_hash = \? AND guild_key_hash = \? AND consent_group = \? ORDER BY event_id DESC LIMIT 1$/);
     expect(log.LATEST_GROUP_EVENT_SQL).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE)\b|;/);
+  });
+
+  it("latestMemberEvent (H-07b): the newest full-member event (consent_group NULL) of one guild hash and member hash, or null; group-offs, other members and other guilds do not count; it writes nothing", async () => {
+    const gh = bytes(32);
+    const mh = bytes(32);
+    const key = { guildKeyHash: gh, memberKeyHash: mh };
+    expect(await log.latestMemberEvent(d1.forgetLog, key)).toBeNull();
+    const ids = [newId(), newId()];
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: ids[0] ?? "", guildKeyHash: gh, memberKeyHash: mh, action: "requested", at: 1_800_000_000_000, consentGroup: null });
+    expect(await log.latestMemberEvent(d1.forgetLog, key)).toEqual({ receiptId: ids[0], action: "requested", at: 1_800_000_000_000 });
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: ids[1] ?? "", guildKeyHash: gh, memberKeyHash: mh, action: "completed", at: 1_800_000_000_002 });
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: newId(), guildKeyHash: gh, memberKeyHash: mh, action: "requested", at: 1_800_000_000_003, consentGroup: "addons.inventory" });
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: newId(), guildKeyHash: gh, memberKeyHash: bytes(32), action: "requested", at: 1_800_000_000_003 });
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: newId(), guildKeyHash: bytes(32), memberKeyHash: mh, action: "requested", at: 1_800_000_000_003 });
+    const before = await snapshot();
+    expect(await log.latestMemberEvent(d1.forgetLog, key)).toEqual({ receiptId: ids[1], action: "completed", at: 1_800_000_000_002 });
+    expect(await snapshot()).toEqual(before);
+    await expect(log.latestMemberEvent(d1.forgetLog, { guildKeyHash: gh, memberKeyHash: new Uint8Array(31) })).rejects.toThrow(TypeError);
   });
 
   it("latestGroupEvent: the newest event of one guild hash, member hash and group, or null; other groups, members and full forgets do not count; it writes nothing", async () => {

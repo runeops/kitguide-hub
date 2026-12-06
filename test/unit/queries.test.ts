@@ -34,8 +34,16 @@ describe("declared statements", () => {
     else expect(stmt.sql).toMatch(/\bWHERE\b.*\bmember_id = \?/);
   });
 
-  it("declares no DELETE but the expiry trims, the OAuth state take, the pair batch's code take and claim clear and the upload batch's claim clear (forget and purge are H-07) and never selects Discord ciphertext outside memberGetDiscord", () => {
-    expect(entries.filter(([, s]) => s.sql.startsWith("DELETE")).map(([n]) => n)).toEqual(["requestNonceTrim", "attemptCountTrim", "oauthStateTake", "oauthStateTrim", "pairingTake", "pairClaimClear", "uploadClaimClear"]);
+  it("declares no DELETE but the expiry trims, the OAuth state take, the pair batch's code take and claim clear, the upload batch's claim clear and (H-07b) the full-member forget's deletes (purge is H-07c), and never selects Discord ciphertext outside memberGetDiscord", () => {
+    expect(entries.filter(([, s]) => s.sql.startsWith("DELETE")).map(([n]) => n)).toEqual([
+      "requestNonceTrim", "attemptCountTrim", "oauthStateTake", "oauthStateTrim", "pairingTake", "pairClaimClear", "uploadClaimClear",
+      "sectionForget", "consentForget", "contactForget", "pairingForget", "inviteForgetCreator", "inviteForgetRedeemer", "auditForgetActor", "auditForgetSubject", "requestNonceForget", "deviceForget", "memberForget",
+    ]);
+    // H-07b: every forget delete is an unconditional delete of one member's rows in the context's guild: no LIMIT, no
+    // time or other filter, so nothing of the member is left behind by a cap.
+    for (const [n, s] of entries.filter(([n]) => n.endsWith("Forget") || n.startsWith("inviteForget") || n.startsWith("auditForget"))) {
+      expect([n, s.sql]).toEqual([n, expect.stringMatching(/^DELETE FROM [a-z_]+ WHERE guild_id = \? AND [a-z_]+ = \?$/)]);
+    }
     const enc = entries.filter(([, s]) => s.sql.startsWith("SELECT") && /_enc\b/.test(s.sql)).map(([n]) => n);
     expect(enc).toEqual(["memberGetDiscord"]);
     // H-06b: the only other statements naming a Discord column are writes, the keyed-hash lookups (which select

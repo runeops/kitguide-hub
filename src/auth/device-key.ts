@@ -11,11 +11,13 @@
 // expired rows (at most NONCE_TRIM_CAP)]. Only a declared replay-class statement (REPLAY_STATEMENTS: today the upload's
 // device mark) may precede the guard (H-05b2 fixup 2, Kitguide Lead ruling 2026-12-04 10:33 AM CT #1), so a replay
 // answers before the guard's codes inside the batch as it does in the probe; atomicity is unchanged.
-// Member migration 0003's request_nonce_guard_v1 trigger aborts the whole batch unless, inside that transaction, the device is
+// The request_nonce guard trigger (member migration 0003's v1; since H-07b, migration 0008's request_nonce_guard_v2) aborts the whole batch unless, inside that transaction, the device is
 // still the signer's unrevoked device and the action's requirements (bound on the row from SIGNED_ACTIONS)
 // still hold; the row's keys abort a replay. So a device revoked or replaced, a member suspended or demoted, or
 // a guild frozen after the pre-read writes nothing.
 //
+// Closed (H-07b, request_nonce_guard v2; Kitguide Lead ruling 2026-12-03 1:39 PM CT): a closed guild refuses every
+// signed write except self_forget, so a member can always leave and be forgotten.
 // Freeze (Kitguide Lead ruling 2026-12-03 #3): in a frozen guild every signed write is refused except the
 // freeze-exempt actions (self_forget, unfreeze). A refusal is audited by a separate, bounded write after the
 // abort (the aborted batch rolled back): one audit row per distinct signed request, no IDs other than the
@@ -79,8 +81,10 @@ export interface Requirement {
 /**
  * Requirements per action kind. Routes name an action; they never pass requirements themselves. upload is POST
  * /v1/upload (H-05b2, through H-05b1's commitUpload); heartbeat is POST /v1/heartbeat (H-05c, through H-05b1's
- * commitHeartbeat); consent_grant is POST /v1/consent/grant (H-05c); consent_revoke is POST /v1/consent/revoke (H-07a).
- * self_forget (H-07b) and unfreeze (H-08) are mounted by no route yet; tests drive them through signedBatch.
+ * commitHeartbeat); consent_grant is POST /v1/consent/grant (H-05c); consent_revoke is POST /v1/consent/revoke (H-07a);
+ * self_forget is POST /v1/me/forget and member_remove POST /v1/admin/members/remove (H-07b). unfreeze (H-08) is mounted
+ * by no route yet; tests drive it through signedBatch. self_forget is the one action request_nonce_guard v2 (member
+ * migration 0008) lets through a closed guild (guardRefusal mirrors that).
  */
 export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   invite_member: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
@@ -98,6 +102,12 @@ export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   consent_grant: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
   /** H-07a: turn the signer's own consent group off (the same requirements as the grant; refused while frozen). */
   consent_revoke: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
+  /**
+   * H-07b: an officer or owner removes (forgets) another member of the guild. The rank rules (officers remove plain
+   * members; owners remove officers and members; nobody removes an owner or themselves) are member migration 0008's
+   * audit_member_remove_guard_v1, inside the batch. Refused while frozen or closed.
+   */
+  member_remove: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
 };
 
 export interface SignedParts {
@@ -235,7 +245,7 @@ export function guardCall(signer: Signer, action: SignedAction, now: number): Me
   };
 }
 
-/** RAISE tokens of member migrations 0003 and 0007's triggers → the stable error each one means. */
+/** RAISE tokens of member migrations 0003, 0007 and 0008's triggers → the stable error each one means. */
 const ABORTS: Readonly<Record<string, readonly [number, string]>> = {
   kg_guard_device: [401, "auth_invalid"],
   kg_guard_closed: [403, "guild_closed"],
@@ -253,10 +263,14 @@ const ABORTS: Readonly<Record<string, readonly [number, string]>> = {
   kg_upload_sequence: [401, "auth_replayed"],
   kg_upload_consent: [403, "consent_required"],
   kg_upload_throttle: [429, "upload_throttled"],
+  // H-07b (member migration 0008's audit_member_remove_guard_v1): the officer removal's subject, inside the batch.
+  kg_remove_missing: [404, "member_not_found"],
+  kg_remove_self: [403, "forbidden_self"],
+  kg_remove_rank: [403, "forbidden_role"],
 };
 /** Either replay key of request_nonce: the request hash, or the device's timestamp. */
 const REPLAY = /\bUNIQUE constraint failed: request_nonce\.guild_id, request_nonce\.(?:request_hash|member_id, request_nonce\.device_id, request_nonce\.request_ts)\b/;
-const TOKEN = /\bkg_(?:guard|approve|upload)_[a-z_]+\b/;
+const TOKEN = /\bkg_(?:guard|approve|upload|remove)_[a-z_]+\b/;
 const REFUSAL_SEEN = /\bUNIQUE constraint failed: tombstone\.guild_id, tombstone\.kind, tombstone\.key_hash\b/;
 
 const errorText = (e: unknown): string => (e instanceof Error ? `${e.message}\n${e.cause instanceof Error ? e.cause.message : ""}` : "");
@@ -302,13 +316,15 @@ async function auditFrozenRefusal(deps: Pick<SignerDeps, "tenant" | "clock">, si
 }
 
 /**
- * Pure: the refusal migration 0003's guard would give `action` for this guild status and member row, in the
- * trigger's own order (closed, frozen, pending, status, role), or null when the guard would pass. A missing guild
- * is closed and a missing member is suspended, as in the trigger. (H-05b2: ported from the closed H-05a, 2de0aee.)
+ * Pure: the refusal the request_nonce guard (v2 since member migration 0008) would give `action` for this guild status
+ * and member row, in the trigger's own order (closed, frozen, pending, status, role), or null when the guard would pass.
+ * A missing guild is closed and a missing member is suspended, as in the trigger; a closed guild refuses every action
+ * but self_forget (v2). (H-05b2: ported from the closed H-05a, 2de0aee.)
  */
 export function guardRefusal(guildStatus: unknown, member: { status: unknown; role: unknown } | undefined, action: SignedAction): HttpError | null {
   const r = SIGNED_ACTIONS[action];
-  if (guildStatus !== "active" && guildStatus !== "frozen") return new HttpError(403, "guild_closed");
+  const open = guildStatus === "active" || guildStatus === "frozen" || (guildStatus === "closed" && action === "self_forget");
+  if (!open) return new HttpError(403, "guild_closed");
   if (guildStatus === "frozen" && r.onFreeze !== "allow") return new HttpError(403, "guild_frozen");
   const allowed = r.memberStatuses.split("_");
   if (member?.status === "pending" && !allowed.includes("pending")) return new HttpError(403, "member_pending");

@@ -97,8 +97,11 @@ beforeAll(async () => {
 });
 afterAll(() => d1?.dispose());
 
-/** One measured case per statement, run in this order against guild 0 / member 0 of the seed. */
-function cases(): [QueryName, string, TenantContext, Record<string, unknown>][] {
+/**
+ * One measured case per statement, run in this order against guild 0 / member 0 of the seed. A case may carry a setup
+ * step run just before it (H-07b: the row a forget delete removes), outside the measurement.
+ */
+function cases(): [QueryName, string, TenantContext, Record<string, unknown>, (() => Promise<unknown>)?][] {
   const g = guilds[0];
   if (!g) throw new Error("no seed");
   const G = { guildId: g.guildId };
@@ -107,6 +110,7 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>][] 
   const M1 = { guildId: g.guildId, memberId: g.members[1] ?? "" };
   const M2 = { guildId: g.guildId, memberId: g.members[2] ?? "" };
   const M3 = { guildId: g.guildId, memberId: g.members[3] ?? "" };
+  const M4 = { guildId: g.guildId, memberId: g.members[4] ?? "" };
   const hmac = bytes(32);
   const inv = g.invites[1] ?? { id: "", code: bytes(32) };
   const second = newId();
@@ -191,6 +195,21 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>][] 
     ["memberDiscordLinked", "me: a 0/1 count of the member's stored Discord ID (linked)", M, {}],
     ["memberListStatus", "matrix: the guild's active members (reads each member row of guild 0, the 5 seeded and those earlier cases added)", G, { status: "active", limit: 1000 }],
     ["sectionMatrixGuild", "matrix: the guild's live, covered sections, every kind", G, { limit: 1000 }],
+    // H-07b (appended; no deterministic bytes drawn, so every later measurement keeps its keys): the full-member forget's
+    // deletes, in memberForgetCalls' order. Member 4's seeded rows (1 section, 1 consent, 2 contact opt-ins, 1 device, the
+    // member row) and a pairing code set up just before its case; the invites and audit rows of member 0 (the seeded
+    // invite creator and audit actor) and of the member who redeemed an invite above; member 0's replay rows.
+    ["sectionForget", "forget: the member's sections (1)", M4, {}],
+    ["consentForget", "forget: the member's consents (1; 0002's delete trigger finds no section left)", M4, {}],
+    ["contactForget", "forget: the member's contact opt-ins (2)", M4, {}],
+    ["pairingForget", "forget: the member's pairing code (1, set up just before)", M4, {}, () => db.query(M4, "pairingPut", { code_hash: new Uint8Array(32).fill(13), expires_at: T0 + 100 + 10 * 60_000 })],
+    ["inviteForgetRedeemer", "forget: the invite the member redeemed (1; guild-scoped, no index on redeemed_by: reads the guild's invites)", G, { redeemed_by: fresh.memberId }],
+    ["inviteForgetCreator", "forget: the invites the member created (guild-scoped, no index on created_by: reads the guild's invites)", G, { created_by: M.memberId }],
+    ["auditForgetSubject", "forget: audit rows naming the member as subject (2 of the guild's; no index on the subject: reads the guild's audit rows)", G, { subject_member_id: M4.memberId }],
+    ["auditForgetActor", "forget: audit rows naming the member as actor (the rest of the seed's; no index on the actor: reads the guild's audit rows)", G, { actor_member_id: M.memberId }],
+    ["requestNonceForget", "forget: the member's replay rows, live or expired", M, {}],
+    ["deviceForget", "forget: the member's devices (1)", M4, {}],
+    ["memberForget", "forget: the member row, last (its children already gone)", M4, {}],
   ];
 }
 
@@ -201,8 +220,9 @@ describe("budget rows", () => {
 
   it("matches docs/budget-rows.json", { timeout: 900_000 }, async () => {
     const statements: Record<string, { case: string; rows_read: number; rows_written: number }> = {};
-    for (const [name, what, ctx, params] of cases()) {
+    for (const [name, what, ctx, params, before] of cases()) {
       nowMs = T0 + 100;
+      await before?.();
       const r = await db.query(ctx, name, params as never);
       // H-05b1: the upload claim is never stored, so its clear deletes nothing by design.
       expect([name, r.changes > 0 || r.rows.length > 0 || name === "uploadClaimClear"]).toEqual([name, true]);

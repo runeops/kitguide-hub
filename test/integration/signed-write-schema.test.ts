@@ -2,6 +2,8 @@
 // INSERT OR IGNORE), and each trigger is switched off by its versioned guard_policy row, never by DROP
 // (Kitguide Lead ruling 2026-12-03 #2). The v2 procedure (docs/adr/0001 Consequences) is exercised here: add the
 // successor row enabled, then disable v1; the last enabled version of a policy cannot be disabled or deleted.
+// H-07b: member migration 0008 runs that procedure for real on request_nonce_guard (v2: a closed guild lets
+// self_forget through) and adds audit_member_remove_guard_v1 (remove_needs_rank); both are pinned below.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -14,6 +16,7 @@ import { ROOT } from "../helpers.ts";
 
 const T0 = 1_800_000_000_000;
 const SQL_0003 = readFileSync(join(ROOT, "migrations/members/0003_signed_writes.sql"), "utf8");
+const SQL_0008 = readFileSync(join(ROOT, "migrations/members/0008_forget_guard_v2.sql"), "utf8");
 const TRIGGERS = [
   { name: "audit_member_approve_needs_pending_v1", tbl_name: "audit", policy: "approve_needs_pending" },
   { name: "guard_policy_keep_enabled_v1", tbl_name: "guard_policy", policy: "guard_policy_rules" },
@@ -59,17 +62,19 @@ describe("member migration 0003", () => {
     expect(lintMigration("0003_signed_writes.sql", SQL_0003)).toEqual([]); // no DROP outside comments
   });
 
-  it("has the four documented triggers, each gated on an enabled version-1 policy row", async () => {
+  it("has the four documented triggers, each gated on a version-1 policy row", async () => {
     // 0002's consent triggers, 0004's oauth_state trigger (test/integration/oauth-start-schema.test.ts) and 0005's
-    // three (test/integration/oauth-callback-schema.test.ts), 0006's pair_claim guard (test/integration/pair.test.ts) and
-    // 0007's four (test/integration/upload-transaction.test.ts) aside.
-    const r = (await d1.members.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name NOT IN ('consent', 'oauth_state', 'attempt', 'pairing', 'pair_claim', 'upload_claim') AND name NOT IN ('audit_invite_redeem_guard_v1', 'device_upload_sequence_v1', 'member_upload_throttle_v1', 'member_slot_refresh_v1') ORDER BY name").all<{ name: string; tbl_name: string; sql: string }>()).results;
+    // three (test/integration/oauth-callback-schema.test.ts), 0006's pair_claim guard (test/integration/pair.test.ts),
+    // 0007's four (test/integration/upload-transaction.test.ts) and 0008's two (below) aside.
+    const r = (await d1.members.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name NOT IN ('consent', 'oauth_state', 'attempt', 'pairing', 'pair_claim', 'upload_claim') AND name NOT IN ('audit_invite_redeem_guard_v1', 'device_upload_sequence_v1', 'member_upload_throttle_v1', 'member_slot_refresh_v1', 'request_nonce_guard_v2', 'audit_member_remove_guard_v1') ORDER BY name").all<{ name: string; tbl_name: string; sql: string }>()).results;
     expect(r.map(({ name, tbl_name }) => ({ name, tbl_name }))).toEqual(TRIGGERS.map(({ name, tbl_name }) => ({ name, tbl_name })));
     for (const t of TRIGGERS) {
       const sql = r.find((x) => x.name === t.name)?.sql ?? "";
       expect(sql).toContain(`WHEN EXISTS (SELECT 1 FROM guard_policy WHERE policy = '${t.policy}' AND version = 1 AND state = 'enabled')`.replace("WHEN EXISTS", t.policy === "approve_needs_pending" ? "AND EXISTS" : "WHEN EXISTS"));
     }
-    expect(await policies()).toEqual(GUARD_POLICIES.map((policy) => ({ policy, version: 1, state: "enabled" })).sort((a, b) => a.policy.localeCompare(b.policy)));
+    // Every family's v1 is enabled but request_nonce_guard's, which member migration 0008 replaced by its v2.
+    const head = [...GUARD_POLICIES.map((policy) => ({ policy, version: 1, state: policy === "request_nonce_guard" ? "disabled" : "enabled" })), { policy: "request_nonce_guard", version: 2, state: "enabled" }];
+    expect(await policies()).toEqual(head.sort((a, b) => a.policy.localeCompare(b.policy) || a.version - b.version));
   });
 
   it("the guard reads its requirements from the row: it hard-codes no member or guild status but 'closed'", () => {
@@ -89,15 +94,103 @@ describe("member migration 0003", () => {
   });
 });
 
+describe("member migration 0008 (H-07b)", () => {
+  const trigger = (sql: string, name: string) => new RegExp(`CREATE TRIGGER IF NOT EXISTS ${name}[\\s\\S]*?\\nEND;`).exec(sql)?.[0] ?? "";
+  const body = (t: string) => t.slice(t.indexOf("BEGIN"));
+  const guardRow = (action: string, minRole: string, statuses: string, onFreeze: string, device = dev2, member = m2) =>
+    sqlError(d1.members, "INSERT INTO request_nonce (guild_id, member_id, device_id, request_hash, request_ts, action, min_role, member_statuses, on_freeze, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", g, member, device, bytes(32), ++ts, action, minRole, statuses, onFreeze, T0, T0 + 900_000);
+  const m2 = newId();
+  const dev2 = newId();
+  const setGuild = (status: string) => d1.members.prepare("UPDATE guild SET status = ? WHERE guild_id = ?").bind(status, g).run();
+  beforeEach(async () => {
+    await d1.members.prepare("INSERT INTO member (guild_id, member_id, role, status, created_at, updated_at) VALUES (?, ?, 'member', 'suspended', ?, ?)").bind(g, m2, T0, T0).run();
+    await d1.members.prepare("INSERT INTO device (guild_id, member_id, device_id, key_alg, public_key, created_at) VALUES (?, ?, ?, 'ed25519', ?, ?)").bind(g, m2, dev2, bytes(32), T0).run();
+  });
+
+  it("forward-only and re-runnable: IF NOT EXISTS triggers, INSERT OR IGNORE policy rows and ADR 0001's guard switch; no DROP; re-running changes nothing", async () => {
+    const stmts = splitSql(SQL_0008);
+    for (const stmt of stmts) expect(stmt).toMatch(/^(CREATE TRIGGER IF NOT EXISTS |INSERT OR IGNORE INTO guard_policy |UPDATE guard_policy SET state = 'disabled' WHERE policy = 'request_nonce_guard' AND version = 1;?$)/);
+    expect(lintMigration("0008_forget_guard_v2.sql", SQL_0008)).toEqual([]);
+    expect(stmts.join("\n")).not.toMatch(/\bDROP\b/);
+    // ADR 0001's order: the v2 trigger, then its row enabled, then v1's row disabled.
+    const at = (re: RegExp) => stmts.findIndex((x) => re.test(x));
+    expect(at(/request_nonce_guard_v2/)).toBeLessThan(at(/VALUES\s+\('request_nonce_guard', 2, 'enabled'\)/));
+    expect(at(/VALUES\s+\('request_nonce_guard', 2, 'enabled'\)/)).toBeLessThan(at(/^UPDATE guard_policy/));
+    const before = [await schemaOf(d1.members), await policies()];
+    for (const stmt of stmts) expect([stmt.slice(0, 60), await sqlError(d1.members, stmt)]).toEqual([stmt.slice(0, 60), null]);
+    expect([await schemaOf(d1.members), await policies()]).toEqual(before);
+  });
+
+  it("request_nonce_guard v2 is v1 with one change: a closed guild lets self_forget through; v1 stays in the schema, inert", async () => {
+    const v1 = trigger(SQL_0003, "request_nonce_guard_v1");
+    const v2 = trigger(SQL_0008, "request_nonce_guard_v2");
+    expect(v2).toContain("WHEN EXISTS (SELECT 1 FROM guard_policy WHERE policy = 'request_nonce_guard' AND version = 2 AND state = 'enabled')");
+    const closedV1 = "guild.status IN ('active', 'frozen'));";
+    const closedV2 = "(guild.status IN ('active', 'frozen') OR (guild.status = 'closed' AND NEW.action = 'self_forget')));";
+    expect(body(v1)).toContain(closedV1);
+    expect(body(v2).replace(closedV2, closedV1)).toBe(body(v1));
+    const names = (await d1.members.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'request_nonce' ORDER BY name").all<{ name: string }>()).results.map((r) => r.name);
+    expect(names).toEqual(["request_nonce_guard_v1", "request_nonce_guard_v2"]);
+  });
+
+  it("v2 on the row: closed refuses every action but self_forget; frozen refuses all but on_freeze = allow; device, status and role checks unchanged", async () => {
+    // m2: a suspended plain member with a live device.
+    expect(await guardRow("self_forget", "member", "active_pending_suspended", "allow")).toBeNull();
+    expect(await guardRow("consent_grant", "member", "active", "refuse")).toMatch(/kg_guard_status/);
+    await setGuild("frozen");
+    expect(await guardRow("self_forget", "member", "active_pending_suspended", "allow")).toBeNull();
+    expect(await guardRow("unfreeze", "officer", "active_pending_suspended", "allow")).toMatch(/kg_guard_role/);
+    expect(await guardRow("upload", "member", "active_pending_suspended", "refuse")).toMatch(/kg_guard_frozen/);
+    await setGuild("closed");
+    expect(await guardRow("self_forget", "member", "active_pending_suspended", "allow")).toBeNull();
+    for (const action of ["unfreeze", "upload", "consent_revoke", "member_remove", "invite_member"]) expect([action, await guardRow(action, "member", "active_pending_suspended", "allow")]).toEqual([action, expect.stringMatching(/kg_guard_closed/)]);
+    // The device check still comes first, closed guild or not.
+    expect(await guardRow("self_forget", "member", "active_pending_suspended", "allow", dev, m)).toMatch(/kg_guard_device/);
+    // A self_forget row of a plain member with a pending-excluding status set is still refused by status, closed or not.
+    expect(await guardRow("self_forget", "member", "active", "allow")).toMatch(/kg_guard_status/);
+  });
+
+  it("audit_member_remove_guard_v1: gated on remove_needs_rank v1; missing, self and rank refusals; switched off by the v2 procedure", async () => {
+    const t = (await d1.members.prepare("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name = 'audit_member_remove_guard_v1'").all<{ tbl_name: string; sql: string }>()).results[0];
+    expect(t?.tbl_name).toBe("audit");
+    expect(t?.sql).toContain("WHEN NEW.action = 'member_remove' AND EXISTS (SELECT 1 FROM guard_policy WHERE policy = 'remove_needs_rank' AND version = 1 AND state = 'enabled')");
+    const owner = newId();
+    await d1.members.prepare("INSERT INTO member (guild_id, member_id, role, status, created_at, updated_at) VALUES (?, ?, 'owner', 'active', ?, ?)").bind(g, owner, T0, T0).run();
+    const remove = (actor: string | null, subject: string | null) => sqlError(d1.members, "INSERT INTO audit (guild_id, at, actor_member_id, action, subject_member_id) VALUES (?, ?, ?, 'member_remove', ?)", g, T0, actor, subject);
+    // m: an active officer; pending: an active plain member (despite its name); m2: a suspended plain member.
+    expect(await remove(m, newId())).toMatch(/kg_remove_missing/);
+    expect(await remove(m, null)).toMatch(/kg_remove_missing/);
+    expect(await remove(m, m)).toMatch(/kg_remove_self/);
+    expect(await remove(null, m2)).toMatch(/kg_remove_self/);
+    expect(await remove(owner, owner)).toMatch(/kg_remove_self/);
+    expect(await remove(m, owner)).toMatch(/kg_remove_rank/); // nobody removes an owner
+    expect(await remove(pending, m2)).toMatch(/kg_remove_rank/); // a plain member removes nobody
+    expect(await remove(m, m2)).toBeNull(); // an officer removes a plain member (any status)
+    expect(await remove(owner, m)).toBeNull(); // an owner removes an officer
+    const officer2 = newId();
+    await d1.members.prepare("INSERT INTO member (guild_id, member_id, role, status, created_at, updated_at) VALUES (?, ?, 'officer', 'active', ?, ?)").bind(g, officer2, T0, T0).run();
+    expect(await remove(m, officer2)).toMatch(/kg_remove_rank/); // an officer never removes an officer
+    // Another guild's member is missing here.
+    const g2 = newId();
+    const other = newId();
+    await d1.members.prepare("INSERT INTO guild (guild_id, status, created_at) VALUES (?, 'active', ?)").bind(g2, T0).run();
+    await d1.members.prepare("INSERT INTO member (guild_id, member_id, role, status, created_at, updated_at) VALUES (?, ?, 'member', 'active', ?, ?)").bind(g2, other, T0, T0).run();
+    expect(await remove(owner, other)).toMatch(/kg_remove_missing/);
+    expect(await addPolicy("remove_needs_rank", 2)).toBeNull();
+    expect(await setPolicy("remove_needs_rank", 1, "disabled")).toBeNull();
+    expect(await remove(m, owner)).toBeNull();
+  });
+});
+
 describe("replacing a trigger without DROP (guard_policy)", () => {
-  it("request_nonce_guard: v1 is on; add v2, disable v1 → the v1 trigger stops firing", async () => {
-    expect(await nonceByRevokedDevice()).toMatch(/kg_guard_device/);
-    expect(await setPolicy("request_nonce_guard", 1, "disabled")).toMatch(/kg_policy_keep/); // last enabled version
-    expect(await addPolicy("request_nonce_guard", 2)).toBeNull();
-    expect(await setPolicy("request_nonce_guard", 1, "disabled")).toBeNull();
-    expect(await nonceByRevokedDevice()).toBeNull(); // v1 is off (a real v2 migration ships its own v2 trigger)
+  it("request_nonce_guard: v2 is on (member migration 0008); add v3, disable v2 → no guard version fires; v1 back on → it fires again", async () => {
+    expect(await nonceByRevokedDevice()).toMatch(/kg_guard_device/); // v2
+    expect(await setPolicy("request_nonce_guard", 2, "disabled")).toMatch(/kg_policy_keep/); // last enabled version
+    expect(await addPolicy("request_nonce_guard", 3)).toBeNull();
+    expect(await setPolicy("request_nonce_guard", 2, "disabled")).toBeNull();
+    expect(await nonceByRevokedDevice()).toBeNull(); // v1 and v2 off (a real v3 migration ships its own v3 trigger)
     expect(await setPolicy("request_nonce_guard", 1, "enabled")).toBeNull();
-    expect(await nonceByRevokedDevice()).toMatch(/kg_guard_device/);
+    expect(await nonceByRevokedDevice()).toMatch(/kg_guard_device/); // v1, inert since 0008, still works when switched on
   });
 
   it("approve_needs_pending: add v2, disable v1 → the v1 trigger stops firing", async () => {
@@ -117,10 +210,11 @@ describe("replacing a trigger without DROP (guard_policy)", () => {
 
   it("policy rows cannot be deleted, renamed or renumbered", async () => {
     expect(await sqlError(d1.members, "DELETE FROM guard_policy WHERE policy = 'request_nonce_guard'")).toMatch(/kg_policy_keep/);
-    expect(await addPolicy("request_nonce_guard", 2)).toBeNull();
-    expect(await sqlError(d1.members, "UPDATE guard_policy SET policy = 'approve_needs_pending' WHERE policy = 'request_nonce_guard' AND version = 2")).toMatch(/kg_policy_keep|UNIQUE/);
-    expect(await sqlError(d1.members, "UPDATE guard_policy SET version = 3 WHERE policy = 'request_nonce_guard' AND version = 2")).toMatch(/kg_policy_keep/);
-    expect(await policies()).toContainEqual({ policy: "request_nonce_guard", version: 1, state: "enabled" });
+    expect(await addPolicy("request_nonce_guard", 3)).toBeNull();
+    expect(await sqlError(d1.members, "UPDATE guard_policy SET policy = 'approve_needs_pending' WHERE policy = 'request_nonce_guard' AND version = 3")).toMatch(/kg_policy_keep|UNIQUE/);
+    expect(await sqlError(d1.members, "UPDATE guard_policy SET version = 4 WHERE policy = 'request_nonce_guard' AND version = 3")).toMatch(/kg_policy_keep/);
+    expect(await policies()).toContainEqual({ policy: "request_nonce_guard", version: 1, state: "disabled" });
+    expect(await policies()).toContainEqual({ policy: "request_nonce_guard", version: 2, state: "enabled" });
   });
 });
 

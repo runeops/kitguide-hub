@@ -1,4 +1,4 @@
-// Worker entry (H-01; H-04b mounts the signed /v1 routes (H-05b2 adds the upload, H-05c the consent grant and the heartbeat, H-07a the consent revoke), H-04c the OAuth start routes, H-04d the OAuth callback, H-06a GET /v1/me, H-06b GET /v1/guild/addons). Router, security
+// Worker entry (H-01; H-04b mounts the signed /v1 routes (H-05b2 adds the upload, H-05c the consent grant and the heartbeat, H-07a the consent revoke, H-07b the forget routes), H-04c the OAuth start routes, H-04d the OAuth callback, H-06a GET /v1/me, H-06b GET /v1/guild/addons). Router, security
 // headers, JSON error shape. /health and /discord/interactions read no env, secrets or clock. A /v1 route gets its
 // dependencies from `deps.hub()`, built only when one is hit: the members binding (and, H-07a, the forget_log binding
 // when present), the one real clock and the one outbound fetch (src/runtime.ts), the keys and the Discord IdP; a
@@ -18,6 +18,7 @@ import { approveMember, createInvite } from "./routes/admin.ts";
 import { grantConsent, revokeConsent } from "./routes/consent.ts";
 import type { HubDeps, HubRoute } from "./routes/deps.ts";
 import { startEnroll, startLogin } from "./routes/enroll.ts";
+import { forgetMe, removeMember } from "./routes/forget.ts";
 import { oauthCallback } from "./routes/oauth-callback.ts";
 import { deviceMe } from "./routes/devices-me.ts";
 import { postHeartbeat } from "./routes/heartbeat.ts";
@@ -51,6 +52,13 @@ export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>
   "/v1/heartbeat": ["POST", postHeartbeat],
   /** H-07a: turn the signer's own consent group off (its sections go with it), bracketed by forget_log requested / completed (option B). */
   "/v1/consent/revoke": ["POST", revokeConsent],
+  /**
+   * H-07b: leave and forget me (self_forget): the signer's full-member forget, after forget_log requested then
+   * completed (option B, full-member order); allowed in active, frozen and closed guilds (request_nonce guard v2).
+   */
+  "/v1/me/forget": ["POST", forgetMe],
+  /** H-07b: an officer or owner removes (forgets) another member of the guild (member_remove), the same cycle. */
+  "/v1/admin/members/remove": ["POST", removeMember],
 };
 
 /**
@@ -134,7 +142,8 @@ export type IdpFactory = (cfg: DiscordConfig) => DiscordIdP;
  * are validated when a route first asks for the IdP, so the signed routes do not need them. `limits` is the
  * limiter's (H-04e1): LIMITS unless a test passes smaller ones; the Worker passes LIMITS (workerHubDeps). The
  * `forget_log` binding (H-07a) is passed through when present and is not required here: POST /v1/consent/revoke
- * answers 503 hub_not_configured without it, before any read or write.
+ * (and, H-07b, POST /v1/me/forget and POST /v1/admin/members/remove) answers 503 hub_not_configured without it, before
+ * any read or write.
  */
 export async function hubDeps(env: Env | undefined, clock: Clock, makeIdp: IdpFactory, limits: Limits = LIMITS): Promise<HubDeps> {
   if (!env?.members) throw new ConfigError("members binding");

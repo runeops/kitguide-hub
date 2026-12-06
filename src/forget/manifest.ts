@@ -66,7 +66,7 @@ export const FORGET_MANIFEST = {
     action: "keep_hashed",
     memberKeys: [],
     discordColumns: [],
-    note: "Hashed keys only. Forget adds a member tombstone to block stale uploads; expired rows are trimmed here (H-07), never in forget_log. H-04b adds refused_request rows (a keyed hash of a signed request refused under a freeze, so its audit row is written once; H-05b1 ruling F4, extended to uploads in H-05b2: a refused heartbeat's or upload's row is instead a keyed hash of its device and 15-minute window index, shared by both, expiring when the window ends, so they are audited once per device per window). H-04d fixup 2 adds budget_lockout rows (a plain digest of the day budget's bucket and UTC day, so the guild's start_budget_exhausted audit row is written once a day; no member, client or request data).",
+    note: "Hashed keys only. H-07b: a full-member forget adds one member tombstone (a keyed hash of the member id, lookup domain member-tombstone; created at the forget, expiring RETENTION_MS (30 days) later), its one residue; a stale upload from the forgotten member's device is refused because the device row is gone (401 auth_invalid). Expired rows are trimmed here (H-07c), never in forget_log. H-04b adds refused_request rows (a keyed hash of a signed request refused under a freeze, so its audit row is written once; H-05b1 ruling F4, extended to uploads in H-05b2: a refused heartbeat's or upload's row is instead a keyed hash of its device and 15-minute window index, shared by both, expiring when the window ends, so they are audited once per device per window). H-04d fixup 2 adds budget_lockout rows (a plain digest of the day budget's bucket and UTC day, so the guild's start_budget_exhausted audit row is written once a day; no member, client or request data).",
   },
   guard_policy: {
     action: "no_member_data",
@@ -120,7 +120,7 @@ export const FORGET_MANIFEST = {
     action: "delete_rows",
     memberKeys: ["actor_member_id", "subject_member_id"],
     discordColumns: [],
-    note: "Audit rows naming the member as actor or subject. Rows with neither (H-04d fixup 2's start_budget_exhausted: the action, guild and time only) hold no member data and stay.",
+    note: "Audit rows naming the member as actor or subject. Rows with neither (H-04d fixup 2's start_budget_exhausted; H-07b's forget_complete: the action, guild and time only) hold no member data and stay.",
   },
 } as const satisfies Record<string, ForgetTable>;
 

@@ -70,6 +70,8 @@ export const AUDIENCES = ["guild"] as const;
 /**
  * What a tombstone blocks. refused_request (H-04b): a second refusal audit for the same signed request.
  * budget_lockout (H-04d fixup 2): a second start_budget_exhausted audit for the same guild, budget and UTC day.
+ * member (H-07b): the one residue of a full-member forget, a keyed hash of the forgotten member id (lookupHash domain
+ * "member-tombstone", never the raw id), created at the forget's clock reading and expiring RETENTION_MS later.
  */
 export const TOMBSTONE_KINDS = ["member", "device", "invite", "refused_request", "budget_lockout"] as const;
 /** Audit actions. No bodies, no Discord IDs: the action name, actor, subject and time only. */
@@ -99,18 +101,26 @@ export const AUDIT_ACTIONS = [
   "device_pair",
   /** H-04e: the guild's daily pair budget refused a pair (no actor, no subject; once per UTC day). */
   "pair_budget_exhausted",
+  /**
+   * H-07b: the officer-removal guard carrier (member migration 0008's audit_member_remove_guard_v1). It names the
+   * subject, so the same removal batch deletes it with the subject's other audit rows: it never outlives the batch.
+   */
+  "member_remove",
 ] as const;
 /**
  * Signed-write action kinds (H-04b; request_nonce.action, a code_enum: a new kind needs no migration). Their guard
- * requirements live in src/auth/device-key.ts SIGNED_ACTIONS. self_forget (H-07b) and unfreeze (H-08) have no route
- * yet. upload is POST /v1/upload (H-05b2), heartbeat POST /v1/heartbeat and consent_grant POST /v1/consent/grant (H-05c),
- * consent_revoke POST /v1/consent/revoke (H-07a).
+ * requirements live in src/auth/device-key.ts SIGNED_ACTIONS. unfreeze (H-08) has no route yet. upload is POST
+ * /v1/upload (H-05b2), heartbeat POST /v1/heartbeat and consent_grant POST /v1/consent/grant (H-05c), consent_revoke POST
+ * /v1/consent/revoke (H-07a), self_forget POST /v1/me/forget and member_remove POST /v1/admin/members/remove (H-07b).
  */
-export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat", "consent_grant", "consent_revoke"] as const;
+export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat", "consent_grant", "consent_revoke", "member_remove"] as const;
 /** Allowed signer statuses for a signed write (request_nonce.member_statuses): statuses joined by "_". */
 export const MEMBER_STATUS_SETS = ["active", "active_pending_suspended", "active_pending"] as const;
-/** guard_policy rows (member migrations 0003 to 0007): one per trigger family, versioned. */
-export const GUARD_POLICIES = ["guard_policy_rules", "request_nonce_guard", "approve_needs_pending", "oauth_state_guard", "invite_redeem_guard", "pairing_guard", "pair_claim_guard", "upload_claim_guard", "upload_sequence", "upload_throttle", "upload_slot_refresh"] as const;
+/**
+ * guard_policy families (member migrations 0003 to 0008): one per trigger family, versioned. H-07b (0008) adds
+ * remove_needs_rank (v1) and request_nonce_guard's version 2 (v1 disabled).
+ */
+export const GUARD_POLICIES = ["guard_policy_rules", "request_nonce_guard", "approve_needs_pending", "oauth_state_guard", "invite_redeem_guard", "pairing_guard", "pair_claim_guard", "upload_claim_guard", "upload_sequence", "upload_throttle", "upload_slot_refresh", "remove_needs_rank"] as const;
 /**
  * Attempt-limiter buckets (H-04c; attempt_counter.bucket since H-04d): failed invite codes, and every OAuth start;
  * "oauth_day" (H-04d fixup 2) holds the oauth bucket's UTC-day budget counters (a bucket of its own, so a day row

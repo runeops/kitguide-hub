@@ -26,7 +26,8 @@ export interface HubDeps {
   readonly limits: Limits;
   /**
    * H-07a: the forget_log D1 (src/forget/log.ts appendForgetEvent is its only writer), when the binding is present.
-   * Not every route needs it, so hubDeps does not require it; a route that appends (POST /v1/consent/revoke) throws
+   * Not every route needs it, so hubDeps does not require it; a route that appends (POST /v1/consent/revoke; H-07b
+   * POST /v1/me/forget and POST /v1/admin/members/remove) throws
    * ConfigError (503 hub_not_configured) before any read or write when it is missing.
    */
   readonly forgetLog?: D1Database;

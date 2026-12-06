@@ -64,6 +64,12 @@
 // [contactList, memberDiscordLinked] (a 0/1 count, never the Discord columns themselves).
 // Guild addon matrix (H-06b; src/routes/read.ts, GET /v1/guild/addons): SELECTs only, no batch [deviceFind, guildGet,
 // memberGet, memberListStatus, sectionMatrixGuild], the last two guild-scoped to the verified signer's guild.
+// Full-member forget (H-07b; src/routes/forget.ts POST /v1/me/forget and POST /v1/admin/members/remove, both through
+// src/forget/member.ts memberForgetCalls): the *Forget statements below delete every row that names the forgotten
+// member in any member key of a FORGET_MANIFEST delete_rows table, inside the one signedBatch, always in the signer's
+// guild. Member-keyed tables are member-scoped to the forgotten member (the batch context, or the subject of an
+// officer removal); invite (created_by, redeemed_by) and audit (actor, subject) bind the forgotten member's id as an
+// ordinary id param in a guild-scoped statement. The member row goes last, with its Discord columns (D-025).
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member";
@@ -522,6 +528,70 @@ export const QUERIES = {
     scope: "guild",
     sql: "SELECT at, actor_member_id, action, subject_member_id FROM audit WHERE guild_id = ? ORDER BY at DESC LIMIT ?",
     binds: ["guild_id", "limit"],
+  },
+
+  // ---- H-07b: full-member forget (src/forget/member.ts memberForgetCalls; one statement per manifest member key) ----
+  /** The member's shared sections (also dropped by consent's delete trigger and the member's CASCADE; explicit here). */
+  sectionForget: {
+    scope: "member",
+    sql: "DELETE FROM section WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  consentForget: {
+    scope: "member",
+    sql: "DELETE FROM consent WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  contactForget: {
+    scope: "member",
+    sql: "DELETE FROM contact_consent WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  pairingForget: {
+    scope: "member",
+    sql: "DELETE FROM pairing WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  /** Invites the member created (live ones die with them). */
+  inviteForgetCreator: {
+    scope: "guild",
+    sql: "DELETE FROM invite WHERE guild_id = ? AND created_by = ?",
+    binds: ["guild_id", "created_by"],
+  },
+  /** The invite the member redeemed. */
+  inviteForgetRedeemer: {
+    scope: "guild",
+    sql: "DELETE FROM invite WHERE guild_id = ? AND redeemed_by = ?",
+    binds: ["guild_id", "redeemed_by"],
+  },
+  /** Audit rows naming the member as actor. Reads the guild's audit rows (no index on the actor; forget is rare). */
+  auditForgetActor: {
+    scope: "guild",
+    sql: "DELETE FROM audit WHERE guild_id = ? AND actor_member_id = ?",
+    binds: ["guild_id", "actor_member_id"],
+  },
+  /** Audit rows naming the member as subject (an officer removal's member_remove carrier row included). */
+  auditForgetSubject: {
+    scope: "guild",
+    sql: "DELETE FROM audit WHERE guild_id = ? AND subject_member_id = ?",
+    binds: ["guild_id", "subject_member_id"],
+  },
+  /** Every replay row of the member, live or expired (a self-forget's own guard row included: its device goes too). */
+  requestNonceForget: {
+    scope: "member",
+    sql: "DELETE FROM request_nonce WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  deviceForget: {
+    scope: "member",
+    sql: "DELETE FROM device WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  /** Last: the member row, and with it the encrypted Discord ID, its lookup and login hashes and the linked-role token. */
+  memberForget: {
+    scope: "member",
+    sql: "DELETE FROM member WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
   },
 } as const satisfies Record<string, Statement>;
 
