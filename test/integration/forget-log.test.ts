@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { applyMigrations, MIGRATION_DIRS } from "../../scripts/apply-migrations.mjs";
 import * as log from "../../src/forget/log.ts";
-import { ORPHAN_GRACE_MS, planCycles, RESTORE_GRACE_MS, summaryEvents, type PlanEvent } from "../../src/forget/replay.ts";
+import { assertCompletedNotBeforeRequest, healAt, ORPHAN_GRACE_MS, planCycles, RESTORE_GRACE_MS, summaryEvents, type PlanEvent } from "../../src/forget/replay.ts";
 import { fakeSnowflake } from "../fake-discord.ts";
 import { bytes, localD1s, newId, sqlError, type LocalD1s } from "../helpers-d1.ts";
 import { tempDir } from "../helpers.ts";
@@ -246,7 +246,7 @@ describe("memberCycleSummary (H-07c, Fable round 3 re-plan Medium (ii)): one SEL
     }
   });
 
-  it("property: planCycles on the summary equals planCycles on the full history, over random histories (NULL and keyed groups, out-of-order times, interleaved replayed/verified, other guilds), at the cron's grace and at restore-replay's zero grace", { timeout: 60_000 }, async () => {
+  it("property: planCycles on the summary equals planCycles on the full history, over random histories (NULL and keyed groups, out-of-order times, interleaved replayed/verified, other guilds), at the cron's grace and at restore-replay's zero grace; at both, no orphan is due before its own time and a heal's completed is never older than its requested", { timeout: 60_000 }, async () => {
     // A seeded generator, so a failure names a reproducible history.
     let seed = 0x5eed_07c;
     const rand = (n: number) => {
@@ -284,7 +284,17 @@ describe("memberCycleSummary (H-07c, Fable round 3 re-plan Medium (ii)): one SEL
         // Both graces: the cron's 15 minutes and restore-replay's zero (H-07d, only while the hub is closed).
         for (const now of [base - 30 * MIN, base, base + 5 * MIN, base + 21 * MIN, base + 60 * MIN]) {
           for (const grace of [ORPHAN_GRACE_MS, RESTORE_GRACE_MS]) {
-            expect(planCycles(synthetic, now, grace), `round ${String(round)}, grace ${String(grace)}`).toEqual(planCycles(history, now, grace));
+            const plans = planCycles(history, now, grace);
+            expect(planCycles(synthetic, now, grace), `round ${String(round)}, grace ${String(grace)}`).toEqual(plans);
+            // H-07d review 1 High (Lead ruling 2026-12-06 3:30 PM CT): zero grace never pulls a future-stamped request
+            // forward, and the heal's completed is never older than the request it finishes.
+            for (const p of plans) {
+              expect(p.youngOrphan, `round ${String(round)}`).toBe(p.requestedAt !== null && !p.healOrphan);
+              if (!p.healOrphan || p.requestedAt === null) continue;
+              expect(p.requestedAt, `round ${String(round)}, grace ${String(grace)}`).toBeLessThanOrEqual(now);
+              expect(healAt(now, p.requestedAt)).toBeGreaterThanOrEqual(p.requestedAt);
+              expect(() => { assertCompletedNotBeforeRequest(healAt(now, p.requestedAt ?? 0), p.requestedAt ?? 0); }).not.toThrow();
+            }
           }
         }
       }

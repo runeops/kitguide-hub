@@ -19,7 +19,10 @@
 //       - RESTORE_GRACE_MS (0; Kitguide Lead ruling 2026-12-06 5:38 AM CT, option A, confirmed 2:38 PM CT, H-07d):
 //         operator restore-replay and the reopen check only, and only when the operator states the hub is closed
 //         (HUB_CLOSED). Closed means no request reaches the Worker: then no forget can be in flight, so every orphan is
-//         applied at once, whatever its age. A guild status of `closed` is not enough: guard v2 still admits
+//         applied at once, whatever its age, once its own time has come. Zero grace removes only the 15-minute delay:
+//         it never pulls a future-stamped request forward (Kitguide Lead ruling 2026-12-06 3:30 PM CT on H-07d review 1
+//         High). An orphan is due only when requested.at <= now; one stamped ahead of the run's clock is left alone
+//         (a young orphan) until its own time. A guild status of `closed` is not enough: guard v2 still admits
 //         `self_forget` in a closed guild, so replay never reads guild status as this signal. replayGuild refuses zero
 //         grace without HUB_CLOSED, and with any of the cron's options (budget, resume, purge).
 //     Applying an orphan errs toward forgetting (Kitguide Lead option B, 2026-12-06; H-07b High ruling): the member, or
@@ -45,7 +48,10 @@
 //     verify it and does not heal it, and the newer grant stands. (That batch's audit row still lands; see the leftover
 //     note in docs/adr/0001-d1-schema-and-local-d1.md.)
 //   * Heal: after an orphan cycle is applied (or its target is already gone: the group was off, the consent row
-//     absent), replay appends one `completed` for it (a new receipt id, consent_group as the cycle's). Never for an
+//     absent), replay appends one `completed` for it (a new receipt id, consent_group as the cycle's), stamped
+//     healAt(now, requested.at) = max(the run's time, the `requested` time): a `completed` is never older than its
+//     `requested` (assertCompletedNotBeforeRequest refuses one that would be, before the append), so a later restore
+//     that brings back a grant older than the request still finds the completed revoke newer. Never for an
 //     orphan left alone, never for a cycle that already has its `completed`, so applying a completed cycle again is a
 //     no-op heal that appends nothing. That is replay's only forget_log write: it never UPDATEs or DELETEs forget_log
 //     (append-only; the database refuses both), and it never writes `replayed` or `verified`, so the routes' latest-event
@@ -89,7 +95,7 @@
 // hub is closed (HUB_CLOSED) and the 15-minute grace otherwise. The hub reopens only when canReopen is true:
 // reopenCheck, a dry run with the same grace that applies nothing, finds every forget applied and verified and no
 // orphan left alone (docs/restore-policy.md). With the hub closed, a young orphan is applied in the same restore-replay
-// run; stated reachable, it keeps canReopen false until a restore-replay past its grace. A cron tick never applies a
+// run (one stamped after the run's clock waits for its own time, and keeps canReopen false until then); stated reachable, it keeps canReopen false until a restore-replay past its grace. A cron tick never applies a
 // young orphan, so it never makes canReopen true. Tests call replayGuild / replayAll / restoreReplay / reopenCheck with
 // an injected clock.
 //
@@ -115,7 +121,8 @@ import { verifyGroupOff, verifyMemberForgotten } from "./verify.ts";
 export const ORPHAN_GRACE_MS = 15 * 60 * 1000;
 /**
  * Restore-replay's grace while the hub is closed (Kitguide Lead ruling 2026-12-06 5:38 AM CT, option A, confirmed
- * 2:38 PM CT): none. No request reaches the Worker, so nothing is in flight. Never the cron's.
+ * 2:38 PM CT): none. No request reaches the Worker, so nothing is in flight. Never the cron's. It removes only the
+ * delay: an orphan stamped after the run's clock is not due before its own time (Lead ruling 2026-12-06 3:30 PM CT).
  */
 export const RESTORE_GRACE_MS = 0;
 
@@ -162,7 +169,8 @@ export interface ReplayOptions {
   /**
    * The orphan grace, always explicit: ORPHAN_GRACE_MS (the cron always; restore-replay and the reopen check while a
    * request can reach the Worker), where an orphan is applied only when now - at > graceMs; or RESTORE_GRACE_MS (0;
-   * restore-replay and the reopen check with `hub` HUB_CLOSED only), where every orphan is applied whatever its age.
+   * restore-replay and the reopen check with `hub` HUB_CLOSED only), where every orphan is applied whatever its age
+   * once at <= now (never before its own time).
    */
   readonly graceMs: number;
   /** Required with RESTORE_GRACE_MS: the operator's statement that the hub is closed (HUB_CLOSED). */
@@ -211,8 +219,10 @@ export interface CyclePlan {
   readonly applyAt: number | null;
   /** The latest event is a `requested` past the run's grace: heal it with one `completed` once applied. */
   readonly healOrphan: boolean;
-  /** The latest event is a `requested` inside the run's grace: left alone. */
+  /** The latest event is a `requested` inside the run's grace, or stamped after the run's `now`: left alone. */
   readonly youngOrphan: boolean;
+  /** The orphan's `requested` time (the latest event is a `requested`), due or young; null: not an orphan. */
+  readonly requestedAt: number | null;
 }
 
 /** An event as planCycles needs it. */
@@ -225,8 +235,9 @@ export interface PlanEvent {
 /**
  * Pure: the cycles of one member's events (in event order) at `now`, with the run's orphan grace. Only `requested` and
  * `completed` count (nothing writes `replayed` or `verified`). With ORPHAN_GRACE_MS an orphan is due only when
- * now - at > graceMs (older than the grace window); with RESTORE_GRACE_MS (the closed hub's restore-replay) every
- * orphan is due, whatever its age (stamped now, or ahead of this run's clock). Any other grace throws.
+ * now - at > graceMs (older than the grace window); with RESTORE_GRACE_MS (the closed hub's restore-replay) an orphan
+ * is due whatever its age once at <= now. Zero grace removes only the delay: an orphan stamped ahead of this run's
+ * clock is never due before its own time, at either grace (Lead ruling 2026-12-06 3:30 PM CT). Any other grace throws.
  */
 export function planCycles(events: readonly PlanEvent[], now: number, graceMs: number): CyclePlan[] {
   if (graceMs !== ORPHAN_GRACE_MS && graceMs !== RESTORE_GRACE_MS) throw new TypeError("replay: graceMs must be ORPHAN_GRACE_MS or RESTORE_GRACE_MS");
@@ -239,10 +250,12 @@ export function planCycles(events: readonly PlanEvent[], now: number, graceMs: n
     cycles.set(e.consentGroup, c);
   }
   return [...cycles].map(([consentGroup, c]) => {
-    const orphan = c.latest?.action === "requested";
-    const due = orphan && (graceMs === RESTORE_GRACE_MS || now - (c.latest?.at ?? now) > graceMs);
-    const at = [c.completedAt, due ? (c.latest?.at ?? null) : null].filter((x): x is number => x !== null);
-    return { consentGroup, applyAt: at.length ? Math.max(...at) : null, healOrphan: due, youngOrphan: orphan && !due };
+    const requestedAt = c.latest?.action === "requested" ? c.latest.at : null;
+    // Never before its own time (requestedAt <= now), at either grace; then zero grace applies it whatever its age, and
+    // the cron's grace only once it is older than the window.
+    const due = requestedAt !== null && requestedAt <= now && (graceMs === RESTORE_GRACE_MS || now - requestedAt > graceMs);
+    const at = [c.completedAt, due ? requestedAt : null].filter((x): x is number => x !== null);
+    return { consentGroup, applyAt: at.length ? Math.max(...at) : null, healOrphan: due, youngOrphan: requestedAt !== null && !due, requestedAt };
   });
 }
 
@@ -337,9 +350,29 @@ const spend = (r: RunCtx, n: number) => {
 /** The budget covers `n` statements and still keeps the cursor write. */
 const fits = (r: RunCtx, n: number) => r.budget.fits(n + CURSOR_WRITE);
 
-/** Append one `completed` for an orphan cycle (its own receipt id; the member's keyed hashes). */
-async function heal(r: RunCtx, memberKeyHash: Uint8Array, consentGroup: string | null): Promise<void> {
-  await appendForgetEvent(r.deps.forgetLog, { receiptId: newHubId(), guildKeyHash: r.guildKeyHash, memberKeyHash, action: "completed", at: r.now, consentGroup });
+/**
+ * Pure: the time a heal stamps on an orphan's `completed`: the run's time, or the `requested` time when that is later
+ * (Lead ruling 2026-12-06 3:30 PM CT). planCycles never makes a future-stamped orphan due, so this is the run's time in
+ * practice; the max keeps the invariant even if that ever changes.
+ */
+export const healAt = (now: number, requestedAt: number): number => Math.max(now, requestedAt);
+
+/**
+ * The invariant: a `completed` event is never older than its `requested` event. Throws (before any append) for a
+ * completed time before the requested time, or for a time that is not a finite number.
+ */
+export function assertCompletedNotBeforeRequest(completedAt: number, requestedAt: number): void {
+  if (!Number.isFinite(completedAt) || !Number.isFinite(requestedAt) || completedAt < requestedAt) {
+    throw new Error("replay: a completed event is never older than its requested event");
+  }
+}
+
+/** Append one `completed` for an orphan cycle (its own receipt id; the member's keyed hashes), never older than its `requested`. */
+async function heal(r: RunCtx, memberKeyHash: Uint8Array, p: CyclePlan): Promise<void> {
+  if (p.requestedAt === null) throw new Error("replay: only an orphan cycle is healed");
+  const at = healAt(r.now, p.requestedAt);
+  assertCompletedNotBeforeRequest(at, p.requestedAt);
+  await appendForgetEvent(r.deps.forgetLog, { receiptId: newHubId(), guildKeyHash: r.guildKeyHash, memberKeyHash, action: "completed", at, consentGroup: p.consentGroup });
   spend(r, 1);
   r.out.healed++;
 }
@@ -420,7 +453,7 @@ async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Arr
       spend(r, VERIFY_MEMBER_STATEMENTS);
       r.out.findings.push(...v.findings);
     }
-    for (const p of heals) await heal(r, memberKeyHash, p.consentGroup);
+    for (const p of heals) await heal(r, memberKeyHash, p);
     return true;
   }
   const groups = plans.filter((p): p is CyclePlan & { consentGroup: string; applyAt: number } => p.consentGroup !== null && p.applyAt !== null);
@@ -460,7 +493,7 @@ async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Arr
       }
     }
     // Applied now, or already off (revoked, or no consent row at all): an orphan is finished.
-    if (p.healOrphan) await heal(r, memberKeyHash, p.consentGroup);
+    if (p.healOrphan) await heal(r, memberKeyHash, p);
   }
   return true;
 }
@@ -598,7 +631,8 @@ export function canReopen(check: ReplayResult): boolean {
 /**
  * The reopen check (no route reaches it): a dry run of restore-replay over every guild and member at `now`, with the
  * grace restoreGraceMs(hub) gives: RESTORE_GRACE_MS (0) when the operator states the hub is closed (HUB_CLOSED: no
- * request reaches the Worker), where an unapplied orphan of any age counts as outstanding; ORPHAN_GRACE_MS otherwise,
+ * request reaches the Worker), where an unapplied orphan of any age counts as outstanding (one stamped after `now`
+ * counts as left alone until its own time); ORPHAN_GRACE_MS otherwise,
  * where a young orphan counts as left alone. Either way it applies, heals and stores nothing, and canReopen is false
  * while any forget, a young orphan included, is unapplied or unverified.
  */
@@ -626,7 +660,8 @@ export interface RestoreReplayResult {
  * stored cursor is ignored, then cleared), every completed cycle applied at once, each apply verified; then
  * reopenCheck with the same hub state. Orphans:
  *   - hub HUB_CLOSED (no request reaches the Worker; a guild status of `closed` is not enough): RESTORE_GRACE_MS, every
- *     orphan `requested` applied and healed at once, whatever its age, so canReopen can be true in this same run;
+ *     orphan `requested` applied and healed at once, whatever its age, so canReopen can be true in this same run; an
+ *     orphan stamped after `now` is not pulled forward: it is left alone, and canReopen stays false, until its time;
  *   - otherwise (a request can reach the Worker): ORPHAN_GRACE_MS, as the cron; a younger orphan is left alone and
  *     canReopen stays false until a later run past its grace.
  * The hub stays closed until canReopen is true.

@@ -30,7 +30,7 @@ import { QUERIES } from "../../src/db/queries.ts";
 import { APPEND_SQL, appendForgetEvent, MEMBER_EVENTS_MAX_MEMBERS, MEMBER_SUMMARY_CAP, memberCycleSummarySql } from "../../src/forget/log.ts";
 import { FORGET_MANIFEST } from "../../src/forget/manifest.ts";
 import { forcedPurgeTick, PURGE_STATEMENTS, SCHEDULED_STATEMENT_BUDGET, SCHEDULED_TICK_MS, scheduledTick } from "../../src/forget/purge.ts";
-import { APPLY_RESERVE, canReopen, CURSOR_WRITE, emptyReplay, FULL_APPLY_STATEMENTS, groupApplyStatements, GUILD_READS, hashPosition, HUB_CLOSED, HUB_REACHABLE, memberWorstCase, ORPHAN_GRACE_MS, planCycles, reopenCheck, replayAll, replayGuild, RESTORE_GRACE_MS, restoreGraceMs, restoreReplay, StatementBudget, VERIFY_GROUP_STATEMENTS, VERIFY_MEMBER_STATEMENTS, type HubState, type ReplayDeps } from "../../src/forget/replay.ts";
+import { APPLY_RESERVE, assertCompletedNotBeforeRequest, canReopen, CURSOR_WRITE, emptyReplay, FULL_APPLY_STATEMENTS, groupApplyStatements, GUILD_READS, hashPosition, healAt, HUB_CLOSED, HUB_REACHABLE, memberWorstCase, ORPHAN_GRACE_MS, planCycles, reopenCheck, replayAll, replayGuild, RESTORE_GRACE_MS, restoreGraceMs, restoreReplay, StatementBudget, VERIFY_GROUP_STATEMENTS, VERIFY_MEMBER_STATEMENTS, type HubState, type ReplayDeps } from "../../src/forget/replay.ts";
 import { CONSENT_GROUPS } from "../../src/routes/consent.ts";
 import { memberFootprint, verifyGroupOff, verifyMemberForgotten } from "../../src/forget/verify.ts";
 import { newHubId } from "../../src/crypto/encoding.ts";
@@ -112,15 +112,15 @@ describe("planCycles (pure)", () => {
     expect(ORPHAN_GRACE_MS).toBe(15 * 60 * 1000);
     const now = T0 + ORPHAN_GRACE_MS;
     const G = ORPHAN_GRACE_MS;
-    expect(planCycles([ev("requested", T0), ev("completed", T0 + 1)], T0 + 2, G)).toEqual([{ consentGroup: null, applyAt: T0 + 1, healOrphan: false, youngOrphan: false }]);
-    expect(planCycles([ev("requested", T0)], now, G)).toEqual([{ consentGroup: null, applyAt: null, healOrphan: false, youngOrphan: true }]);
-    expect(planCycles([ev("requested", T0)], now + 1, G)).toEqual([{ consentGroup: null, applyAt: T0, healOrphan: true, youngOrphan: false }]);
+    expect(planCycles([ev("requested", T0), ev("completed", T0 + 1)], T0 + 2, G)).toEqual([{ consentGroup: null, applyAt: T0 + 1, healOrphan: false, youngOrphan: false, requestedAt: null }]);
+    expect(planCycles([ev("requested", T0)], now, G)).toEqual([{ consentGroup: null, applyAt: null, healOrphan: false, youngOrphan: true, requestedAt: T0 }]);
+    expect(planCycles([ev("requested", T0)], now + 1, G)).toEqual([{ consentGroup: null, applyAt: T0, healOrphan: true, youngOrphan: false, requestedAt: T0 }]);
     // An earlier completed cycle still applies while a young orphan of the same group is left alone.
-    expect(planCycles([ev("requested", T0, KIND), ev("completed", T0, KIND), ev("requested", now, KIND)], now + 1, G)).toEqual([{ consentGroup: KIND, applyAt: T0, healOrphan: false, youngOrphan: true }]);
+    expect(planCycles([ev("requested", T0, KIND), ev("completed", T0, KIND), ev("requested", now, KIND)], now + 1, G)).toEqual([{ consentGroup: KIND, applyAt: T0, healOrphan: false, youngOrphan: true, requestedAt: now }]);
     // Cycles are per consent group; replayed / verified (never written) are ignored.
     expect(planCycles([ev("completed", T0, KIND), { action: "replayed", at: T0, consentGroup: OTHER }, ev("requested", T0, OTHER)], now + 1, G)).toEqual([
-      { consentGroup: KIND, applyAt: T0, healOrphan: false, youngOrphan: false },
-      { consentGroup: OTHER, applyAt: T0, healOrphan: true, youngOrphan: false },
+      { consentGroup: KIND, applyAt: T0, healOrphan: false, youngOrphan: false, requestedAt: null },
+      { consentGroup: OTHER, applyAt: T0, healOrphan: true, youngOrphan: false, requestedAt: T0 },
     ]);
   });
 
@@ -129,17 +129,65 @@ describe("planCycles (pure)", () => {
     for (const ok of [ORPHAN_GRACE_MS, RESTORE_GRACE_MS]) expect(planCycles([], T0, ok)).toEqual([]);
   });
 
-  it("H-07d: restore-replay's zero grace makes every orphan due whatever its age (stamped now, or ahead of the run's clock); completed cycles plan the same at either grace", () => {
+  it("H-07d: restore-replay's zero grace makes every orphan due whatever its age once its time has come (stamped now or earlier); completed cycles plan the same at either grace", () => {
     expect(RESTORE_GRACE_MS).toBe(0);
     const R = RESTORE_GRACE_MS;
-    for (const at of [T0, T0 - 1, T0 + MIN]) {
-      expect(planCycles([ev("requested", at)], T0, R)).toEqual([{ consentGroup: null, applyAt: at, healOrphan: true, youngOrphan: false }]);
-      expect(planCycles([ev("requested", at, KIND)], T0, R)).toEqual([{ consentGroup: KIND, applyAt: at, healOrphan: true, youngOrphan: false }]);
+    for (const at of [T0, T0 - 1, T0 - ORPHAN_GRACE_MS]) {
+      expect(planCycles([ev("requested", at)], T0, R)).toEqual([{ consentGroup: null, applyAt: at, healOrphan: true, youngOrphan: false, requestedAt: at }]);
+      expect(planCycles([ev("requested", at, KIND)], T0, R)).toEqual([{ consentGroup: KIND, applyAt: at, healOrphan: true, youngOrphan: false, requestedAt: at }]);
     }
     // An earlier completed cycle and a young orphan of the same group: the orphan's time (the later) is applied, and healed.
-    expect(planCycles([ev("requested", T0, KIND), ev("completed", T0, KIND), ev("requested", T0 + MIN, KIND)], T0 + MIN, R)).toEqual([{ consentGroup: KIND, applyAt: T0 + MIN, healOrphan: true, youngOrphan: false }]);
+    expect(planCycles([ev("requested", T0, KIND), ev("completed", T0, KIND), ev("requested", T0 + MIN, KIND)], T0 + MIN, R)).toEqual([{ consentGroup: KIND, applyAt: T0 + MIN, healOrphan: true, youngOrphan: false, requestedAt: T0 + MIN }]);
     const done = [ev("requested", T0), ev("completed", T0 + 1)];
     expect(planCycles(done, T0 + 2, R)).toEqual(planCycles(done, T0 + 2, ORPHAN_GRACE_MS));
+  });
+
+  it("H-07d review 1 High (Lead ruling 2026-12-06 3:30 PM CT): zero grace removes only the delay; a future-stamped orphan is never due before its own time, at either grace", () => {
+    for (const grace of [RESTORE_GRACE_MS, ORPHAN_GRACE_MS]) {
+      for (const ahead of [1, MIN, ORPHAN_GRACE_MS, ORPHAN_GRACE_MS + 1]) {
+        for (const group of [null, KIND]) {
+          expect(planCycles([ev("requested", T0 + ahead, group)], T0, grace)).toEqual([{ consentGroup: group, applyAt: null, healOrphan: false, youngOrphan: true, requestedAt: T0 + ahead }]);
+          // A completed cycle before it still applies at its own time; the future orphan waits.
+          expect(planCycles([ev("requested", T0 - MIN, group), ev("completed", T0 - MIN, group), ev("requested", T0 + ahead, group)], T0, grace)).toEqual([{ consentGroup: group, applyAt: T0 - MIN, healOrphan: false, youngOrphan: true, requestedAt: T0 + ahead }]);
+        }
+      }
+    }
+    // Its own time: due at once under zero grace (requested.at === now), still young under the cron's grace.
+    expect(planCycles([ev("requested", T0 + MIN, KIND)], T0 + MIN, RESTORE_GRACE_MS)).toEqual([{ consentGroup: KIND, applyAt: T0 + MIN, healOrphan: true, youngOrphan: false, requestedAt: T0 + MIN }]);
+    expect(planCycles([ev("requested", T0 + MIN, KIND)], T0 + MIN, ORPHAN_GRACE_MS)[0]?.healOrphan).toBe(false);
+  });
+
+  it("H-07d review 1 High: a completed event is never older than its requested (table and seeded property over healAt and its guard)", () => {
+    // [now, requested.at, expected completed.at]
+    const table: [number, number, number][] = [
+      [T0, T0, T0],
+      [T0 + 1, T0, T0 + 1],
+      [T0, T0 + 1, T0 + 1],
+      [T0 - MIN, T0, T0],
+      [T0 + ORPHAN_GRACE_MS, T0, T0 + ORPHAN_GRACE_MS],
+    ];
+    for (const [now, requestedAt, want] of table) {
+      expect(healAt(now, requestedAt)).toBe(want);
+      expect(() => { assertCompletedNotBeforeRequest(healAt(now, requestedAt), requestedAt); }).not.toThrow();
+    }
+    // The guard refuses a completed older than its requested, and any time that is not a finite number.
+    for (const [completedAt, requestedAt] of [[T0 - 1, T0], [T0, T0 + MIN], [Number.NaN, T0], [T0, Number.NaN], [Number.POSITIVE_INFINITY, T0], [T0, Number.NEGATIVE_INFINITY]] as [number, number][]) {
+      expect(() => { assertCompletedNotBeforeRequest(completedAt, requestedAt); }).toThrow(/never older than its requested/);
+    }
+    let seed = 0x07d_4ea1;
+    const rand = (n: number) => ((seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0), seed % n);
+    for (let i = 0; i < 2_000; i++) {
+      const now = T0 + (rand(121) - 60) * MIN + rand(1_000);
+      const requestedAt = T0 + (rand(121) - 60) * MIN + rand(1_000);
+      const at = healAt(now, requestedAt);
+      expect(at >= requestedAt && at >= now && (at === now || at === requestedAt), `now ${String(now)}, requested ${String(requestedAt)}`).toBe(true);
+      // Every orphan a run heals is due, and so at or before its now: the heal is the run's time.
+      for (const grace of [RESTORE_GRACE_MS, ORPHAN_GRACE_MS]) {
+        const plan = planCycles([ev("requested", requestedAt, KIND)], now, grace)[0];
+        if (plan?.healOrphan) expect(healAt(now, requestedAt)).toBe(now);
+        else expect(plan?.youngOrphan).toBe(true);
+      }
+    }
   });
 });
 
@@ -736,8 +784,9 @@ describe("review 1 High 2: while any request can reach the Worker, restore-repla
 
 describe("H-07d: zero-grace operator restore-replay while the hub is closed (Kitguide Lead 5:38 AM CT option A, confirmed 2:38 PM CT)", () => {
   /** A young orphan after a restore: the request's members batch committed, its `completed` append was lost, and a prompt restore brought the rows back. */
-  async function youngOrphanAfterRestore(kind: "full-member" | "group-off") {
+  async function youngOrphanAfterRestore(kind: "full-member" | "group-off", memberAt = T0) {
     const g = await seedGuild(hub);
+    hub.now = memberAt;
     const m = await richMember(g);
     const file = join(tempDir(), "members.json");
     await snapshotMembers(hub.d1.members, file);
@@ -748,8 +797,24 @@ describe("H-07d: zero-grace operator restore-replay while the hub is closed (Kit
     const group = kind === "full-member" ? null : KIND;
     expect(await cycle(g, m)).toEqual([["requested", group]]);
     await restoreMembers(hub.d1.members, file);
-    return { g, m, group, at: hub.now };
+    return { g, m, group, at: hub.now, file };
   }
+  /** One member's forget_log events with their times, oldest first: [action, consent_group, at]. */
+  async function timedCycle(g: Seeded, m: TestMember): Promise<[string, string | null, number][]> {
+    const keys = await importHubKeys(hub.secrets);
+    const gh = toHex(await lookupHash(keys, "forget-guild", g.guildId)).toUpperCase();
+    const mh = toHex(await lookupHash(keys, "forget-member", m.memberId)).toUpperCase();
+    const r = await hub.d1.forgetLog.prepare("SELECT action, consent_group, at FROM forget_event WHERE hex(guild_key_hash) = ? AND hex(member_key_hash) = ? ORDER BY event_id").bind(gh, mh).all<{ action: string; consent_group: string | null; at: number }>();
+    return r.results.map((e) => [e.action, e.consent_group, e.at]);
+  }
+  /** The invariant: in every cycle, each `completed` is at or after the `requested` before it. */
+  const completedNeverOlder = (events: [string, string | null, number][]) => {
+    const lastRequested = new Map<string | null, number>();
+    for (const [action, group, at] of events) {
+      if (action === "requested") lastRequested.set(group, at);
+      if (action === "completed") expect(at).toBeGreaterThanOrEqual(lastRequested.get(group) ?? Number.NEGATIVE_INFINITY);
+    }
+  };
 
   it.each(["full-member", "group-off"] as const)("acceptance 1 and 2: a young %s orphan after a restore: a cron tick applies nothing, appends nothing and reopen stays refused; restore-replay with the hub closed applies it at once, heals it once, verifies it, and canReopen is true in the same run", async (kind) => {
     const { g, m, group, at } = await youngOrphanAfterRestore(kind);
@@ -777,6 +842,7 @@ describe("H-07d: zero-grace operator restore-replay while the hub is closed (Kit
     expect([rr.check.outstanding, rr.check.youngOrphans, rr.check.findings, rr.check.canReopen, rr.canReopen]).toEqual([0, 0, [], true, true]);
     expect(await verified()).toEqual({ ok: true, findings: [] });
     expect(await cycle(g, m)).toEqual([["requested", group], ["completed", group]]);
+    completedNeverOlder(await timedCycle(g, m));
     expect(await allEvents()).toBe(events + 1);
     if (group === null) expect(await discordCount(g, m)).toBe(0);
     else expect([await activeConsent(g, m, KIND), await sectionsOf(g, m, KIND), await activeConsent(g, m, OTHER), await sectionsOf(g, m, OTHER), await discordCount(g, m)]).toEqual([0, 0, 1, 1, 4]);
@@ -787,6 +853,65 @@ describe("H-07d: zero-grace operator restore-replay while the hub is closed (Kit
     const later = await scheduledTick(await deps(), now + 2 * MIN);
     expect([later.replay.fullApplied, later.replay.groupsApplied, later.replay.healed, later.replay.youngOrphans]).toEqual([0, 0, 0, 0]);
     expect(await allEvents()).toBe(events + 1);
+  });
+
+  it.each(["full-member", "group-off"] as const)("review 1 High (Lead ruling 2026-12-06 3:30 PM CT): a %s orphan stamped after restore-replay's clock is not applied or healed before its time, even with the hub closed; at its own time it is, and its completed is not older than its requested", async (kind) => {
+    const { g, m, group, at } = await youngOrphanAfterRestore(kind);
+    const ctx = { guildId: g.guildId, memberId: m.memberId };
+    const restored = await memberFootprint(hub.d1.members, ctx);
+    const events = await allEvents();
+    for (const early of [at - MIN, at - 1]) {
+      const rr = await restoreReplay(await deps(), early, HUB_CLOSED);
+      expect([rr.graceMs, rr.applied.fullApplied, rr.applied.groupsApplied, rr.applied.healed, rr.applied.youngOrphans, rr.check.youngOrphans, rr.check.outstanding, rr.canReopen]).toEqual([RESTORE_GRACE_MS, 0, 0, 0, 1, 1, 0, false]);
+      expect((await reopenCheck(await deps(), early, HUB_CLOSED)).canReopen).toBe(false);
+      expect(await allEvents()).toBe(events);
+      expect(await memberFootprint(hub.d1.members, ctx)).toEqual(restored);
+    }
+    // Its own time (requested.at === now): due under zero grace, applied, healed once, stamped no earlier than the request.
+    const rr = await restoreReplay(await deps(), at, HUB_CLOSED);
+    expect([rr.applied.fullApplied, rr.applied.groupsApplied, rr.applied.healed, rr.applied.findings, rr.canReopen]).toEqual(group === null ? [1, 0, 1, [], true] : [0, 1, 1, [], true]);
+    expect(await timedCycle(g, m)).toEqual([["requested", group, at], ["completed", group, at]]);
+    completedNeverOlder(await timedCycle(g, m));
+  });
+
+  it("review 1 High: a second restore after a group-off whose requested.at >= restoreReplay(now): the group-off still wins over the restored original grant, and canReopen stays false while the group is active", async () => {
+    // The original grant at T0 + 2 min; the revoke's `requested` at T0 + 5 min (its `completed` lost); restored.
+    const { g, m, at, file } = await youngOrphanAfterRestore("group-off", T0 + 2 * MIN);
+    const grantAt = T0 + 2 * MIN;
+    expect(await hub.count("SELECT count(*) AS n FROM consent WHERE guild_id = ? AND member_id = ? AND consent_group = ? AND revoked_at IS NULL AND granted_at = ?", g.guildId, m.memberId, KIND, grantAt)).toBe(1);
+    const events = await allEvents();
+
+    // 1. Restore-replay with its clock behind the request (and the grant): requested.at > now. Nothing applied, nothing
+    //    healed (before the fix: applied and healed with a `completed` at T0 + 1 min, older than the request and the grant).
+    const early = await restoreReplay(await deps(), T0 + MIN, HUB_CLOSED);
+    expect([early.applied.groupsApplied, early.applied.healed, early.applied.youngOrphans, early.canReopen]).toEqual([0, 0, 1, false]);
+    expect(await activeConsent(g, m, KIND)).toBe(1);
+    expect(await allEvents()).toBe(events);
+
+    // 2. At the request's own time (requested.at === now): applied and healed once, the completed at the request's time.
+    const onTime = await restoreReplay(await deps(), at, HUB_CLOSED);
+    expect([onTime.applied.groupsApplied, onTime.applied.healed, onTime.applied.findings, onTime.canReopen]).toEqual([1, 1, [], true]);
+    expect(await timedCycle(g, m)).toEqual([["requested", KIND, at], ["completed", KIND, at]]);
+    expect(await activeConsent(g, m, KIND)).toBe(0);
+
+    // 3. A second restore brings back the original grant (granted at T0 + 2 min, before the request).
+    await restoreMembers(hub.d1.members, file);
+    expect(await activeConsent(g, m, KIND)).toBe(1);
+    const later = at + MIN;
+    // While the group is active, reopen is refused (the completed revoke outranks the older grant: outstanding, not superseded).
+    for (const state of [HUB_CLOSED, HUB_REACHABLE]) {
+      const check = await reopenCheck(await deps(), later, state);
+      expect([check.outstanding, check.superseded, check.canReopen]).toEqual([1, 0, false]);
+    }
+    const tick = await scheduledTick(await deps(), later);
+    expect([tick.replay.superseded, tick.replay.healed]).toEqual([0, 0]);
+    // The cron may already have re-applied the completed revoke; either way restore-replay finishes it and reopens.
+    const second = await restoreReplay(await deps(), later, HUB_CLOSED);
+    expect([second.applied.superseded, second.applied.healed, second.applied.findings, second.canReopen]).toEqual([0, 0, [], true]);
+    expect(tick.replay.groupsApplied + second.applied.groupsApplied).toBe(1);
+    expect([await activeConsent(g, m, KIND), await sectionsOf(g, m, KIND), await activeConsent(g, m, OTHER), await sectionsOf(g, m, OTHER)]).toEqual([0, 0, 1, 1]);
+    expect(await timedCycle(g, m)).toEqual([["requested", KIND, at], ["completed", KIND, at]]);
+    completedNeverOlder(await timedCycle(g, m));
   });
 
   it("acceptance 5: a guild status of closed is not a closed hub: guard v2 still admits a self-forget there (a forget in flight), and restore-replay stated reachable keeps the grace in that closed guild; only the closed-hub statement takes zero grace", async () => {
