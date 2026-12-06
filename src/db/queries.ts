@@ -70,9 +70,20 @@
 // guild. Member-keyed tables are member-scoped to the forgotten member (the batch context, or the subject of an
 // officer removal); invite (created_by, redeemed_by) and audit (actor, subject) bind the forgotten member's id as an
 // ordinary id param in a guild-scoped statement. The member row goes last, with its Discord columns (D-025).
+// Replay and the expiry purge (H-07c; src/forget/replay.ts, src/forget/purge.ts, run by the Worker's scheduled
+// handler): memberListAll lists a guild's members (replay hashes each id and looks its forget_log events up); replay
+// re-applies a forget with memberForgetCalls, or a group-off with [consentRevoke, auditInsert]. The purge is one batch
+// per guild [sectionExpire, tombstoneExpire, attemptCountTrim per bucket, oauthStateTrim], each `expires_at <= now`
+// and LIMIT-bounded. Three of these are the "system" scope, the one narrow, allowlisted exception to guild and member
+// scoping (checkSystem in src/db/tenant.ts; ADR 0001 "System scope (H-07c)"):
+//   * the guild cursor guildPageFirst / guildPageAfter (SELECT guild_id FROM guild [WHERE guild_id > ?] ORDER BY
+//     guild_id LIMIT ?), run only through Tenant.guildPage, so the scheduled job can visit every guild;
+//   * sectionExpire, a guild-scoped DELETE of expired rows of a member-owned table without a member scope: exactly
+//     DELETE FROM t WHERE guild_id = ? AND expires_at <= ? (now) LIMIT ?, for an allowlisted t (SYSTEM_EXPIRY_TABLES:
+//     section only). request_nonce is never system scope (its backlog purge is H-10's).
 // Measured rows read/written per statement: docs/budget-rows.json.
 
-export type Scope = "guild" | "member";
+export type Scope = "guild" | "member" | "system";
 
 export interface Statement {
   readonly scope: Scope;
@@ -592,6 +603,47 @@ export const QUERIES = {
     scope: "member",
     sql: "DELETE FROM member WHERE guild_id = ? AND member_id = ?",
     binds: ["guild_id", "member_id"],
+  },
+
+  // ---- H-07c: replay and the expiry purge (src/forget/replay.ts, src/forget/purge.ts) ----
+  /**
+   * Replay: every member of the guild, whatever their status, at most `limit` (MAX_LIMIT). Replay fails closed when the
+   * read fills the cap rather than skip a member. Only the ids: replay hashes each one to look up its forget_log events.
+   */
+  memberListAll: {
+    scope: "guild",
+    sql: "SELECT member_id FROM member WHERE guild_id = ? LIMIT ?",
+    binds: ["guild_id", "limit"],
+  },
+  /**
+   * Purge: the guild's expired tombstones (every TOMBSTONE_KINDS kind: refused_request, budget_lockout, the 30-day member
+   * tombstone, …), at most `limit` (PURGE_CAP) per batch. Not member-owned, so an ordinary guild-scope statement.
+   */
+  tombstoneExpire: {
+    scope: "guild",
+    sql: "DELETE FROM tombstone WHERE guild_id = ? AND expires_at <= ? LIMIT ?",
+    binds: ["guild_id", "now", "limit"],
+  },
+  /**
+   * Purge (system scope): the guild's expired sections, any member (RULINGS #3: a section is deleted 30 days after the
+   * last successful upload or heartbeat, the expires_at each of them sets), at most `limit` (PURGE_CAP) per batch.
+   */
+  sectionExpire: {
+    scope: "system",
+    sql: "DELETE FROM section WHERE guild_id = ? AND expires_at <= ? LIMIT ?",
+    binds: ["guild_id", "now", "limit"],
+  },
+  /** The guild cursor's first page (system scope; Tenant.guildPage only): guild ids in ascending order. */
+  guildPageFirst: {
+    scope: "system",
+    sql: "SELECT guild_id FROM guild ORDER BY guild_id LIMIT ?",
+    binds: ["limit"],
+  },
+  /** The guild cursor's next page (system scope; Tenant.guildPage only): the guild ids after the last one seen. */
+  guildPageAfter: {
+    scope: "system",
+    sql: "SELECT guild_id FROM guild WHERE guild_id > ? ORDER BY guild_id LIMIT ?",
+    binds: ["guild_id", "limit"],
   },
 } as const satisfies Record<string, Statement>;
 

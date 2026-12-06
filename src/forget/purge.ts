@@ -1,1 +1,145 @@
-// H-07: purge.
+// H-07c: the expiry purge (RULINGS #3; MODULE rule 12) and the scheduled tick that runs it with replay.
+//
+// RULINGS #3: a member's section rows stay latest-only and expire 30 days after the last successful upload or heartbeat
+// (each sets expires_at = its clock reading + RETENTION_MS); they are deleted at expiry. A member is never forgotten
+// whole on expiry: only their expired section rows go. Stale bands are unchanged. Every read already hides a row at
+// expiry (expires_at > now, and CONSENT_GUARD); this module deletes it.
+//
+// What the purge deletes, per guild, in one batch (purgeCalls), each statement `expires_at <= now` (the tenant clock)
+// and LIMIT PURGE_CAP:
+//   * sectionExpire: expired sections of any member (system scope: the one member-owned table whose expired rows a
+//     statement may delete without a member scope; ADR 0001 "System scope (H-07c)").
+//   * tombstoneExpire: expired tombstones of every TOMBSTONE_KINDS kind (H-04b's freeze-refusal keys, H-04d's
+//     budget_lockout, H-07b's 30-day member tombstone, …).
+//   * attemptCountTrim per ATTEMPT_BUCKETS bucket and oauthStateTrim: the limiter counters of ended windows and expired
+//     OAuth states (H-04c/H-04d), the same declared statements the request path trims with CLEANUP_CAP, so an idle
+//     guild, which no request trims, is drained too.
+// Not here: the request_nonce backlog (its purge is H-10's; Kitguide Lead ruling 2026-12-04 10:33 AM CT #3; each signed
+// write still trims at most NONCE_TRIM_CAP of its signer's expired rows), and never forget_log (append-only).
+//
+// Request path vs scheduled path. The request path stays as it is: a write that already mutates the member D1 purges
+// what it touches at once (an upload's claim deletes the member's expired row of that kind; a revoke's trigger deletes
+// the group's sections; a forget deletes everything of the member), and the existing request-path trims run on every
+// signed write (requestNonceTrim, NONCE_TRIM_CAP 1) and every OAuth start or pairing (attemptCountTrim at
+// CLEANUP_CAP.counterRows 1, oauthStateTrim at CLEANUP_CAP.states 2), unchanged. The section and tombstone expiry
+// deletes are on the scheduled path only: adding them to a request would raise the upload's rows written (ceiling 10,
+// target 8) or the start budget's attack day (49,299), and the read routes and a no-op heartbeat write nothing by
+// contract. Expired rows are never served in between: every read filters them out.
+//
+// Schedule and drain bound (wrangler.jsonc triggers.crons: SCHEDULED_CRON, one cron of the 5 Workers Free allows). Every
+// SCHEDULED_TICK_MS (15 minutes, 96 ticks a day) scheduledTick runs at most SCHEDULED_STATEMENT_BUDGET statements:
+//   1. the guild cursor (one statement per GUILD_PAGE guild ids), then the guilds in a rotated order: tick k starts at
+//      guild k mod N, so each guild leads a tick at least once every N ticks;
+//   2. per guild, while the budget covers it: the purge batch (PURGE_STATEMENTS statements; each deletes at most
+//      PURGE_CAP rows), then replayGuild (src/forget/replay.ts) for the orphan sweep and any restored forget.
+// The rest waits for the next tick; every step is idempotent. A guild with nothing to replay costs PURGE_STATEMENTS + 2
+// statements (the member list and one forget_log page), so the 3 guilds of the G1 budget are all visited every tick.
+// An expired row is therefore deleted within one tick of its expiry while its table's backlog in that guild is under
+// PURGE_CAP; a larger backlog drains PURGE_CAP rows per visit, 48,000 rows per table per guild per day at 96 visits, so
+// it clears well within 24 hours. Each deleted row is one row written, the same rows its expiry would cost at any other
+// time.
+import { ATTEMPT_BUCKETS } from "../db/columns.ts";
+import type { Call, Tenant } from "../db/tenant.ts";
+import { fixedClock } from "../time.ts";
+import { addReplay, emptyReplay, GUILD_PAGE, replayGuild, StatementBudget, type ReplayDeps, type ReplayResult } from "./replay.ts";
+
+/** The Worker's cron (wrangler.jsonc triggers.crons): every 15 minutes. */
+export const SCHEDULED_CRON = "*/15 * * * *";
+/** One tick's period, matching SCHEDULED_CRON (the rotation's tick index is now / SCHEDULED_TICK_MS). */
+export const SCHEDULED_TICK_MS = 15 * 60 * 1000;
+/** Statements (both D1s) one tick may run: under the 50 D1 queries Workers Free allows per invocation. */
+export const SCHEDULED_STATEMENT_BUDGET = 45;
+/** Rows each purge statement deletes per guild visit, at most (MAX_LIMIT is 1000). */
+export const PURGE_CAP = 500;
+
+/** Pure: the purge batch of one guild (see the top of this file). */
+export function purgeCalls(): Call[] {
+  return [
+    ["sectionExpire", { limit: PURGE_CAP }],
+    ["tombstoneExpire", { limit: PURGE_CAP }],
+    ...ATTEMPT_BUCKETS.map((bucket): Call => ["attemptCountTrim", { bucket, limit: PURGE_CAP }]),
+    ["oauthStateTrim", { limit: PURGE_CAP }],
+  ];
+}
+export const PURGE_STATEMENTS = purgeCalls().length;
+
+/** Rows one purge batch deleted (counts only). */
+export interface PurgeResult {
+  sections: number;
+  tombstones: number;
+  attemptCounters: number;
+  oauthStates: number;
+}
+
+export const emptyPurge = (): PurgeResult => ({ sections: 0, tombstones: 0, attemptCounters: 0, oauthStates: 0 });
+
+/** Delete one guild's expired rows at `now`, at most PURGE_CAP per statement: one batch, guild-scoped. */
+export async function purgeGuild(tenant: Tenant, guildId: string, now: number): Promise<PurgeResult> {
+  const calls = purgeCalls();
+  const r = await tenant.withClock(fixedClock(now)).batch({ guildId }, calls);
+  const changes = (i: number) => r[i]?.changes ?? 0;
+  return {
+    sections: changes(0),
+    tombstones: changes(1),
+    attemptCounters: ATTEMPT_BUCKETS.reduce((n, _b, i) => n + changes(2 + i), 0),
+    oauthStates: changes(calls.length - 1),
+  };
+}
+
+/** What one tick did (counts only). */
+export interface TickResult {
+  /** Guilds in the member D1. */
+  readonly guilds: number;
+  /** Guilds purged (and replayed, as far as the budget went). */
+  readonly visited: number;
+  readonly purged: PurgeResult;
+  readonly replay: ReplayResult;
+  /** The budget ran out before every guild was done; the next tick carries on. */
+  readonly deferred: boolean;
+}
+
+/** Every guild id, a page at a time. */
+async function allGuilds(tenant: Tenant, budget: StatementBudget): Promise<string[]> {
+  const out: string[] = [];
+  for (let after: string | null = null; ; ) {
+    const page: string[] = await tenant.guildPage(after, GUILD_PAGE);
+    budget.spend(1);
+    out.push(...page);
+    if (page.length < GUILD_PAGE) return out;
+    after = page.at(-1) ?? null;
+  }
+}
+
+/**
+ * One scheduled tick at `now` (the Worker passes its clock's reading; tests pass a fixed one): purge, then replay, guild
+ * by guild in the rotated order, within SCHEDULED_STATEMENT_BUDGET (or `budget`).
+ */
+export async function scheduledTick(deps: ReplayDeps, now: number, budget: StatementBudget = new StatementBudget(SCHEDULED_STATEMENT_BUDGET)): Promise<TickResult> {
+  const guilds = await allGuilds(deps.tenant, budget);
+  const start = guilds.length ? Math.floor(now / SCHEDULED_TICK_MS) % guilds.length : 0;
+  const order = [...guilds.slice(start), ...guilds.slice(0, start)];
+  const purged = emptyPurge();
+  const replay = emptyReplay();
+  let visited = 0;
+  let deferred = false;
+  for (const guildId of order) {
+    if (!budget.fits(PURGE_STATEMENTS + 2)) {
+      deferred = true;
+      break;
+    }
+    const p = await purgeGuild(deps.tenant, guildId, now);
+    budget.spend(PURGE_STATEMENTS);
+    purged.sections += p.sections;
+    purged.tombstones += p.tombstones;
+    purged.attemptCounters += p.attemptCounters;
+    purged.oauthStates += p.oauthStates;
+    visited++;
+    const r = await replayGuild(deps, guildId, now, budget, { verify: true });
+    addReplay(replay, r);
+    if (r.deferred) {
+      deferred = true;
+      break;
+    }
+  }
+  return { guilds: guilds.length, visited, purged, replay, deferred };
+}

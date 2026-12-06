@@ -388,6 +388,31 @@
       "rows_read": 2,
       "rows_written": 1
     },
+    "members.memberListAll": {
+      "case": "replay: every member of the guild (the seeded and those earlier cases added, the forgotten member 4 gone)",
+      "rows_read": 7,
+      "rows_written": 0
+    },
+    "members.tombstoneExpire": {
+      "case": "purge: the guild's expired tombstones (1, set up just before; LIMIT PURGE_CAP)",
+      "rows_read": 10,
+      "rows_written": 1
+    },
+    "members.sectionExpire": {
+      "case": "purge (system scope): the guild's expired sections (1, set up just before; LIMIT PURGE_CAP)",
+      "rows_read": 9,
+      "rows_written": 1
+    },
+    "members.guildPageFirst": {
+      "case": "guild cursor (system scope): the first page of guild ids (every guild of the seed and the cases)",
+      "rows_read": 3,
+      "rows_written": 0
+    },
+    "members.guildPageAfter": {
+      "case": "guild cursor (system scope): the guild ids after the all-zero id (every guild of the seed and the cases)",
+      "rows_read": 3,
+      "rows_written": 0
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,

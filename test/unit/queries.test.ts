@@ -5,7 +5,7 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { COLUMNS } from "../../src/db/columns.ts";
 import { CONSENT_GUARD, QUERIES, type Statement } from "../../src/db/queries.ts";
-import { checkStatement, describeStatement } from "../../src/db/tenant.ts";
+import { checkStatement, describeStatement, GUILD_PAGE_SQL, SYSTEM_EXPIRY_TABLES } from "../../src/db/tenant.ts";
 import { ROOT } from "../helpers.ts";
 
 const entries = Object.entries(QUERIES) as [string, Statement][];
@@ -19,6 +19,8 @@ describe("declared statements", () => {
   it.each(entries)("%s is guild-scoped: WHERE guild_id = ? (or inserts guild_id)", (_name, stmt) => {
     const shape = describeStatement(stmt.sql);
     if (Array.isArray(shape)) throw new Error(shape.join("; "));
+    // H-07c: the guild cursor is the one statement that is not guild-scoped (pinned in "system scope" below).
+    if (stmt.scope === "system" && shape.verb === "SELECT") return void expect(GUILD_PAGE_SQL).toContain(stmt.sql);
     expect(Object.keys(COLUMNS.members)).toContain(shape.table);
     if (shape.verb === "INSERT") expect(shape.insertColumns).toContain("guild_id");
     else expect(stmt.sql).toMatch(/\bWHERE\b(.*\bAND\b)?\s*guild_id = \?/);
@@ -29,6 +31,8 @@ describe("declared statements", () => {
     const shape = describeStatement(stmt.sql);
     if (Array.isArray(shape)) throw new Error(shape.join("; "));
     if (shape.verb === "SELECT" || !memberOwned(shape.table)) return;
+    // H-07c: a system expiry delete is the one exception (guild-scoped, expired rows only, LIMIT-bounded; pinned below).
+    if (stmt.scope === "system") return void expect([shape.verb, SYSTEM_EXPIRY_TABLES]).toEqual(["DELETE", expect.arrayContaining([shape.table])]);
     expect(stmt.scope).toBe("member");
     if (shape.verb === "INSERT") expect(shape.insertColumns).toContain("member_id");
     else expect(stmt.sql).toMatch(/\bWHERE\b.*\bmember_id = \?/);
@@ -38,6 +42,8 @@ describe("declared statements", () => {
     expect(entries.filter(([, s]) => s.sql.startsWith("DELETE")).map(([n]) => n)).toEqual([
       "requestNonceTrim", "attemptCountTrim", "oauthStateTake", "oauthStateTrim", "pairingTake", "pairClaimClear", "uploadClaimClear",
       "sectionForget", "consentForget", "contactForget", "pairingForget", "inviteForgetCreator", "inviteForgetRedeemer", "auditForgetActor", "auditForgetSubject", "requestNonceForget", "deviceForget", "memberForget",
+      // H-07c: the expiry purge (src/forget/purge.ts).
+      "tombstoneExpire", "sectionExpire",
     ]);
     // H-07b: every forget delete is an unconditional delete of one member's rows in the context's guild: no LIMIT, no
     // time or other filter, so nothing of the member is left behind by a cap.
@@ -54,7 +60,7 @@ describe("declared statements", () => {
   });
 
   it("the expiry trims delete a bounded number of rows (each ends in LIMIT ?: H-04d fixup 2 CLEANUP_CAP for the unsigned start's; H-05b2 review 1 F2 NONCE_TRIM_CAP for the signed-write nonce trim)", () => {
-    for (const name of ["attemptCountTrim", "oauthStateTrim", "requestNonceTrim"] as const) {
+    for (const name of ["attemptCountTrim", "oauthStateTrim", "requestNonceTrim", "tombstoneExpire", "sectionExpire"] as const) {
       expect(QUERIES[name].sql).toMatch(/ LIMIT \?$/);
       expect(QUERIES[name].binds.at(-1)).toBe("limit");
     }
@@ -217,5 +223,60 @@ describe("consent and expiry rules", () => {
     ["an UPDATE that changes a section's version", () => g(`UPDATE section SET section_version = ? WHERE guild_id = ? AND member_id = ? AND expires_at > ? AND ${GUARD}`, ["section_version", "guild_id", "member_id", "now"], "member"), "must not SET section_version"],
   ])("refuses a section write with %s", (_case, run, expected) => {
     expect(run()).toContainEqual(expect.stringContaining(expected));
+  });
+});
+
+// H-07c: the "system" scope, the one narrow exception to guild and member scoping (checkSystem in src/db/tenant.ts): the
+// guild cursor of the scheduled job, and the guild-scoped expiry delete of a member-owned table. Fail closed: anything
+// else in that scope is refused when the module loads.
+describe("system scope (H-07c)", () => {
+  const sys = (sql: string, binds: string[]) => checkStatement("t", { scope: "system", sql, binds });
+
+  it("declares exactly the guild cursor and the section expiry in the system scope", () => {
+    expect(entries.filter(([, s]) => s.scope === "system").map(([n, s]) => [n, s.sql])).toEqual([
+      ["sectionExpire", "DELETE FROM section WHERE guild_id = ? AND expires_at <= ? LIMIT ?"],
+      ["guildPageFirst", GUILD_PAGE_SQL[0]],
+      ["guildPageAfter", GUILD_PAGE_SQL[1]],
+    ]);
+    expect(QUERIES.sectionExpire.binds).toEqual(["guild_id", "now", "limit"]);
+    expect(SYSTEM_EXPIRY_TABLES).toEqual(["section"]);
+    // The tombstone purge needs no exception: tombstone is not member-owned, so it is an ordinary guild-scope delete.
+    expect([QUERIES.tombstoneExpire.scope, QUERIES.tombstoneExpire.sql]).toEqual(["guild", "DELETE FROM tombstone WHERE guild_id = ? AND expires_at <= ? LIMIT ?"]);
+  });
+
+  it("accepts the canonical forms", () => {
+    expect(sys("SELECT guild_id FROM guild ORDER BY guild_id LIMIT ?", ["limit"])).toEqual([]);
+    expect(sys("SELECT guild_id FROM guild WHERE guild_id > ? ORDER BY guild_id LIMIT ?", ["guild_id", "limit"])).toEqual([]);
+    expect(sys("DELETE FROM section WHERE guild_id = ? AND expires_at <= ? LIMIT ?", ["guild_id", "now", "limit"])).toEqual([]);
+  });
+
+  it.each<[string, string, string[], string]>([
+    ["a system delete with no expiry conjunct", "DELETE FROM section WHERE guild_id = ? LIMIT ?", ["guild_id", "limit"], "expires_at <= ? bound to now"],
+    ["a system delete of live rows (expires_at >)", "DELETE FROM section WHERE guild_id = ? AND expires_at > ? LIMIT ?", ["guild_id", "now", "limit"], "expires_at <= ? bound to now"],
+    ["a system delete whose expiry is a caller value", "DELETE FROM section WHERE guild_id = ? AND expires_at <= ? LIMIT ?", ["guild_id", "expires_at", "limit"], "must bind now"],
+    ["an unbounded system delete", "DELETE FROM section WHERE guild_id = ? AND expires_at <= ?", ["guild_id", "now"], "must end in LIMIT ?"],
+    ["an unscoped system delete", "DELETE FROM section WHERE expires_at <= ? LIMIT ?", ["now", "limit"], "must be guild-scoped"],
+    ["a system delete scoped by a range on guild_id", "DELETE FROM section WHERE guild_id > ? AND expires_at <= ? LIMIT ?", ["guild_id", "now", "limit"], "must be guild-scoped"],
+    ["a system delete that binds member_id", "DELETE FROM section WHERE guild_id = ? AND member_id = ? AND expires_at <= ? LIMIT ?", ["guild_id", "member_id", "now", "limit"], "never binds member_id"],
+    ["a system delete with another filter", "DELETE FROM section WHERE guild_id = ? AND kind = ? AND expires_at <= ? LIMIT ?", ["guild_id", "kind", "now", "limit"], "guild_id and expires_at only"],
+    ["a system delete of request_nonce (its backlog purge is H-10's)", "DELETE FROM request_nonce WHERE guild_id = ? AND expires_at <= ? LIMIT ?", ["guild_id", "now", "limit"], "request_nonce is never system scope"],
+    ["a system delete of a table off the allowlist", "DELETE FROM pairing WHERE guild_id = ? AND expires_at <= ? LIMIT ?", ["guild_id", "now", "limit"], "may not delete from pairing"],
+    ["a system delete with an ORDER BY", "DELETE FROM section WHERE guild_id = ? AND expires_at <= ? ORDER BY expires_at LIMIT ?", ["guild_id", "now", "limit"], "must be exactly"],
+    ["a system delete with expires_at < instead of <=", "DELETE FROM section WHERE guild_id = ? AND expires_at < ? LIMIT ?", ["guild_id", "now", "limit"], "expires_at <= ? bound to now"],
+    ["a system update", "UPDATE section SET expires_at = ? WHERE guild_id = ? AND expires_at <= ?", ["expires_at", "guild_id", "now"], "only pages guild ids or deletes expired rows"],
+    ["a system insert", "INSERT INTO tombstone (guild_id, kind, key_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)", ["guild_id", "kind", "key_hash", "created_at", "expires_at"], "only pages guild ids or deletes expired rows"],
+    ["a system read of another table", "SELECT member_id FROM member ORDER BY member_id LIMIT ?", ["limit"], "reads only the guild cursor"],
+    ["a system read of another guild column", "SELECT guild_id, status FROM guild ORDER BY guild_id LIMIT ?", ["limit"], "reads only the guild cursor"],
+    ["an unbounded guild cursor", "SELECT guild_id FROM guild ORDER BY guild_id", [], "reads only the guild cursor"],
+    ["a system read with a section's consent guard stripped", `SELECT kind FROM section WHERE guild_id = ? AND expires_at > ? AND ${CONSENT_GUARD}`, ["guild_id", "now"], "reads only the guild cursor"],
+  ])("refuses %s", (_case, sql, binds, expected) => {
+    expect(sys(sql, binds)).toContainEqual(expect.stringContaining(expected));
+  });
+
+  it("the guild and member rules are unchanged for every other scope: a guild-scope delete of expired sections is still refused", () => {
+    const g = checkStatement("t", { scope: "guild", sql: "DELETE FROM section WHERE guild_id = ? AND expires_at <= ? LIMIT ?", binds: ["guild_id", "now", "limit"] });
+    expect(g).toContainEqual(expect.stringContaining("writes to member-owned table section must be member-scoped"));
+    const cursor = checkStatement("t", { scope: "guild", sql: "SELECT guild_id FROM guild WHERE guild_id > ? ORDER BY guild_id LIMIT ?", binds: ["guild_id", "limit"] });
+    expect(cursor).toContainEqual(expect.stringContaining("must be guild-scoped"));
   });
 });

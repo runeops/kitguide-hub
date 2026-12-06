@@ -4,6 +4,8 @@
 // bound value is checked against src/db/columns.ts; *_enc and *_hmac take bytes only. `now` binds come from
 // the injected clock (src/time.ts), checked for plausibility, never from params. Errors name the statement
 // and bind, never a value. src/forget/log.ts is the only other writer (forget_log D1, append-only).
+// H-07c adds the "system" scope (checkSystem below): the guild cursor (Tenant.guildPage) and the guild-scoped expiry
+// delete of a member-owned table (SYSTEM_EXPIRY_TABLES), for the scheduled purge and replay. Nothing else may use it.
 import { isPlausibleNow, type Clock } from "../time.ts";
 import { COLUMNS, HUB_CONFIG_TABLES, MAX_SECTION_BYTES, type ColumnSpec, type MemberTable } from "./columns.ts";
 import type { D1Database, D1PreparedStatement, D1Value } from "./d1.ts";
@@ -291,6 +293,47 @@ const CONSENTED = {
 type Cols = Record<string, ColumnSpec>;
 const tableCols = (t: string): Cols | undefined => (COLUMNS.members as Record<string, Cols>)[t];
 
+/**
+ * H-07c system scope: the member-owned tables whose expired rows a system statement may delete without a member scope
+ * (the scheduled purge: src/forget/purge.ts). Only section (RULINGS #3). request_nonce is never one: its expired
+ * backlog's purge is H-10's (Kitguide Lead ruling 2026-12-04 10:33 AM CT #3), and the signer's own NONCE_TRIM_CAP trim
+ * stays the only one.
+ */
+export const SYSTEM_EXPIRY_TABLES = ["section"] as const;
+/** H-07c: the only system reads, the guild cursor (Tenant.guildPage): exactly these two texts. */
+export const GUILD_PAGE_SQL = ["SELECT guild_id FROM guild ORDER BY guild_id LIMIT ?", "SELECT guild_id FROM guild WHERE guild_id > ? ORDER BY guild_id LIMIT ?"] as const;
+/** Pure: the one shape of a system DELETE. */
+const systemDeleteSql = (table: string) => `DELETE FROM ${table} WHERE guild_id = ? AND expires_at <= ? LIMIT ?`;
+
+/**
+ * Pure (H-07c): findings for a "system" statement. Fail closed: the scope allows exactly two shapes, and nothing else.
+ *   * The guild cursor: one of GUILD_PAGE_SQL (SELECT guild_id FROM guild [WHERE guild_id > ?] ORDER BY guild_id LIMIT ?),
+ *     the only statement that reads across guilds, and only guild ids.
+ *   * An expiry delete: DELETE FROM t WHERE guild_id = ? AND expires_at <= ? LIMIT ?, t in SYSTEM_EXPIRY_TABLES,
+ *     expires_at bound to now (the tenant clock), guild_id from the context. It is guild-scoped like every other
+ *     statement; it only drops the member scope a write to a member-owned table otherwise needs. No member_id, no other
+ *     filter, and always a LIMIT: never an unbounded delete, never a delete of a live row.
+ */
+function checkSystem(stmt: Statement, shape: StatementShape): string[] {
+  const out: string[] = [];
+  if (shape.verb === "SELECT") {
+    if (!(GUILD_PAGE_SQL as readonly string[]).includes(stmt.sql)) out.push(`system scope reads only the guild cursor (${GUILD_PAGE_SQL.join(" | ")})`);
+    return out;
+  }
+  if (shape.verb !== "DELETE") return ["system scope only pages guild ids or deletes expired rows (SELECT guild_id … or DELETE)"];
+  if (shape.table === "request_nonce") out.push("request_nonce is never system scope (its expired backlog's purge is H-10's)");
+  else if (!(SYSTEM_EXPIRY_TABLES as readonly string[]).includes(shape.table)) out.push(`system scope may not delete from ${shape.table} (SYSTEM_EXPIRY_TABLES: ${SYSTEM_EXPIRY_TABLES.join(", ")})`);
+  const pinnedGuild = shape.sites.filter((s) => s.name === "guild_id" && s.region === "where" && s.conjunct && (s.op === "=" || s.op === "=="));
+  if (pinnedGuild.length !== 1 || shape.sites.filter((s) => s.name === "guild_id").length !== 1) out.push("a system DELETE must be guild-scoped: WHERE guild_id = ?, bound once");
+  if (shape.sites.some((s) => s.name === "member_id")) out.push("a system statement never binds member_id");
+  const expiry = shape.sites.some((s, i) => s.name === "expires_at" && s.region === "where" && s.conjunct && s.op === "<=" && stmt.binds[i] === "now");
+  if (!expiry) out.push("a system DELETE must have the top-level conjunct expires_at <= ? bound to now (expired rows only)");
+  if (!/ LIMIT \?$/.test(stmt.sql) || stmt.binds.at(-1) !== "limit") out.push("a system DELETE must end in LIMIT ? (bounded)");
+  if (shape.sites.length !== 3) out.push("a system DELETE filters on guild_id and expires_at only");
+  if (!out.length && stmt.sql !== systemDeleteSql(shape.table)) out.push(`a system DELETE must be exactly: ${systemDeleteSql(shape.table)}`);
+  return out;
+}
+
 /** Pure: findings for one declared statement (empty means it is well-formed and tenant-scoped). */
 export function checkStatement(name: string, stmt: Statement): string[] {
   const shape = describeStatement(stmt.sql);
@@ -322,6 +365,8 @@ export function checkStatement(name: string, stmt: Statement): string[] {
   for (const c of shape.steps) if (cols[c]?.class !== "count") f(`a counter step (${c} = ${c} ± 1) is allowed only on a count column`);
   for (const c of shape.copied) if (shape.source !== undefined && !Object.hasOwn(colsOf(shape.source), c)) f(`column ${c} is not in ${shape.source}`);
   if (new Set(shape.insertColumns).size !== shape.insertColumns.length) f("an INSERT column appears twice");
+  // H-07c: the system scope has its own, narrower rules (checkSystem), instead of the guild and member rules below.
+  if (stmt.scope === "system") return [...out, ...checkSystem(stmt, shape).map((m) => `${name}: ${m}`)];
 
   const pinned = (col: string, table: string) =>
     shape.sites.some((s) => s.name === col && s.table === table && s.region === "where" && s.conjunct && (s.op === "=" || s.op === "=="));
@@ -478,7 +523,7 @@ export class Tenant {
 
   /** Run one declared statement for this tenant. */
   async query<N extends QueryName>(ctx: TenantContext, name: N, params: ParamsOf<N>): Promise<QueryResult> {
-    const c = this.#compiled(name);
+    const c = this.#notCursor(this.#compiled(name));
     const stmt = this.#bind(ctx, c, params as Record<string, unknown>, c.usesNow ? this.#now(c.name) : null);
     const r = c.verb === "SELECT" ? await stmt.all() : await stmt.run();
     return { rows: r.results.map(normalise), rowsRead: r.meta.rows_read ?? 0, rowsWritten: r.meta.rows_written ?? 0, changes: r.meta.changes ?? 0 };
@@ -492,13 +537,34 @@ export class Tenant {
     const compiled = calls.map((call) => {
       const [name, params] = isMemberCall(call) ? call.call : call;
       const callCtx: TenantContext = isMemberCall(call) ? { guildId: ctx.guildId, memberId: call.memberId } : ctx;
-      return [this.#compiled(name), params, callCtx] as const;
+      return [this.#notCursor(this.#compiled(name)), params, callCtx] as const;
     });
     const first = compiled.find(([c]) => c.usesNow)?.[0];
     const now = first ? this.#now(first.name) : null;
     const stmts = compiled.map(([c, params, callCtx]) => this.#bind(callCtx, c, params as Record<string, unknown>, now));
     const results = await this.#db.batch(stmts);
     return results.map((r) => ({ rows: r.results.map(normalise), rowsRead: r.meta.rows_read ?? 0, rowsWritten: r.meta.rows_written ?? 0, changes: r.meta.changes ?? 0 }));
+  }
+
+  /**
+   * H-07c: one page of guild ids, ascending, after `after` (exclusive; null: from the first), at most `limit`. The guild
+   * cursor of the scheduled purge and replay (system scope): the only read across guilds, and it returns guild ids only.
+   */
+  async guildPage(after: string | null, limit: number): Promise<string[]> {
+    if (after !== null && (typeof after !== "string" || !ID_RE.test(after))) throw new TenantError("bad_context", "guildPage: the cursor must be a guild id");
+    const c = this.#compiled(after === null ? "guildPageFirst" : "guildPageAfter");
+    const r = await this.#bind({ guildId: after ?? "" }, c, { limit }, null).all();
+    return r.results.map(normalise).map((row) => {
+      const id = row["guild_id"];
+      if (typeof id !== "string" || !ID_RE.test(id)) throw new TenantError("bad_row", "guildPage: unexpected row");
+      return id;
+    });
+  }
+
+  /** H-07c: the guild cursor runs only through guildPage, never with a tenant context as its cursor. */
+  #notCursor(c: Compiled): Compiled {
+    if (c.scope === "system" && c.verb === "SELECT") throw new TenantError("system_cursor", `${c.name}: the guild cursor runs only through guildPage`);
+    return c;
   }
 
   #compiled(name: QueryName): Compiled {
@@ -515,7 +581,9 @@ export class Tenant {
   }
 
   #bind(ctx: TenantContext, c: Compiled, params: Record<string, unknown>, now: number | null): D1PreparedStatement {
-    if (typeof ctx.guildId !== "string" || !ID_RE.test(ctx.guildId)) throw new TenantError("bad_context", `${c.name}: context needs a guildId`);
+    // Every statement binds guild_id from the context, except the guild cursor's first page (system scope, no bind).
+    const needsGuild = c.scope !== "system" || c.binds.includes("guild_id");
+    if (needsGuild && (typeof ctx.guildId !== "string" || !ID_RE.test(ctx.guildId))) throw new TenantError("bad_context", `${c.name}: context needs a guildId`);
     if (ctx.memberId !== undefined && (typeof ctx.memberId !== "string" || !ID_RE.test(ctx.memberId))) throw new TenantError("bad_context", `${c.name}: context memberId is malformed`);
     if (c.scope === "member" && ctx.memberId === undefined) throw new TenantError("bad_context", `${c.name}: member scope needs a memberId`);
     const keys = Object.keys(params);

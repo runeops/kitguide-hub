@@ -63,9 +63,14 @@ describe("forget_log", () => {
     expect(await snapshot()).toEqual(before);
   });
 
-  it("log.ts exposes one append and (H-07a, option B; H-07b) two SELECT-only lookups; none can UPDATE or DELETE", () => {
+  it("log.ts exposes one append and (H-07a, option B; H-07b; H-07c) three SELECT-only lookups and replay's SQL builder; none can UPDATE or DELETE", () => {
     const fns = Object.entries(log).filter(([, v]) => typeof v === "function").map(([k]) => k).sort();
-    expect(fns).toEqual(["appendForgetEvent", "latestGroupEvent", "latestMemberEvent"]);
+    expect(fns).toEqual(["appendForgetEvent", "latestGroupEvent", "latestMemberEvent", "memberEventsPage", "memberEventsSql"]);
+    // H-07c: replay's read, for 1..MEMBER_EVENTS_MAX_MEMBERS member hashes: a SELECT of one guild's events, paged.
+    for (const n of [1, log.MEMBER_EVENTS_MAX_MEMBERS]) {
+      expect(log.memberEventsSql(n)).toMatch(/^SELECT event_id, member_key_hash, consent_group, action, at FROM forget_event WHERE guild_key_hash = \? AND member_key_hash IN \(\?(, \?)*\) AND event_id > \? ORDER BY event_id LIMIT \?$/);
+      expect(log.memberEventsSql(n)).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE)\b|;/);
+    }
     expect(log.LATEST_MEMBER_EVENT_SQL).toMatch(/^SELECT receipt_id, action, at FROM forget_event WHERE member_key_hash = \? AND guild_key_hash = \? AND consent_group IS NULL ORDER BY event_id DESC LIMIT 1$/);
     expect(log.LATEST_MEMBER_EVENT_SQL).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE)\b|;/);
     expect(log.APPEND_SQL).toMatch(/^INSERT INTO forget_event \(/);

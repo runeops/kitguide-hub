@@ -17,6 +17,12 @@
 // same strict write-ahead order: `requested` before its members batch, `completed` only after it commits
 // (src/routes/forget.ts). latestGroupEvent's `consent_group = ?` can never match NULL, so latestMemberEvent is its
 // full-member twin: `consent_group IS NULL`, binding only the two 32-byte keyed hashes. Still SELECT only.
+// H-07c: memberEventsPage is replay's read (src/forget/replay.ts): every event of up to MEMBER_EVENTS_MAX_MEMBERS members
+// of one guild, by their keyed hashes, in event order, a page at a time. SELECT only; it binds the guild hash, the
+// member hashes, an event-id cursor and a limit, and returns event ids, hashes, the consent group, action and time.
+// forget_log holds keyed hashes, which cannot be inverted: replay starts from the members present in the member D1,
+// hashes their ids and asks for their events. There is still no UPDATE, DELETE or trim, and replay's only write is the
+// one `completed` that heals an orphan cycle (appendForgetEvent).
 import { FORGET_ACTIONS } from "../db/columns.ts";
 import type { D1Database } from "../db/d1.ts";
 import { CATALOG_KEY_RE, ID_RE } from "../db/tenant.ts";
@@ -110,6 +116,46 @@ export async function latestMemberEvent(db: D1Database, key: MemberKey): Promise
   if (!(key.memberKeyHash instanceof Uint8Array) || key.memberKeyHash.byteLength !== 32) throw new TypeError("forget_log: memberKeyHash must be 32 bytes");
   const r = await db.prepare(LATEST_MEMBER_EVENT_SQL).bind(key.memberKeyHash, key.guildKeyHash).all<{ receipt_id: unknown; action: unknown; at: unknown }>();
   return eventRow(r.results[0]);
+}
+
+/** H-07c: at most this many member hashes per memberEventsPage read (binds stay well under D1's 100 per statement). */
+export const MEMBER_EVENTS_MAX_MEMBERS = 50;
+/** H-07c: at most this many events per memberEventsPage read; replay reads the next page after the last event id. */
+export const MEMBER_EVENTS_PAGE = 500;
+
+/** Pure: replay's read for `n` member hashes (1..MEMBER_EVENTS_MAX_MEMBERS). Binds: guild hash, n member hashes, cursor, limit. */
+export function memberEventsSql(n: number): string {
+  if (!Number.isSafeInteger(n) || n < 1 || n > MEMBER_EVENTS_MAX_MEMBERS) throw new TypeError("forget_log: 1 to MEMBER_EVENTS_MAX_MEMBERS member hashes");
+  return `SELECT event_id, member_key_hash, consent_group, action, at FROM forget_event WHERE guild_key_hash = ? AND member_key_hash IN (${Array.from({ length: n }, () => "?").join(", ")}) AND event_id > ? ORDER BY event_id LIMIT ?`;
+}
+
+/** One event as replay reads it: no receipt id, no raw id. */
+export interface MemberEvent {
+  readonly eventId: number;
+  readonly memberKeyHash: Uint8Array;
+  /** null: a full-member forget; a catalog key: that group turned off. */
+  readonly consentGroup: string | null;
+  readonly action: ForgetLogAction;
+  readonly at: number;
+}
+
+/**
+ * H-07c: one page of the forget_log events of these members of this guild (keyed hashes), oldest first, after event id
+ * `after` (0: from the first), at most `limit` (1..MEMBER_EVENTS_PAGE). SELECT only (`.all()`).
+ */
+export async function memberEventsPage(db: D1Database, guildKeyHash: Uint8Array, memberKeyHashes: readonly Uint8Array[], after: number, limit: number = MEMBER_EVENTS_PAGE): Promise<MemberEvent[]> {
+  if (!(guildKeyHash instanceof Uint8Array) || guildKeyHash.byteLength !== 32) throw new TypeError("forget_log: guildKeyHash must be 32 bytes");
+  if (memberKeyHashes.some((h) => !(h instanceof Uint8Array) || h.byteLength !== 32)) throw new TypeError("forget_log: every memberKeyHash must be 32 bytes");
+  if (!Number.isSafeInteger(after) || after < 0) throw new TypeError("forget_log: the cursor must be an event id");
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MEMBER_EVENTS_PAGE) throw new TypeError("forget_log: limit must be 1..MEMBER_EVENTS_PAGE");
+  const r = await db.prepare(memberEventsSql(memberKeyHashes.length)).bind(guildKeyHash, ...memberKeyHashes, after, limit).all<Record<string, unknown>>();
+  return r.results.map((row) => {
+    const { event_id: eventId, member_key_hash: raw, consent_group: group, action, at } = row;
+    const memberKeyHash = Array.isArray(raw) ? Uint8Array.from(raw as number[]) : raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
+    const ok = Number.isSafeInteger(eventId) && memberKeyHash instanceof Uint8Array && memberKeyHash.byteLength === 32 && (group === null || (typeof group === "string" && consentGroupOk(group))) && (FORGET_ACTIONS as readonly unknown[]).includes(action) && Number.isSafeInteger(at);
+    if (!ok) throw new Error("forget_log: unexpected event row");
+    return { eventId: eventId as number, memberKeyHash: memberKeyHash as Uint8Array, consentGroup: group as string | null, action: action as ForgetLogAction, at: at as number };
+  });
 }
 
 /** Append one forget event. The only write the hub makes to forget_log. */

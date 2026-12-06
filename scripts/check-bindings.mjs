@@ -2,11 +2,17 @@
 // Bindings check (H-01). wrangler.jsonc may declare only the D1 bindings `members` and `forget_log`
 // (database_name only), allowlisted top-level keys, and no account or database id anywhere. Wrangler
 // environments do not inherit bindings, so every declared env must itself declare both D1s. Fail closed.
+// H-07c: the top level may also hold `triggers`, whose only key is `crons`: an array of at most MAX_CRONS (5, the
+// Workers Free limit) cron strings of five fields (the scheduled purge and replay). A trigger is not a binding.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse, printParseErrorCode, visit } from "jsonc-parser";
 
-const TOP_KEYS = ["name", "main", "compatibility_date", "d1_databases", "env"];
+const TOP_KEYS = ["name", "main", "compatibility_date", "d1_databases", "env", "triggers"];
+const TRIGGER_KEYS = ["crons"];
+export const MAX_CRONS = 5;
+/** Five space-separated fields of digits, `*`, `/`, `,` and `-` (no names, no seconds field, no `@` shorthand). */
+const CRON_RE = /^[0-9*/,-]+( [0-9*/,-]+){4}$/;
 const ENV_KEYS = ["name", "d1_databases"];
 const D1_KEYS = ["binding", "database_name"];
 const D1_BINDINGS = ["members", "forget_log"];
@@ -70,6 +76,22 @@ function checkD1(d1, path, out) {
   }
 }
 
+/** H-07c: `triggers` holds `crons` only, at most MAX_CRONS cron strings. @param {unknown} t @param {string} path @param {string[]} out */
+function checkTriggers(t, path, out) {
+  if (!isObject(t)) return void out.push(`${path}: must be an object`);
+  for (const k of Object.keys(t)) {
+    if (!TRIGGER_KEYS.includes(k)) out.push(`${path}.${k}: key not allowed (only crons)`);
+  }
+  if (!Object.hasOwn(t, "crons")) return void out.push(`${path}.crons: required`);
+  const crons = t.crons;
+  if (!Array.isArray(crons)) return void out.push(`${path}.crons: must be an array`);
+  if (crons.length > MAX_CRONS) out.push(`${path}.crons: at most ${MAX_CRONS} crons (Workers Free)`);
+  crons.forEach((c, i) => {
+    if (typeof c !== "string" || !CRON_RE.test(c)) out.push(`${path}.crons[${i}]: must be a five-field cron string`);
+  });
+  if (new Set(crons).size !== crons.length) out.push(`${path}.crons: duplicate cron`);
+}
+
 /** @param {Record<string, unknown>} scope @param {string} path @param {string[]} allowed @param {string[]} out */
 function checkScope(scope, path, allowed, out) {
   for (const k of Object.keys(scope)) {
@@ -94,6 +116,7 @@ export function checkBindings(text) {
   const out = keyHazards(text);
   findIds(config, "$", out);
   checkScope(config, "$", TOP_KEYS, out);
+  if (Object.hasOwn(config, "triggers")) checkTriggers(config.triggers, "$.triggers", out);
   if (Object.hasOwn(config, "env")) {
     if (!isObject(config.env)) out.push("$.env: must be an object");
     else {
@@ -112,7 +135,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const findings = checkBindings(readFileSync(file, "utf8"));
     for (const f of findings) console.error(`${file}: ${f}`);
     if (findings.length) process.exit(1);
-    console.log(`check-bindings: ${file} ok (D1 members, forget_log only)`);
+    console.log(`check-bindings: ${file} ok (D1 members, forget_log only; at most ${MAX_CRONS} crons)`);
   } catch (e) {
     console.error(`check-bindings: error: ${e instanceof Error ? e.message : "unknown"}`);
     process.exit(1);

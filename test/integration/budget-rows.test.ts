@@ -210,7 +210,23 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     ["requestNonceForget", "forget: the member's replay rows, live or expired", M, {}],
     ["deviceForget", "forget: the member's devices (1)", M4, {}],
     ["memberForget", "forget: the member row, last (its children already gone)", M4, {}],
+    // H-07c (appended; no deterministic bytes drawn, so every later measurement keeps its keys): replay's member list
+    // and the purge's expiry deletes (each on one row set up just before its case, expired at T0 + 50), and the guild
+    // cursor (system scope, run through Tenant.guildPage; its first page, and the page after the all-zero id).
+    ["memberListAll", "replay: every member of the guild (the seeded and those earlier cases added, the forgotten member 4 gone)", G, { limit: 1000 }],
+    ["tombstoneExpire", "purge: the guild's expired tombstones (1, set up just before; LIMIT PURGE_CAP)", G, { limit: 500 }, () => d1.members.prepare("INSERT INTO tombstone (guild_id, kind, key_hash, created_at, expires_at) VALUES (?, 'budget_lockout', ?, ?, ?)").bind(g.guildId, new Uint8Array(32).fill(14), T0, T0 + 50).run()],
+    ["sectionExpire", "purge (system scope): the guild's expired sections (1, set up just before; LIMIT PURGE_CAP)", G, { limit: 500 }, () => d1.members.prepare("INSERT INTO section (guild_id, member_id, kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, content_hash, body) VALUES (?, ?, 'addons.expired', 1, 1, 'addons.expired', ?, ?, ?, ?, ?, '{}')").bind(g.guildId, M.memberId, T0, T0, T0, T0 + 50, new Uint8Array(32).fill(15)).run()],
+    ["guildPageFirst", "guild cursor (system scope): the first page of guild ids (every guild of the seed and the cases)", { guildId: "0".repeat(32) }, { limit: 100 }],
+    ["guildPageAfter", "guild cursor (system scope): the guild ids after the all-zero id (every guild of the seed and the cases)", { guildId: "0".repeat(32) }, { limit: 100 }],
   ];
+}
+
+/** H-07c: a guild cursor page through Tenant.guildPage on a recording D1, as a QueryResult (rows and D1 meta). */
+async function guildPageMeasured(after: string | null, limit: number) {
+  const rec = recordingD1(d1.members);
+  const ids = await new Tenant(rec.db, clock).guildPage(after, limit);
+  const meta = rec.log[0]?.meta;
+  return { rows: ids.map((guild_id) => ({ guild_id })), rowsRead: meta?.rows_read ?? 0, rowsWritten: meta?.rows_written ?? 0, changes: meta?.changes ?? 0 };
 }
 
 describe("budget rows", () => {
@@ -223,7 +239,8 @@ describe("budget rows", () => {
     for (const [name, what, ctx, params, before] of cases()) {
       nowMs = T0 + 100;
       await before?.();
-      const r = await db.query(ctx, name, params as never);
+      // H-07c: the guild cursor (system scope) runs only through Tenant.guildPage; its rows meta is read the same way.
+      const r = QUERIES[name].scope === "system" && name.startsWith("guildPage") ? await guildPageMeasured(name === "guildPageAfter" ? ctx.guildId : null, (params as { limit: number }).limit) : await db.query(ctx, name, params as never);
       // H-05b1: the upload claim is never stored, so its clear deletes nothing by design.
       expect([name, r.changes > 0 || r.rows.length > 0 || name === "uploadClaimClear"]).toEqual([name, true]);
       statements[`members.${name}`] = { case: what, rows_read: r.rowsRead, rows_written: r.rowsWritten };

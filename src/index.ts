@@ -5,6 +5,10 @@
 // missing binding, key or Discord secret answers
 // 503 before any read or write. Nothing here logs; every error is a stable code ({"ok":false,"error":"<code>"}),
 // never a message or a request value.
+// H-07c: `scheduled` runs the cron (wrangler.jsonc triggers.crons; src/forget/purge.ts scheduledTick): the expiry purge
+// and the forget replay, on the members and forget_log bindings and the keys. It is not a route: nothing reaches it over
+// HTTP. A missing binding or key fails the invocation (ConfigError) before any read or write; so does a verifier finding
+// after a replay (counts only in the error, never an id or a value).
 import { handleInteraction } from "../discord/index.ts";
 import type { SignatureVerifier } from "../discord/verify.ts";
 import { CALLBACK_PATH, discordConfig, HttpDiscordIdP, type DiscordConfig, type DiscordIdP } from "./auth/discord.ts";
@@ -26,6 +30,7 @@ import { readMe } from "./routes/me.ts";
 import { pairDevice } from "./routes/pair.ts";
 import { readGuildAddons } from "./routes/read.ts";
 import { uploadShare } from "./routes/upload.ts";
+import { scheduledTick, type TickResult } from "./forget/purge.ts";
 import { outboundFetch, systemClock } from "./runtime.ts";
 import type { Clock } from "./time.ts";
 
@@ -162,6 +167,25 @@ const httpIdp: IdpFactory = (cfg) => new HttpDiscordIdP(cfg, outboundFetch);
  */
 export const workerHubDeps = (env: Env | undefined): Promise<HubDeps> => hubDeps(env, systemClock, httpIdp, LIMITS);
 
+/**
+ * H-07c: one scheduled tick on `env`, at the injected clock's reading (the Worker passes its one real clock; tests a
+ * fixed one). Fails closed: no members or forget_log binding, or a missing or malformed key, throws ConfigError before
+ * any read or write. A replay whose verifier finds anything throws after the tick (the invocation fails; the error
+ * carries a count only).
+ */
+export async function runScheduled(env: Env | undefined, clock: Clock): Promise<TickResult> {
+  if (!env?.members) throw new ConfigError("members binding");
+  if (!env.forget_log) throw new ConfigError("forget_log binding");
+  const keys = await importHubKeys(env);
+  const result = await scheduledTick({ tenant: new Tenant(env.members, clock), forgetLog: env.forget_log, keys, members: env.members }, clock.now());
+  if (result.replay.findings.length) throw new Error(`scheduled: the forget verifier reported ${String(result.replay.findings.length)} finding(s) after replay`);
+  return result;
+}
+
 export default {
   fetch: (request: Request, env?: Env): Promise<Response> => handle(request, { hub: () => workerHubDeps(env) }),
+  /** H-07c: the cron (wrangler.jsonc triggers.crons). The controller's cron and time are not read: the clock is. */
+  scheduled: async (_controller: unknown, env?: Env): Promise<void> => {
+    await runScheduled(env, systemClock);
+  },
 };

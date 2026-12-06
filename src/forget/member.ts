@@ -8,8 +8,8 @@
 //
 // Nothing here prepares a statement: memberForgetCalls returns declared tenant calls (src/db/queries.ts) that the
 // route runs inside its one signedBatch (src/routes/forget.ts), so every statement is guild-scoped to the signer's
-// guild and the member-keyed ones are member-scoped to the batch context (the forgotten member). H-07c's replay can
-// reuse the same list.
+// guild and the member-keyed ones are member-scoped to the batch context (the forgotten member). H-07c's replay
+// (src/forget/replay.ts) re-applies a restored or orphan forget with the same list.
 import { RETENTION_MS } from "../db/columns.ts";
 import type { QueryName } from "../db/queries.ts";
 import type { Call } from "../db/tenant.ts";

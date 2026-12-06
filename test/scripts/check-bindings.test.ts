@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkBindings } from "../../scripts/check-bindings.mjs";
+import { checkBindings, MAX_CRONS } from "../../scripts/check-bindings.mjs";
+import { SCHEDULED_CRON } from "../../src/forget/purge.ts";
 import { ROOT, runScript, tempDir } from "../helpers.ts";
 
 const FIXTURES = join(ROOT, "test/fixtures/bindings");
@@ -20,6 +21,18 @@ describe("check-bindings", () => {
   it("passes the repo wrangler.jsonc (comments and all)", () => {
     expect(checkBindings(readFileSync(join(ROOT, "wrangler.jsonc"), "utf8"))).toEqual([]);
     expect(runScript("check-bindings.mjs").code).toBe(0);
+  });
+
+  it("H-07c: the repo config declares exactly one cron, the scheduled purge and replay's, and no other trigger", () => {
+    const text = readFileSync(join(ROOT, "wrangler.jsonc"), "utf8");
+    expect(text).toContain(`"triggers": { "crons": ["${SCHEDULED_CRON}"] }`);
+    expect(MAX_CRONS).toBe(5);
+  });
+
+  it("H-07c: passes triggers with up to 5 crons, and an empty cron list", () => {
+    const crons = ["*/15 * * * *", "0 * * * *", "0 0 * * *", "30 2 * * 1-5", "0,30 6 1 * *"];
+    expect(checkBindings(JSON.stringify({ ...base(), triggers: { crons } }))).toEqual([]);
+    expect(checkBindings(JSON.stringify({ ...base(), triggers: { crons: [] } }))).toEqual([]);
   });
 
   it("passes a minimal good config, a narrowing env override, several full envs, and an empty env map", () => {
@@ -61,6 +74,18 @@ describe("check-bindings", () => {
     ["d1_databases not an array", () => ({ ...base(), d1_databases: {} }), "must be an array"],
     ["env not an object", () => ({ ...base(), env: [] }), "$.env: must be an object"],
     ["root not an object", () => [], "root must be an object"],
+    // H-07c: triggers holds crons only, at most 5 (Workers Free), each a five-field cron string; still no ids, no env triggers.
+    ["six crons", () => ({ ...base(), triggers: { crons: ["0 * * * *", "1 * * * *", "2 * * * *", "3 * * * *", "4 * * * *", "5 * * * *"] } }), "$.triggers.crons: at most 5 crons"],
+    ["a trigger key other than crons", () => ({ ...base(), triggers: { crons: ["0 * * * *"], queues: [] } }), "$.triggers.queues: key not allowed"],
+    ["triggers not an object", () => ({ ...base(), triggers: ["0 * * * *"] }), "$.triggers: must be an object"],
+    ["triggers without crons", () => ({ ...base(), triggers: {} }), "$.triggers.crons: required"],
+    ["crons not an array", () => ({ ...base(), triggers: { crons: "0 * * * *" } }), "$.triggers.crons: must be an array"],
+    ["a non-string cron", () => ({ ...base(), triggers: { crons: [15] } }), "$.triggers.crons[0]: must be a five-field cron string"],
+    ["a cron with a seconds field", () => ({ ...base(), triggers: { crons: ["0 */15 * * * *"] } }), "$.triggers.crons[0]: must be a five-field cron string"],
+    ["a cron shorthand", () => ({ ...base(), triggers: { crons: ["@daily"] } }), "$.triggers.crons[0]: must be a five-field cron string"],
+    ["a duplicate cron", () => ({ ...base(), triggers: { crons: ["0 * * * *", "0 * * * *"] } }), "$.triggers.crons: duplicate cron"],
+    ["an id inside triggers", () => ({ ...base(), triggers: { crons: [], [ID("account")]: FAKE } }), "ids must never be committed"],
+    ["triggers inside an env", () => ({ ...base(), env: { production: { d1_databases: D1, triggers: { crons: ["0 * * * *"] } } } }), "$.env.production.triggers: key not allowed"],
   ])("flags %s", (_name, make, expected) => {
     expect(checkBindings(JSON.stringify(make()))).toContainEqual(expect.stringContaining(expected));
   });

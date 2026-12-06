@@ -1,5 +1,7 @@
 // Worker config. No account or database ids are ever committed: Nathan supplies them at deploy time
 // (docs/MODULE.md rule 14). Bindings: these two D1s only (rule 16); scripts/check-bindings.mjs enforces it.
+// H-07c: one cron (of the 5 Workers Free allows), the scheduled expiry purge and forget replay (src/forget/purge.ts
+// SCHEDULED_CRON; every 15 minutes, bounded work per tick, the rest on the next one).
 {
   "name": "kitguide-hub",
   "main": "src/index.ts",
@@ -7,5 +9,6 @@
   "d1_databases": [
     { "binding": "members", "database_name": "kitguide-hub-members" },
     { "binding": "forget_log", "database_name": "kitguide-hub-forget-log" }
-  ]
+  ],
+  "triggers": { "crons": ["*/15 * * * *"] }
 }

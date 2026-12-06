@@ -60,7 +60,7 @@ export const FORGET_MANIFEST = {
     action: "delete_rows",
     memberKeys: ["member_id"],
     discordColumns: [],
-    note: "Latest-only shared sections (D-024), with the exact stamp (H-05b1: observed_at ms plus observed_sub_ns). Also removed by ON DELETE CASCADE from member, and with their consent group when it is revoked (migration 0002).",
+    note: "Latest-only shared sections (D-024), with the exact stamp (H-05b1: observed_at ms plus observed_sub_ns). Also removed by ON DELETE CASCADE from member, and with their consent group when it is revoked (migration 0002). H-07c: deleted at expiry, 30 days after the last successful upload or heartbeat, by the scheduled purge (src/forget/purge.ts sectionExpire).",
   },
   tombstone: {
     action: "keep_hashed",
