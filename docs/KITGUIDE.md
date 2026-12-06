@@ -1,4 +1,4 @@
-<!-- vendored from runeops/kitguide-data:docs/KITGUIDE.md @ 84c1a57ba503ec7bf47a8ddbb4d9901937bd9137; do not edit; re-pin via a rails slice -->
+<!-- vendored from runeops/kitguide-data:docs/KITGUIDE.md @ 80ca1123c033838db9211d881a38ef07ae6dd8ca; do not edit; re-pin via a rails slice -->
 # KITGUIDE.md — the one reference for Kitguide (v0.8)
 
 > Written 2026-12-01; amendments D-022–D-026 Accepted 2026-12-02 1:14 AM CT (Nathan); D-027 Accepted 2026-12-02 1:27 AM CT; D-015 amended 2026-12-02 1:49 AM CT; D-020 amended 2026-12-02 1:53–1:56 AM CT (Lead as manager; rename/G0 start gate waived for App and Hub). Discord is full Fable from the start. Remaining **OPEN** items are undecided.
@@ -82,7 +82,7 @@ The 2026-11-26 library decisions still hold. Every lane, including a future hub 
 
 ## 6. Data contracts
 
-- Source of truth: `runeops/kitguide-data/contract/` (v1 exchange formats). Current daily-snapshot contract is v4 (`contract/v4/daily-snapshot.schema.json`, `DAILY_VERSION` 4); v3 is kept for reference. The app vendors exchange formats under `contract/waypoint-v1/` with fixtures.
+- Source of truth: `runeops/kitguide-data/contract/` (v1 exchange formats). Current daily-snapshot contract is v5 (`contract/v5/daily-snapshot.schema.json`, `DAILY_VERSION` 5); v4 and v3 are read as history. The app vendors exchange formats under `contract/waypoint-v1/` with fixtures.
 - A contract change is a **paired change**: pin both repos' SHAs and the fixture digest, prove old and new compatibility, ship the reader first with the new producer disabled, and turn it on only after both land (Astra).
 - Exchange formats keep "no guildmate data". Hub formats (`guildhub-*`) are a separate family; importers refuse the other family (Fable neutral, RC-G; proposed).
 - Shared values carry `source`, `observed_at` and confidence. Unknown is null with a reason, never 0.

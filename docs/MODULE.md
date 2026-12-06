@@ -1,6 +1,6 @@
 # Hub MODULE.md
 
-> Against `docs/KITGUIDE.md` (KG; vendored v0.8 @`84c1a57`, the guild-name scrub of v0.8 @`fae547a`), which wins conflicts (D-021). KG's appendix is not vendored; its relative `kitguide/APPENDIX.md` links resolve in `runeops/kitguide-data` (`docs/kitguide/APPENDIX.md` @`fae547a`). **Additive only:** never relaxes KG (D-025 already supersedes former rules 5 and 9). On any other conflict, stop and report. **R1**, **R2**, **R3** = Kitguide Lead rulings of 2026-12-01 23:52 CT, 2026-12-02, and 2026-12-02 2:05 AM CT (under Nathan's delegation).
+> Against `docs/KITGUIDE.md` (KG; vendored v0.8 @`80ca112`, the §6 daily-snapshot v5 pin of the guild-name-scrubbed v0.8 @`84c1a57`), which wins conflicts (D-021). KG's appendix is not vendored; its relative `kitguide/APPENDIX.md` links resolve in `runeops/kitguide-data` (`docs/kitguide/APPENDIX.md` @`fae547a`). **Additive only:** never relaxes KG (D-025 already supersedes former rules 5 and 9). On any other conflict, stop and report. **R1**, **R2**, **R3** = Kitguide Lead rulings of 2026-12-01 23:52 CT, 2026-12-02, and 2026-12-02 2:05 AM CT (under Nathan's delegation).
 
 ## 1. Owns
 
@@ -42,3 +42,4 @@ Integration branch: `build/integration` (Kitguide Lead, 2026-12-02; KG §3 rule 
 - 2026-12-03 (H-04c): rule 10 names its one exemption, `HUB_CONFIG_TABLES` (Kitguide Lead ruling 2026-12-03, H-04b's `guard_policy`).
 - 2026-12-06 (re-pin, rails): re-pinned KG v0.6 @`58a92e2` (guild name scrubbed without a re-pin) to v0.8 @`84c1a57` (v0.8 @`fae547a` with the guild name scrubbed; D-015 and D-020 amendments, appendix split, hub trunk confirmed in §3 rule 8). Ports the archived 2026-12-05 drift-check re-pin. No rule here changed.
 - 2026-12-06 (re-pin, rails): §1 records `runeops/kitguide-hub` as a public repo (Lead ruling 2026-12-06).
+- 2026-12-06 (re-pin, rails): re-pinned KG v0.8 @`84c1a57` to v0.8 @`80ca112` (§6 daily-snapshot contract v4→v5; v4 and v3 are read as history). No rule here changed.
