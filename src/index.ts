@@ -49,7 +49,7 @@ export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>
   "/v1/consent/grant": ["POST", grantConsent],
   /** H-05c: H-05b1's commitHeartbeat; shares the member's 15-minute slot with uploads; a used slot is a 200 no-op. */
   "/v1/heartbeat": ["POST", postHeartbeat],
-  /** H-07a: turn the signer's own consent group off (its sections go with it), then one forget_log event. */
+  /** H-07a: turn the signer's own consent group off (its sections go with it), bracketed by forget_log requested / completed (option B). */
   "/v1/consent/revoke": ["POST", revokeConsent],
 };
 

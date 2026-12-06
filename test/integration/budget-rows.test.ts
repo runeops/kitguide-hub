@@ -290,13 +290,14 @@ describe("budget rows", () => {
     for (const [k, v] of Object.entries(ch.heartbeat.refusals)) expect([k, v.request.rows_written]).toEqual([k, k === "guild_frozen_first_in_window" ? 4 : 0]);
     for (const [k, v] of Object.entries(ch.consent_grant.refusals)) expect([k, v.request.rows_written]).toEqual([k, k === "guild_frozen" ? 4 : 0]);
     for (const [k, v] of Object.entries({ ...ch.consent_grant.paths, ...ch.heartbeat.paths })) expect([k, v.batches]).toEqual([k, 1]);
-    // H-07a: the revoke is one guarded batch on the members D1 and, after it commits, one forget_log append (the same
-    // rows as forget_log.appendForgetEvent). Every other path writes 0 rows to either D1 but a frozen guild's
-    // once-per-request audit (4), and none appends to forget_log.
+    // H-07a (option B): the revoke is the guard probe (never commits), then on forget_log one SELECT-only lookup and a
+    // requested append, then one guarded batch on the members D1, then a completed append: two appends (each the rows
+    // of forget_log.appendForgetEvent). Every other path writes 0 rows to either D1 but a frozen guild's
+    // once-per-request audit (4); an already-revoked group whose cycle is complete only reads forget_log.
     const cr = consentRevoke;
     console.log(`budget-rows: POST /v1/consent/revoke: ${Object.entries({ ...cr.paths, ...cr.refusals }).map(([k, v]) => `${k} ${JSON.stringify(v.request)} forget_log ${JSON.stringify(v.forget_log)}`).join(", ")}`);
-    expect(cr.paths.first_revoke.forget_log).toEqual({ rows_read: statements["forget_log.appendForgetEvent"]?.rows_read, rows_written: statements["forget_log.appendForgetEvent"]?.rows_written });
-    expect(cr.paths.first_revoke.batches).toBe(1);
+    expect(cr.paths.first_revoke.forget_log.rows_written).toBe(2 * (statements["forget_log.appendForgetEvent"]?.rows_written ?? NaN));
+    expect(cr.paths.first_revoke.batches).toBe(2);
     expect(cr.paths.already_revoked.request.rows_written).toBe(0);
     for (const [k, v] of Object.entries({ ...cr.refusals, already_revoked: cr.paths.already_revoked })) expect([k, v.request.rows_written, v.forget_log.rows_written]).toEqual([k, k === "guild_frozen" ? 4 : 0, 0]);
     // No new day cap or limiter bucket: the attack day stays 49,299 rows written.
@@ -720,10 +721,10 @@ async function measureConsentRevoke() {
     await hub.raw("UPDATE guild SET status = 'frozen' WHERE guild_id = ?", g.guildId);
     const guild_frozen = await run(403, await sign());
     return {
-      case: "POST /v1/consent/revoke end to end (H-07a): one member with one live, covered section (catalog v1's one consent group). request = every members-D1 statement the request ran: the signed pre-read (device), the consent pre-read (consentList), the replay probe when a refusal, a never-granted group or an already-revoked one is answered before the batch ([guard, tombstone, tombstone]: never commits, 0/0), the one batch [guard, consentRevoke (member migration 0002's trigger deletes the group's section in the same statement), auditInsert, trim], and any follow-up (a freeze's audit). forget_log = the forget_log D1's statements: the one append after the batch commits, on the success path only. batches counts members-D1 batches, aborted ones included.",
+      case: "POST /v1/consent/revoke end to end (H-07a, Kitguide Lead option B): one member with one live, covered section (catalog v1's one consent group). request = every members-D1 statement the request ran: the signed pre-read (device), the consent pre-read (consentList), the replay probe ([guard, tombstone, tombstone]: never commits, 0/0; on every path that gets past the body, the accepted one included), the one batch [guard, consentRevoke (member migration 0002's trigger deletes the group's section in the same statement), auditInsert, trim], and any follow-up (a freeze's audit). forget_log = the forget_log D1's statements: the SELECT-only group lookup (keyed hashes plus the catalog key) on the accepted and already-revoked paths, the requested append before the batch and the completed append after it commits (accepted path only; an already-revoked group whose cycle has no completed appends one, a heal not measured here: the rows of forget_log.appendForgetEvent). batches counts members-D1 batches, aborted ones included.",
       paths: { first_revoke, already_revoked },
       refusals: { auth_replayed, consent_not_granted, unknown_consent_group, bad_request, guild_frozen },
-      note: "H-07a adds no day cap and no limiter bucket: attack_day (49,299) is unchanged. A revoke is member activity behind a device key, like the grant: one guarded batch plus one forget_log append per accepted revoke, and a revoke needs an active consent, so each accepted revoke follows an accepted grant. A second revoke of the same group is a 200 no-op that writes nothing to either D1.",
+      note: "H-07a adds no day cap and no limiter bucket: attack_day (49,299) is unchanged. A revoke is member activity behind a device key, like the grant: one guarded batch plus two forget_log appends (requested, completed) per accepted revoke, and a revoke needs an active consent, so each accepted revoke follows an accepted grant. A second revoke of the same group is a 200 no-op that writes nothing to either D1 once the cycle has its completed event (it reads forget_log once).",
     };
   } finally {
     await hub.dispose();

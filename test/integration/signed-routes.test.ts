@@ -58,9 +58,15 @@ describe("W1: one state-changing batch per signed write; only declared replay-cl
     const rec = recordingD1(hub.d1.members);
     const res = await hub.call(await hub.sign(g.owner.device, g.guildId, method ?? "POST", path, await fixture()), rec.db);
     expect(res.status).toBeLessThan(300);
-    const batches = new Set(rec.log.map((r) => r.batch).filter((b) => b !== null));
-    expect(batches.size).toBe(1);
-    const batch = rec.log.filter((r) => r.batch !== null);
+    const ids = [...new Set(rec.log.map((r) => r.batch).filter((b) => b !== null))];
+    // A batch that never committed carries no meta. The only one allowed on an accepted request is guardFirst's probe
+    // [guard, tombstoneAdd K, tombstoneAdd K] (it always rolls back), and only on the consent revoke: Kitguide Lead
+    // option B lets replay and the guard answer before its forget_log `requested` append (ADR 0001, "Forget").
+    const committed = ids.filter((b) => rec.log.some((r) => r.batch === b && r.meta !== undefined));
+    const probes = ids.filter((b) => !committed.includes(b)).map((b) => rec.log.filter((r) => r.batch === b).map((r) => r.sql));
+    expect(committed.length).toBe(1);
+    expect(probes).toEqual(path === "/v1/consent/revoke" ? [[QUERIES.requestNonceInsert.sql, QUERIES.tombstoneAdd.sql, QUERIES.tombstoneAdd.sql]] : []);
+    const batch = rec.log.filter((r) => r.batch === committed[0]);
     // Only declared replay-class statements may precede the guard (fixup 2; Lead ruling 10:33 AM CT #1): the upload's
     // device mark, so a below-mark replay answers auth_replayed before the guard's codes. Every other route: none.
     const guard = batch.findIndex((r) => r.sql === QUERIES.requestNonceInsert.sql);

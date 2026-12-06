@@ -1,15 +1,18 @@
 // forget_log writer (H-03 append-only writer and types; H-07 uses it). The forget_log D1 is separate and
-// never Time-Travel-restored (RULINGS #5). This module exposes append only: the database refuses UPDATE and
-// DELETE (migrations/forget-log triggers), and there is no trim. Events hold hashed keys, an action, a time
-// and a receipt id: no member bodies, no hub ids, no Discord IDs. Errors never echo a value.
+// never Time-Travel-restored (RULINGS #5). This module exposes one append (appendForgetEvent, the only write) and,
+// since H-07a, one SELECT-only lookup (latestGroupEvent). Nothing here may UPDATE or DELETE: the database refuses
+// both (migrations/forget-log triggers), and there is no trim. Events hold hashed keys, an action, a time and a
+// receipt id: no member bodies, no hub ids, no Discord IDs. Errors never echo a value.
 //
 // H-07a (forget_log migration 0002; Kitguide Lead Q1): an event may name one consent group. consentGroup null (or
 // left out) is a full-member forget; a catalog key means only that group was turned off (POST /v1/consent/revoke).
 // The catalog key is the only plain value besides the hashed keys; it is checked here (CATALOG_KEY_RE, and never
 // exactly 32 lowercase hex, so a hub id cannot pass as a one-segment key) and by 0002's column CHECK. 0002 is
 // additive: no earlier row is rewritten, and the append-only triggers still hold.
-// The two D1s share no transaction: signedBatch runs on the members D1 only, so a route appends here as a second
-// write, only after its members batch has committed.
+// The two D1s share no transaction: signedBatch runs on the members D1 only. The revoke (Kitguide Lead option B,
+// 2026-12-06) therefore appends `requested` before its members batch and `completed` after it commits, and uses
+// latestGroupEvent to finish a cycle a failed request left open (a `requested` with no `completed`). The lookup
+// binds only the two keyed hashes and the catalog key, and returns receipt_id, action and at only.
 import { FORGET_ACTIONS } from "../db/columns.ts";
 import type { D1Database } from "../db/d1.ts";
 import { CATALOG_KEY_RE, ID_RE } from "../db/tenant.ts";
@@ -41,6 +44,42 @@ const RECEIPT_RE = /^[0-9a-f]{32}$/;
 
 /** Pure: null/undefined, or a catalog key that is not a 32-hex hub id (the TS side of migration 0002's CHECK). */
 const consentGroupOk = (v: unknown): v is string | null | undefined => v === null || v === undefined || (typeof v === "string" && CATALOG_KEY_RE.test(v) && !ID_RE.test(v));
+
+/**
+ * The latest event of one signer's consent-group cycle: the newest row (highest event_id) whose keyed hashes and
+ * consent_group match. SELECT only; binds exactly the two 32-byte hashes and the catalog key.
+ */
+export const LATEST_GROUP_EVENT_SQL = "SELECT receipt_id, action, at FROM forget_event WHERE member_key_hash = ? AND guild_key_hash = ? AND consent_group = ? ORDER BY event_id DESC LIMIT 1";
+
+/** What latestGroupEvent returns: no hash, no id but the receipt id. */
+export interface GroupEvent {
+  readonly receiptId: string;
+  readonly action: ForgetLogAction;
+  readonly at: number;
+}
+
+/** The keys a group lookup takes: the two keyed hashes and a catalog key (never null: a full forget is not a group). */
+export interface GroupKey {
+  readonly guildKeyHash: Uint8Array;
+  readonly memberKeyHash: Uint8Array;
+  readonly consentGroup: string;
+}
+
+/**
+ * H-07a (option B): the latest forget_log event for this guild hash, member hash and consent group, or null when there
+ * is none. SELECT only (`.all()`, never `.run()` or `.batch()`); checks its inputs as appendForgetEvent does.
+ */
+export async function latestGroupEvent(db: D1Database, key: GroupKey): Promise<GroupEvent | null> {
+  if (!(key.guildKeyHash instanceof Uint8Array) || key.guildKeyHash.byteLength !== 32) throw new TypeError("forget_log: guildKeyHash must be 32 bytes");
+  if (!(key.memberKeyHash instanceof Uint8Array) || key.memberKeyHash.byteLength !== 32) throw new TypeError("forget_log: memberKeyHash must be 32 bytes");
+  if (typeof key.consentGroup !== "string" || !consentGroupOk(key.consentGroup)) throw new TypeError("forget_log: consentGroup must be a catalog key");
+  const r = await db.prepare(LATEST_GROUP_EVENT_SQL).bind(key.memberKeyHash, key.guildKeyHash, key.consentGroup).all<{ receipt_id: unknown; action: unknown; at: unknown }>();
+  const row = r.results[0];
+  if (!row) return null;
+  const { receipt_id: receiptId, action, at } = row;
+  if (typeof receiptId !== "string" || !RECEIPT_RE.test(receiptId) || !(FORGET_ACTIONS as readonly unknown[]).includes(action) || typeof at !== "number") throw new Error("forget_log: unexpected event row");
+  return { receiptId, action: action as ForgetLogAction, at };
+}
 
 /** Append one forget event. The only write the hub makes to forget_log. */
 export async function appendForgetEvent(db: D1Database, ev: ForgetEvent): Promise<AppendResult> {

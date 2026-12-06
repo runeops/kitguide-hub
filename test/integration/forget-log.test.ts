@@ -1,5 +1,5 @@
 // forget_log is insert-only (H-03 packet decision 7): the database refuses UPDATE, DELETE, REPLACE and
-// upsert, and src/forget/log.ts exposes append only. There is no trim of forget_log.
+// upsert, and src/forget/log.ts exposes one append and (H-07a, option B) one SELECT-only lookup. There is no trim.
 // H-07a (forget_log migration 0002; Kitguide Lead Q1 conditions (a) and (b)): a nullable consent_group column, NULL
 // for a full-member forget or a catalog key for one group turned off. Additive only: 0001's rows survive with NULL,
 // an INSERT that does not name the column still works, and the append-only triggers still hold. The column CHECK and
@@ -63,11 +63,40 @@ describe("forget_log", () => {
     expect(await snapshot()).toEqual(before);
   });
 
-  it("log.ts exposes append only", () => {
-    const fns = Object.entries(log).filter(([, v]) => typeof v === "function").map(([k]) => k);
-    expect(fns).toEqual(["appendForgetEvent"]);
+  it("log.ts exposes one append and (H-07a, option B) one SELECT-only lookup; neither can UPDATE or DELETE", () => {
+    const fns = Object.entries(log).filter(([, v]) => typeof v === "function").map(([k]) => k).sort();
+    expect(fns).toEqual(["appendForgetEvent", "latestGroupEvent"]);
     expect(log.APPEND_SQL).toMatch(/^INSERT INTO forget_event \(/);
     expect(log.APPEND_SQL).not.toMatch(/\b(UPDATE|DELETE|REPLACE|OR)\b/);
+    expect(log.LATEST_GROUP_EVENT_SQL).toMatch(/^SELECT receipt_id, action, at FROM forget_event WHERE member_key_hash = \? AND guild_key_hash = \? AND consent_group = \? ORDER BY event_id DESC LIMIT 1$/);
+    expect(log.LATEST_GROUP_EVENT_SQL).not.toMatch(/\b(INSERT|UPDATE|DELETE|REPLACE)\b|;/);
+  });
+
+  it("latestGroupEvent: the newest event of one guild hash, member hash and group, or null; other groups, members and full forgets do not count; it writes nothing", async () => {
+    const gh = bytes(32);
+    const mh = bytes(32);
+    const key = { guildKeyHash: gh, memberKeyHash: mh, consentGroup: "addons.inventory" };
+    expect(await log.latestGroupEvent(d1.forgetLog, key)).toBeNull();
+    const ids = [newId(), newId()];
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: ids[0] ?? "", guildKeyHash: gh, memberKeyHash: mh, action: "requested", at: 1_800_000_000_000, consentGroup: "addons.inventory" });
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: ids[1] ?? "", guildKeyHash: gh, memberKeyHash: mh, action: "completed", at: 1_800_000_000_000, consentGroup: "addons.inventory" });
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: newId(), guildKeyHash: gh, memberKeyHash: mh, action: "requested", at: 1_800_000_000_001, consentGroup: "addons.other" });
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: newId(), guildKeyHash: gh, memberKeyHash: mh, action: "requested", at: 1_800_000_000_001 });
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: newId(), guildKeyHash: gh, memberKeyHash: bytes(32), action: "requested", at: 1_800_000_000_001, consentGroup: "addons.inventory" });
+    await log.appendForgetEvent(d1.forgetLog, { receiptId: newId(), guildKeyHash: bytes(32), memberKeyHash: mh, action: "requested", at: 1_800_000_000_001, consentGroup: "addons.inventory" });
+    const before = await snapshot();
+    expect(await log.latestGroupEvent(d1.forgetLog, key)).toEqual({ receiptId: ids[1], action: "completed", at: 1_800_000_000_000 });
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("latestGroupEvent refuses a malformed key (a raw id as the group, a short hash, a full-forget null) before touching the database", async () => {
+    const calls: string[] = [];
+    const spy = { prepare: (sql: string) => (calls.push(sql), d1.forgetLog.prepare(sql)), batch: d1.forgetLog.batch.bind(d1.forgetLog) };
+    const key = { guildKeyHash: bytes(32), memberKeyHash: bytes(32), consentGroup: "addons.inventory" };
+    for (const bad of [{ ...key, consentGroup: newId() }, { ...key, consentGroup: null as unknown as string }, { ...key, guildKeyHash: bytes(31) }, { ...key, memberKeyHash: newId() as unknown as Uint8Array }]) {
+      await expect(log.latestGroupEvent(spy, bad)).rejects.toThrow(TypeError);
+    }
+    expect(calls).toEqual([]);
   });
 
   it("refuses malformed events before touching the database", async () => {

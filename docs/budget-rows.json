@@ -1216,18 +1216,18 @@
     "note": "H-05c adds no day cap and no limiter bucket: attack_day (49,299) and the 701-write headroom are unchanged. A heartbeat shares the member's 15-minute slot with uploads (ruling R4), so it adds no writing request: at most 96 slots per member per day, and a used-slot heartbeat writes 0 rows; its free-slot path writes what uploads.paths.heartbeat_free_slot writes (the route adds only the signed pre-read). A consent grant is member activity behind a device key, priced here for H-10: one guarded batch per accepted grant, with no hub-side rate bound of its own (like the officer routes); a frozen guild's refused grants are audited once per distinct request (no per-window marker, which is for uploads and heartbeats)."
   },
   "consent_revoke": {
-    "case": "POST /v1/consent/revoke end to end (H-07a): one member with one live, covered section (catalog v1's one consent group). request = every members-D1 statement the request ran: the signed pre-read (device), the consent pre-read (consentList), the replay probe when a refusal, a never-granted group or an already-revoked one is answered before the batch ([guard, tombstone, tombstone]: never commits, 0/0), the one batch [guard, consentRevoke (member migration 0002's trigger deletes the group's section in the same statement), auditInsert, trim], and any follow-up (a freeze's audit). forget_log = the forget_log D1's statements: the one append after the batch commits, on the success path only. batches counts members-D1 batches, aborted ones included.",
+    "case": "POST /v1/consent/revoke end to end (H-07a, Kitguide Lead option B): one member with one live, covered section (catalog v1's one consent group). request = every members-D1 statement the request ran: the signed pre-read (device), the consent pre-read (consentList), the replay probe ([guard, tombstone, tombstone]: never commits, 0/0; on every path that gets past the body, the accepted one included), the one batch [guard, consentRevoke (member migration 0002's trigger deletes the group's section in the same statement), auditInsert, trim], and any follow-up (a freeze's audit). forget_log = the forget_log D1's statements: the SELECT-only group lookup (keyed hashes plus the catalog key) on the accepted and already-revoked paths, the requested append before the batch and the completed append after it commits (accepted path only; an already-revoked group whose cycle has no completed appends one, a heal not measured here: the rows of forget_log.appendForgetEvent). batches counts members-D1 batches, aborted ones included.",
     "paths": {
       "first_revoke": {
         "status": 200,
-        "batches": 1,
+        "batches": 2,
         "request": {
           "rows_read": 17,
           "rows_written": 7
         },
         "forget_log": {
-          "rows_read": 2,
-          "rows_written": 3
+          "rows_read": 4,
+          "rows_written": 6
         }
       },
       "already_revoked": {
@@ -1238,7 +1238,7 @@
           "rows_written": 0
         },
         "forget_log": {
-          "rows_read": 0,
+          "rows_read": 1,
           "rows_written": 0
         }
       }
@@ -1305,7 +1305,7 @@
         }
       }
     },
-    "note": "H-07a adds no day cap and no limiter bucket: attack_day (49,299) is unchanged. A revoke is member activity behind a device key, like the grant: one guarded batch plus one forget_log append per accepted revoke, and a revoke needs an active consent, so each accepted revoke follows an accepted grant. A second revoke of the same group is a 200 no-op that writes nothing to either D1."
+    "note": "H-07a adds no day cap and no limiter bucket: attack_day (49,299) is unchanged. A revoke is member activity behind a device key, like the grant: one guarded batch plus two forget_log appends (requested, completed) per accepted revoke, and a revoke needs an active consent, so each accepted revoke follows an accepted grant. A second revoke of the same group is a 200 no-op that writes nothing to either D1 once the cycle has its completed event (it reads forget_log once)."
   },
   "limiter_at_caps": {
     "case": "worst cases at the new caps, one guild, one 15-minute window. Admissions: real routes (pre_read, reservation batch, state batch). Refusals: one aborted reservation batch, which D1 reports no meta for, so reservation is composed from the same counter statements, at the same state, with the limit lifted, up to the one that aborts; a refusal counts nothing (pre_read includes fixup 2's day counter read; lockout_audit is the once-a-day audit batch, measured). H-04d fixup 0: counter rows, so these do not grow with the cap (H-04d's count-based limiter read 1507 / 2014 / 503 / 12 here).",

@@ -304,28 +304,31 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 ```
 
 - **What it does.** In one transaction: the member's consent row for the group is marked revoked (the row stays, with `revoked_at`), and every section the member stored in that group is deleted in the same statement (member migration 0002's trigger). Nothing else of the member is touched: the member row, devices, other groups' consents and sections, contact opt-ins, the Discord ID and linked-role connection all stay. The revoke is audited once as `consent_revoke` (action, the member as actor and subject, time; no device id or body). The stored row is revoked whatever versions it was granted at.
-- **forget_log.** After that transaction commits, the hub appends one event to its separate `forget_log` database: action `completed`, the consent group, the time, the receipt id and keyed hashes of the guild and member ids (never a raw hub id, device id or Discord ID). The two databases share no transaction: if this append fails, the group is already off and the answer is `500 internal_error`.
+- **forget_log (write order; Kitguide Lead option B).** The hub's separate `forget_log` database and the member database share no transaction, so the revoke writes in this order. Every event holds the action, the consent group, the time, its own receipt id and keyed hashes of the guild and member ids (never a raw hub id, device id or Discord ID).
+  1. After replay and the guard have answered (a probe that writes nothing), the hub looks up the latest forget_log event for this member and group (a read only, by the keyed hashes and the consent group) and appends `requested`, unless that latest event is already a `requested` (a retry after a failed transaction: no second `requested`). If this append fails: `500 internal_error`, nothing else changed, the group stays on.
+  2. The member-database transaction above. If it fails: `500 internal_error`, the group stays on, forget_log holds `requested`. A retry (re-signed) finishes the revoke and appends `completed` once.
+  3. After that transaction commits: append `completed` (a different receipt id). Its receipt id is the one the `200` returns. If this append fails: `500 internal_error`, the group is already off, forget_log holds `requested` and no `completed`. A retry is the already-revoked `200`, which appends the missing `completed`.
 - **Not granted.** A group the member never granted is `404 consent_not_granted`; nothing is written.
-- **Already revoked.** Revoking a group that is already off is a `200` no-op: no receipt, no second forget_log event, no audit row, nothing written (see below). It is not consumed: the same bytes get the same answer inside their window.
+- **Already revoked.** Revoking a group that is already off is a `200`: no receipt, no audit row, nothing written to the member database (see below). It reads forget_log once: if the latest event for this member and group is not `completed` (an earlier revoke failed after the group went off, or there is no event), it appends exactly one `completed`; once the cycle has its `completed`, nothing is written. A revoke that loses a race to a concurrent one (its transaction changes nothing) answers the same way, with the same check. It is not consumed: the same bytes get the same answer inside their window.
 - **Frozen guild:** `403 guild_frozen`, audited once per distinct signed request (see "Freeze"); the group stays on. A **closed** guild is `403 guild_closed`; a pending or suspended member gets `403 member_pending` / `403 member_suspended`.
 - **No forget_log binding:** `503 hub_not_configured`, before anything is read or written.
 
 **Check order** (pinned by test; the first that applies answers): `503 hub_not_configured` (no forget_log binding); request checks (`400 bad_request` for a query string; `401 auth_missing`, `auth_stale`, `413 body_too_large`, `401 auth_invalid`), then (1) replay: `401 auth_replayed`, never audited (a replay of an accepted revoke is `auth_replayed`, never the already-revoked `200`); (2) the guard: `403 guild_closed`, `403 guild_frozen` (audited), `403 member_pending`, `403 member_suspended`; (3) the body: `400 bad_request`, `422 unknown_consent_group`, `409 consent_version_mismatch`; (4) the member's consent: `404 consent_not_granted`, or the already-revoked `200`. Steps (3) and (4) are answered only after the hub has let replay and the guard answer (a probe that writes nothing).
 
-**Success:** `200` with `Cache-Control: no-store`; the catalog key, a receipt id (32 lowercase hex, fresh per revoke, the id of the forget_log event) and the hub's clock reading for this request. No member data: no hub, device or Discord id, no hash.
+**Success:** `200` with `Cache-Control: no-store`; the catalog key, a receipt id (32 lowercase hex, fresh per revoke, the id of the forget_log `completed` event) and the hub's clock reading for this request. No member data: no hub, device or Discord id, no hash.
 
 ```
 {"ok":true,"consent_group":"addons.inventory","receipt_id":"<32 lowercase hex>","revoked_at":1800000000000}
 ```
 
-**Already revoked:** `200`, nothing written:
+**Already revoked:** `200`, nothing written to the member database (at most one `completed` heal on forget_log):
 
 ```
 {"ok":true,"consent_group":"addons.inventory","already_revoked":true}
 ```
 
-- **A lost `200`:** re-sign with a new timestamp; the group is off, so the answer is the already-revoked `200` (the receipt id is not sent again). Granting the group again later works as before (a new grant, then a new revoke and a new receipt).
-- **Cost:** a revoke with one section in the group writes 7 rows to the member D1 (the section delete included) and 3 to forget_log (the one event and its indexes); already revoked, never granted and every refusal write 0 to either D1, but a frozen guild's audit (4) (`docs/budget-rows.json`, `consent_revoke`).
+- **A lost `200`, or a `500`:** re-sign with a new timestamp. If the group is off, the answer is the already-revoked `200` (the receipt id is not sent again); if it is still on, the retry revokes it. Either way forget_log ends with one `requested` and one `completed` for that revoke. Granting the group again later works as before (a new grant, then a new revoke: a new `requested`, a new `completed` and a new receipt).
+- **Cost:** a revoke with one section in the group writes 7 rows to the member D1 (the section delete included) and 6 to forget_log (two events and their indexes), and reads forget_log once; already revoked (with its `completed` in place) reads forget_log once and writes 0 to either D1; never granted and every refusal write 0 to either D1, but a frozen guild's audit (4) (`docs/budget-rows.json`, `consent_revoke`).
 
 ## Heartbeat (H-05c)
 
