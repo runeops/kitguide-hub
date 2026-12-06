@@ -31,6 +31,13 @@ export interface HubDeps {
    * ConfigError (503 hub_not_configured) before any read or write when it is missing.
    */
   readonly forgetLog?: D1Database;
+  /**
+   * H-08b: the raw HUB_UPLOAD_FREEZE env value, exactly as the Worker's env holds it (undefined when the var is not
+   * set), never defaulted or rewritten. Only POST /v1/upload reads it, through src/killswitch/freeze.ts uploadsFrozen:
+   * anything but the exact "off" is frozen (503 upload_frozen). hubDeps never throws for it, so a missing or invalid
+   * value freezes uploads and nothing else. Read-only: no route, write or signed action changes it.
+   */
+  readonly uploadFreeze: unknown;
 }
 
 export type HubRoute = (request: Request, hub: HubDeps) => Promise<Response>;

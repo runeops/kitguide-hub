@@ -81,6 +81,13 @@ export interface Hub {
   now: number;
   /** The limiter limits every route of this hub gets: LIMITS unless openHub was given others (H-04e1). */
   readonly limits: Limits;
+  /**
+   * H-08b: the HUB_UPLOAD_FREEZE env var every route of this hub sees, read again on every deps() call so a test can
+   * flip it between requests. TEST-ONLY default: "off" (uploads allowed), so the pre-H-08b upload tests stay green.
+   * The Worker has no default: a missing or invalid value fails closed (src/killswitch/freeze.ts). undefined omits
+   * the key from the env entirely (the var not set).
+   */
+  uploadFreeze: string | undefined;
   /** The route dependencies, on `db` (default: the local members D1) and `forgetLog` (default: the local forget_log D1; H-07a). */
   deps(db?: D1Database, forgetLog?: D1Database): Promise<HubDeps>;
   call(req: Request, db?: D1Database, forgetLog?: D1Database): Promise<Response>;
@@ -121,8 +128,9 @@ export async function openHub(opts: HubOpts = {}): Promise<Hub> {
     idp,
     now: T0,
     limits,
+    uploadFreeze: "off",
     tenant: new Tenant(d1.members, clock),
-    deps: (db, forgetLog) => hubDeps({ members: db ?? d1.members, forget_log: forgetLog ?? d1.forgetLog, ...secrets }, clock, idp.factory, limits),
+    deps: (db, forgetLog) => hubDeps({ members: db ?? d1.members, forget_log: forgetLog ?? d1.forgetLog, ...secrets, ...(hub.uploadFreeze === undefined ? {} : { HUB_UPLOAD_FREEZE: hub.uploadFreeze }) }, clock, idp.factory, limits),
     call: (req, db, forgetLog) => handle(req, { hub: () => hub.deps(db, forgetLog) }),
     async sign(device, guildId, method, path, body, opts = {}) {
       const text = opts.rawBody ?? (body === undefined ? "" : JSON.stringify(body));
@@ -155,6 +163,17 @@ export async function openHub(opts: HubOpts = {}): Promise<Hub> {
   };
   return hub;
 }
+
+/** H-08b: HUB_UPLOAD_FREEZE values that must fail closed (frozen): missing, empty, whitespace, casing, spelling, booleans, numbers, look-alikes. */
+export const FAIL_CLOSED_STRINGS: readonly string[] = [
+  "", " ", "\t", "\n", "\r\n",
+  " off", "off ", "\toff", "off\n", "off\r\n", "﻿off", "off​", " off",
+  "OFF", "Off", "oFF", "ofF", "ON", "On", "oN",
+  "true", "false", "TRUE", "FALSE", "1", "0", "yes", "no", "y", "n", "enabled", "disabled", "frozen", "open",
+  "of", "offf", "o f f", "'off'", "\"off\"", "off;", "off,on", "off=1", "null", "undefined",
+  "ｏｆｆ", "оff", // full-width; Cyrillic о
+  "x".repeat(1_000_000),
+];
 
 export type Role = "member" | "officer" | "owner";
 export type Status = "pending" | "active" | "suspended";

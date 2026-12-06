@@ -9,6 +9,8 @@
 // and the forget replay, on the members and forget_log bindings and the keys. It is not a route: nothing reaches it over
 // HTTP. A missing binding or key fails the invocation (ConfigError) before any read or write; so does a verifier finding
 // after a replay (counts only in the error, never an id or a value).
+// H-08b: hubDeps also carries the raw HUB_UPLOAD_FREEZE env var (a plain var, not a binding or secret) for POST
+// /v1/upload only; a missing or invalid value never fails hubDeps, it freezes uploads (src/killswitch/freeze.ts).
 import { handleInteraction } from "../discord/index.ts";
 import type { SignatureVerifier } from "../discord/verify.ts";
 import { CALLBACK_PATH, discordConfig, HttpDiscordIdP, type DiscordConfig, type DiscordIdP } from "./auth/discord.ts";
@@ -16,7 +18,7 @@ import { CLEAR_STATE_COOKIE } from "./auth/oauth-state.ts";
 import { LIMITS, type Limits } from "./auth/rate-limit.ts";
 import { ConfigError, importHubKeys } from "./crypto/at-rest.ts";
 import { Tenant } from "./db/tenant.ts";
-import type { Env } from "./env.ts";
+import type { Env, WorkerEnv } from "./env.ts";
 import { error, failClosed, json } from "./http.ts";
 import { approveMember, createInvite } from "./routes/admin.ts";
 import { grantConsent, revokeConsent } from "./routes/consent.ts";
@@ -149,11 +151,14 @@ export type IdpFactory = (cfg: DiscordConfig) => DiscordIdP;
  * `forget_log` binding (H-07a) is passed through when present and is not required here: POST /v1/consent/revoke
  * (and, H-07b, POST /v1/me/forget and POST /v1/admin/members/remove) answers 503 hub_not_configured without it, before
  * any read or write.
+ * H-08b: `uploadFreeze` is the raw HUB_UPLOAD_FREEZE value, passed through as the env holds it (undefined when unset)
+ * and never defaulted: POST /v1/upload treats anything but the exact "off" as frozen. It never throws here, so a
+ * missing or invalid value freezes uploads and leaves every other route up.
  */
-export async function hubDeps(env: Env | undefined, clock: Clock, makeIdp: IdpFactory, limits: Limits = LIMITS): Promise<HubDeps> {
+export async function hubDeps(env: WorkerEnv | undefined, clock: Clock, makeIdp: IdpFactory, limits: Limits = LIMITS): Promise<HubDeps> {
   if (!env?.members) throw new ConfigError("members binding");
   const keys = await importHubKeys(env);
-  const base = { tenant: new Tenant(env.members, clock), clock, keys, idp: () => makeIdp(discordConfig(env)), limits };
+  const base = { tenant: new Tenant(env.members, clock), clock, keys, idp: () => makeIdp(discordConfig(env)), limits, uploadFreeze: env.HUB_UPLOAD_FREEZE };
   // H-07a: forget_log is passed through when bound; only a route that appends to it requires it (ConfigError there).
   return env.forget_log ? { ...base, forgetLog: env.forget_log } : base;
 }
@@ -165,7 +170,7 @@ const httpIdp: IdpFactory = (cfg) => new HttpDiscordIdP(cfg, outboundFetch);
  * The Worker's hub dependencies, on the one real clock and the one outbound fetch (src/runtime.ts), and always the
  * production limiter limits (LIMITS; H-04e1: the test-only limits seam is hubDeps' last argument, never set here).
  */
-export const workerHubDeps = (env: Env | undefined): Promise<HubDeps> => hubDeps(env, systemClock, httpIdp, LIMITS);
+export const workerHubDeps = (env: WorkerEnv | undefined): Promise<HubDeps> => hubDeps(env, systemClock, httpIdp, LIMITS);
 
 /**
  * H-07c: one scheduled tick on `env`, at the injected clock's reading (the Worker passes its one real clock; tests a
@@ -183,6 +188,7 @@ export async function runScheduled(env: Env | undefined, clock: Clock): Promise<
 }
 
 export default {
+  /** The runtime env also holds the plain vars (WorkerEnv; H-08b HUB_UPLOAD_FREEZE), which workerHubDeps reads. */
   fetch: (request: Request, env?: Env): Promise<Response> => handle(request, { hub: () => workerHubDeps(env) }),
   /** H-07c: the cron (wrangler.jsonc triggers.crons). The controller's cron and time are not read: the clock is. */
   scheduled: async (_controller: unknown, env?: Env): Promise<void> => {

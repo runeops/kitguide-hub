@@ -9,6 +9,10 @@
 //      readSignedRequest refuses any "?" in the raw URL first, before any header or body read (refuseQuery, H-06a).
 //   1. requireSigner with the catalog's max_bytes (262,144) as the body cap (413 body_too_large before any parsing;
 //      every other signed route keeps SIGNED_BODY_LIMIT, 4,096), then the device pre-read and the signature (401).
+//   1b. H-08b: the hub-wide env-var upload freeze (src/killswitch/freeze.ts): unless HUB_UPLOAD_FREEZE is exactly "off"
+//      (on, missing or invalid: fail closed), 503 upload_frozen. Before the replay probe, the guard and the document,
+//      so nothing is read past the device, written or audited, and the request is not consumed. Never 403 guild_frozen;
+//      no frozen_write_refused audit. Officers can't lift it (the operator's kill switch; docs/MODULE.md).
 //   2. Replay, then the guard's codes: guardPrecheck (guild and member pre-reads); if they show a refusal, guardFirst
 //      probes [deviceUploadMark, guard] in a batch that never commits, so a replay (a timestamp at or below the
 //      device's upload mark, ruling R2, or an accepted request's hash or device timestamp) is 401 auth_replayed with
@@ -68,6 +72,7 @@ import { sha256, utf8Bytes } from "../crypto/encoding.ts";
 import { RETENTION_MS } from "../db/columns.ts";
 import type { Call, MemberCall, QueryResult } from "../db/tenant.ts";
 import { HttpError, json } from "../http.ts";
+import { uploadsFrozen } from "../killswitch/freeze.ts";
 import { fixedClock } from "../time.ts";
 import { CATALOG } from "../validate/catalog.ts";
 import { validateShare, type ReasonCode, type ShareDoc } from "../validate/envelope.ts";
@@ -277,6 +282,9 @@ export async function uploadShare(request: Request, hub: HubDeps): Promise<Respo
   const clock = fixedClock(now);
   const at: Deps = { tenant: hub.tenant.withClock(clock), clock, keys: hub.keys };
   const signer = await requireSigner(request, at, MAX_SHARE_BYTES);
+  // H-08b: the hub-wide env-var freeze, after requireSigner (400 / 413 / 401 win) and before anything that reads the
+  // guard, writes or audits: nothing is consumed, so the same bytes can be retried once the operator sets off.
+  if (uploadsFrozen(hub.uploadFreeze)) throw new HttpError(503, "upload_frozen");
   // The probe answers replays first (the device mark, then the guard row's keys), then the guard's codes.
   const probe: ProbeOpts = { marker: slotRefusalMarker(hub.keys, signer, now), replay: uploadReplay(signer) };
   await guardPrecheck(at, signer, "upload", probe);

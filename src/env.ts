@@ -3,6 +3,9 @@
 // `wrangler secret put <NAME>`. docs/secrets.md lists every secret name, its purpose, format and who sets it;
 // test/unit/secrets.test.ts fails if this type's secret keys and that list differ. Secret values are never
 // logged, echoed, or put in an error or response.
+// H-08b: plain env vars (Vars) are a third group, neither a binding nor a secret. They stay off `Env` on purpose:
+// test/unit/secrets.test.ts treats every non-binding key of `Env` as a secret that docs/secrets.md must list, and a var
+// is not one. The Worker's runtime env object carries vars as well, so hubDeps reads `WorkerEnv` (Env & Vars).
 import type { D1Database } from "./db/d1.ts";
 
 export interface Bindings {
@@ -24,3 +27,15 @@ export interface Secrets {
 }
 
 export type Env = Bindings & Secrets;
+
+export interface Vars {
+  /**
+   * H-08b: the hub-wide unsigned upload freeze (src/killswitch/freeze.ts; docs/MODULE.md). Exactly "on" or "off",
+   * set and cleared by the operator at deploy; not declared in wrangler.jsonc and not a secret. Missing or any other
+   * value fails closed: uploads are frozen. Only the exact "off" allows uploads. Never defaulted in src.
+   */
+  readonly HUB_UPLOAD_FREEZE?: string;
+}
+
+/** What the Worker's runtime env object holds: the bindings, the secrets and the plain vars. */
+export type WorkerEnv = Env & Vars;
