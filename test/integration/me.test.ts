@@ -1,19 +1,22 @@
 // H-06a: GET /v1/me, the member's own-data export ("everything held about me"; G1-SLICES H-06, MODULE rules 6, 10, 11).
 // A signed READ like GET /v1/devices/me: verified KG-SIG-V1, empty body, no query, one clock read, nothing written
 // (no replay row). It serves only the signer's own live, covered sections (catalog fields only, each with source,
-// observed_at, confidence, age and a stale band) and the signer's unrevoked consent grants. The cross-tenant harness
+// observed_at, confidence, age and a stale band) and the signer's unrevoked consent grants; H-06b adds the signer's
+// contact opt-ins and `discord_linked` (a boolean only; no Discord identifier in any encoding). The cross-tenant harness
 // (test/helpers-isolation.ts) runs every identity against it. All data is synthetic; every key is made at run time.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { encryptAtRest, importHubKeys, lookupHash } from "../../src/crypto/at-rest.ts";
 import { RETENTION_MS } from "../../src/db/columns.ts";
 import { QUERIES } from "../../src/db/queries.ts";
 import { hubDeps, handle, SIGNED_READ_ROUTES } from "../../src/index.ts";
 import { AGING_MAX_MS, FRESH_MAX_MS } from "../../src/routes/me.ts";
 import { UPLOAD_SLOT_MS } from "../../src/routes/upload.ts";
+import { fakeSnowflake } from "../fake-discord.ts";
 import { ROOT } from "../helpers.ts";
 import { addMember, HOST, MIN, openHub, recordingD1, seedGuild, T0, TestDevice, type Hub, type Seeded, type Status, type TestMember } from "../helpers-hub.ts";
-import { cutOffFindings, expectNoFindings, isolationFindings, probeAll, seedIsolationWorld, storeMarkedSection, type Identity, type IsolationWorld, type ReadProbe } from "../helpers-isolation.ts";
+import { cutOffFindings, expectNoFindings, FORBIDDEN_KEYS, isolationFindings, leaks, linkDiscord, probeAll, seedIsolationWorld, storeMarkedSection, surfaceOf, type Identity, type IsolationWorld, type ReadProbe } from "../helpers-isolation.ts";
 
 const ME = "/v1/me";
 const KIND = "addons.inventory";
@@ -44,8 +47,10 @@ interface MeBody {
   ok: true;
   served_at: number;
   member: { status: string; role: string };
+  discord_linked: boolean;
   sections: Record<string, unknown>[];
   consents: Record<string, unknown>[];
+  contact: Record<string, unknown>[];
 }
 const read = async (m: TestMember, g: Seeded): Promise<MeBody> => {
   const res = await me(m, g);
@@ -56,7 +61,7 @@ const writesBy = (log: ReturnType<typeof recordingD1>["log"]) => log.filter((r) 
 
 describe("GET /v1/me: mounted as a signed read", () => {
   it("is a GET signed read next to devices/me; other methods are 405", async () => {
-    expect(Object.entries(SIGNED_READ_ROUTES).map(([p, [m, h]]) => [p, m, h.name])).toEqual([["/v1/devices/me", "GET", "deviceMe"], [ME, "GET", "readMe"]]);
+    expect(Object.entries(SIGNED_READ_ROUTES).map(([p, [m, h]]) => [p, m, h.name])).toEqual([["/v1/devices/me", "GET", "deviceMe"], [ME, "GET", "readMe"], ["/v1/guild/addons", "GET", "readGuildAddons"]]);
     const g = await seedGuild(hub);
     const res = await hub.call(await hub.sign(g.owner.device, g.guildId, "POST", ME, {}));
     expect([res.status, res.headers.get("Allow")]).toEqual([405, "GET"]);
@@ -78,6 +83,7 @@ describe("GET /v1/me: the signer's own live, covered data", () => {
       ok: true,
       served_at: T0 + 2 * HOUR,
       member: { status: "active", role: "member" },
+      discord_linked: false,
       sections: [{
         kind: KIND,
         consent_group: KIND,
@@ -95,6 +101,7 @@ describe("GET /v1/me: the signer's own live, covered data", () => {
         data: { entries },
       }],
       consents: [{ consent_group: KIND, audience: "guild", catalog_version: 1, section_version: 1, granted_at: T0 }],
+      contact: [],
     }]);
   });
 
@@ -108,7 +115,7 @@ describe("GET /v1/me: the signer's own live, covered data", () => {
     expect(entries.find((e) => e["family"] === "sample_unit_frames")).toEqual({ family: "sample_unit_frames", version: "r1203", managed: false, forever_compatible: null, unknown_reason: "interface_not_recognized" });
   });
 
-  it("reads only: five SELECTs, no batch, no write, no request_nonce row; the same bytes again get the same answer", async () => {
+  it("reads only: seven SELECTs, no batch, no write, no request_nonce row; the same bytes again get the same answer", async () => {
     const g = await seedGuild(hub);
     await storeMarkedSection(hub, g.guildId, g.owner.memberId, "own-read-only-mark");
     const req = await hub.sign(g.owner.device, g.guildId, "GET", ME);
@@ -117,7 +124,7 @@ describe("GET /v1/me: the signer's own live, covered data", () => {
     const res = await hub.call(req, rec.db);
     expect(res.status).toBe(200);
     const first = await res.text();
-    expect(rec.log.map((r) => r.sql)).toEqual([QUERIES.deviceFind.sql, QUERIES.guildGet.sql, QUERIES.memberGet.sql, QUERIES.sectionListMember.sql, QUERIES.consentList.sql]);
+    expect(rec.log.map((r) => r.sql)).toEqual([QUERIES.deviceFind.sql, QUERIES.guildGet.sql, QUERIES.memberGet.sql, QUERIES.sectionListMember.sql, QUERIES.consentList.sql, QUERIES.contactList.sql, QUERIES.memberDiscordLinked.sql]);
     expect(writesBy(rec.log)).toEqual([]);
     expect(rec.log.reduce((n, r) => n + (r.meta?.rows_written ?? 0), 0)).toBe(0);
     expect(await (await hub.call(copy)).text()).toBe(first);
@@ -195,6 +202,79 @@ describe("GET /v1/me: the signer's own live, covered data", () => {
   });
 });
 
+describe("GET /v1/me: contact opt-ins and discord_linked (H-06b)", () => {
+  it("discord_linked is true for a linked member, and no Discord identifier appears in the body or headers in any encoding", async () => {
+    const g = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    await storeMarkedSection(hub, g.guildId, m.memberId, "discord-linked-mark");
+    const fx = await linkDiscord(hub, g.guildId, m.memberId);
+    const res = await me(m, g);
+    expect(res.status).toBe(200);
+    const surface = await surfaceOf(res.clone());
+    expect(leaks(surface, fx.forms)).toEqual([]);
+    const body = (await res.json()) as MeBody;
+    expect(body.discord_linked).toBe(true);
+    const keys = JSON.stringify(body).match(/"[a-z_]+":/g) ?? [];
+    for (const k of ["discord_id", "discord_id_enc", "discord_id_hmac", "discord_login_hmac", "role_connection_enc", ...FORBIDDEN_KEYS]) expect(keys).not.toContain(`"${k}":`);
+    // The check itself catches a leak: each planted form of each fixture value is found.
+    for (const [label, v] of fx.forms) expect(leaks(`{"x":${v}}`, fx.forms)).toContain(label);
+  });
+
+  it("no Discord identifier appears in an error from GET /v1/me either (closed guild, revoked device)", async () => {
+    const g = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    const fx = await linkDiscord(hub, g.guildId, m.memberId);
+    await hub.raw("UPDATE guild SET status = 'closed' WHERE guild_id = ?", g.guildId);
+    const closed = await me(m, g);
+    expect(closed.status).toBe(403);
+    expect(leaks(await surfaceOf(closed), fx.forms)).toEqual([]);
+    await hub.raw("UPDATE device SET revoked_at = ? WHERE guild_id = ? AND device_id = ?", hub.now, g.guildId, m.device.deviceId);
+    const revoked = await me(m, g);
+    expect(revoked.status).toBe(401);
+    expect(leaks(await surfaceOf(revoked), fx.forms)).toEqual([]);
+  });
+
+  it("discord_linked is false without a stored Discord ID (even next to a linked member), true with the ID alone", async () => {
+    const g = await seedGuild(hub);
+    const linked = await addMember(hub, g.guildId);
+    const plain = await addMember(hub, g.guildId);
+    await linkDiscord(hub, g.guildId, linked.memberId);
+    expect([(await read(plain, g)).discord_linked, (await read(g.owner, g)).discord_linked, (await read(linked, g)).discord_linked]).toEqual([false, false, true]);
+    const keys = await importHubKeys(hub.secrets);
+    const raw = fakeSnowflake();
+    await hub.tenant.query({ guildId: g.guildId, memberId: plain.memberId }, "memberSetDiscord", { discord_id_enc: await encryptAtRest(keys, { guildId: g.guildId, memberId: plain.memberId, column: "discord_id_enc" }, raw), discord_id_hmac: await lookupHash(keys, "discord-id", raw), updated_at: T0 });
+    expect((await read(plain, g)).discord_linked).toBe(true);
+  });
+
+  it("memberDiscordLinked returns only a 0/1 count, never a Discord column", async () => {
+    const g = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    const q = async (x: TestMember) => (await hub.tenant.query({ guildId: g.guildId, memberId: x.memberId }, "memberDiscordLinked", {})).rows;
+    expect(await q(m)).toEqual([{ discord_linked: 0 }]);
+    await linkDiscord(hub, g.guildId, m.memberId);
+    expect(await q(m)).toEqual([{ discord_linked: 1 }]);
+    expect(QUERIES.memberDiscordLinked.sql).toMatch(/^SELECT count\(discord_id_hmac\) AS discord_linked FROM member WHERE/);
+  });
+
+  it("contact: the signer's own opt-ins, stopped ones included, sorted by kind, exactly kind / opted_in_at / stopped_at", async () => {
+    const g = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    const ctx = { guildId: g.guildId, memberId: m.memberId };
+    await hub.tenant.query(ctx, "contactOptIn", { kind: "linked_role", opted_in_at: T0 });
+    await hub.tenant.query(ctx, "contactOptIn", { kind: "board", opted_in_at: T0 + MIN });
+    await hub.tenant.query(ctx, "contactOptIn", { kind: "dm_weekly_recap", opted_in_at: T0 });
+    await hub.tenant.query(ctx, "contactStop", { kind: "dm_weekly_recap", stopped_at: T0 + 2 * MIN });
+    // Another member's opt-in is never shown.
+    await hub.tenant.query({ guildId: g.guildId, memberId: g.owner.memberId }, "contactOptIn", { kind: "dm_raid_ready", opted_in_at: T0 });
+    expect((await read(m, g)).contact).toEqual([
+      { kind: "board", opted_in_at: T0 + MIN, stopped_at: null },
+      { kind: "dm_weekly_recap", opted_in_at: T0, stopped_at: T0 + 2 * MIN },
+      { kind: "linked_role", opted_in_at: T0, stopped_at: null },
+    ]);
+    expect((await read(g.owner, g)).contact).toEqual([{ kind: "dm_raid_ready", opted_in_at: T0, stopped_at: null }]);
+  });
+});
+
 describe("GET /v1/me: who gets what", () => {
   it.each<[Status]>([["pending"], ["suspended"]])("a %s member reads its own rows", async (status) => {
     const g = await seedGuild(hub);
@@ -244,6 +324,7 @@ describe("GET /v1/me: cross-tenant isolation (helpers-isolation)", () => {
     const world = await seedIsolationWorld(hub);
     expect(world.identities.map((i) => i.label)).toEqual([
       "A owner", "A officer", "A member", "A pending", "A suspended", "A revoked_device", "A removed_member",
+      "A non_sharer (never)", "A non_sharer (revoked)", "A non_sharer (expired)",
       "B owner", "B officer", "B member", "B pending", "B suspended", "B revoked_device", "B removed_member",
       "F member (frozen guild)", "C member (closed guild)",
       "unknown device in A", "A member signing for B", "A member signing for A, B in the header", "unauthenticated",
@@ -252,7 +333,7 @@ describe("GET /v1/me: cross-tenant isolation (helpers-isolation)", () => {
     expectNoFindings(isolationFindings(world, ME_PROBE, probed));
     // The harness itself catches a leak: a probe that lets nobody see anything flags every own-row read.
     const strict: ReadProbe = { ...ME_PROBE, visible: () => [] };
-    expect(isolationFindings(world, strict, probed).filter((f) => f.includes("may not see")).length).toBe(probed.filter((p) => p.status === 200).length);
+    expect(isolationFindings(world, strict, probed).filter((f) => f.includes("may not see")).length).toBe(probed.filter((p) => p.status === 200 && p.id.marker).length);
   });
 
   it("a revoked device and a removed member get nothing at once", async () => {

@@ -318,6 +318,21 @@
       "rows_read": 3,
       "rows_written": 0
     },
+    "members.memberDiscordLinked": {
+      "case": "me: a 0/1 count of the member's stored Discord ID (linked)",
+      "rows_read": 1,
+      "rows_written": 0
+    },
+    "members.memberListStatus": {
+      "case": "matrix: the guild's active members (reads each member row of guild 0, the 5 seeded and those earlier cases added)",
+      "rows_read": 8,
+      "rows_written": 0
+    },
+    "members.sectionMatrixGuild": {
+      "case": "matrix: the guild's live, covered sections, every kind",
+      "rows_read": 11,
+      "rows_written": 0
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,
@@ -591,12 +606,31 @@
     }
   },
   "me": {
-    "case": "one signed GET: deviceFind + guildGet + memberGet + sectionListMember + consentList (a revoked device: deviceFind only, 401). No write (no request_nonce row, no reservation)",
+    "case": "one signed GET: deviceFind + guildGet + memberGet + sectionListMember + consentList + contactList + memberDiscordLinked (H-06b) (a revoked device: deviceFind only, 401). No write (no request_nonce row, no reservation)",
     "one_section": {
-      "rows_read": 6,
+      "rows_read": 7,
       "rows_written": 0
     },
     "no_section": {
+      "rows_read": 4,
+      "rows_written": 0
+    },
+    "revoked": {
+      "rows_read": 1,
+      "rows_written": 0
+    }
+  },
+  "guild_addons": {
+    "case": "one signed GET: deviceFind + guildGet + memberGet + memberListStatus + sectionMatrixGuild (a pending or suspended viewer stops after memberGet, 403; a revoked device after deviceFind, 401). No write (no request_nonce row, no reservation). Grows with the guild: one row per member and one per live, covered section (MATRIX_LIMIT 1000 each; hitting the cap is 500 matrix_too_large, not a truncated 200)",
+    "five_sharers": {
+      "rows_read": 22,
+      "rows_written": 0
+    },
+    "none_sharing": {
+      "rows_read": 10,
+      "rows_written": 0
+    },
+    "pending": {
       "rows_read": 3,
       "rows_written": 0
     },

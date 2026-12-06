@@ -38,7 +38,7 @@ const queries = (): [string, string][] => [
 
 describe("no query string on any signed route", () => {
   it("covers every mounted signed path", () => {
-    expect(Object.keys(SIGNED_PATHS).sort()).toEqual(["/v1/admin/approve", "/v1/admin/invites", "/v1/consent/grant", "/v1/devices/me", "/v1/devices/pair", "/v1/heartbeat", "/v1/me", "/v1/upload"]);
+    expect(Object.keys(SIGNED_PATHS).sort()).toEqual(["/v1/admin/approve", "/v1/admin/invites", "/v1/consent/grant", "/v1/devices/me", "/v1/devices/pair", "/v1/guild/addons", "/v1/heartbeat", "/v1/me", "/v1/upload"]);
   });
 
   it.each(Object.keys(SIGNED_PATHS))("%s: 400 bad_request for every query, signed with it or not; never read, nothing written", async (path) => {

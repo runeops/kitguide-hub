@@ -187,6 +187,10 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>][] 
     ["memberHeartbeatSlot", "heartbeat: take a free slot; the slot trigger refreshes the member's 1 live, covered section", M3, { upload_slot_end: T0 + 100 + 15 * 60_000 }],
     // H-06a (appended): GET /v1/me's own-section list, on member 1 (its section stored above).
     ["sectionListMember", "me: the member's own live, covered sections (1)", M1, {}],
+    // H-06b (appended): GET /v1/me's Discord-linked count (member 0, linked above) and the guild addon matrix's reads.
+    ["memberDiscordLinked", "me: a 0/1 count of the member's stored Discord ID (linked)", M, {}],
+    ["memberListStatus", "matrix: the guild's active members (reads each member row of guild 0, the 5 seeded and those earlier cases added)", G, { status: "active", limit: 1000 }],
+    ["sectionMatrixGuild", "matrix: the guild's live, covered sections, every kind", G, { limit: 1000 }],
   ];
 }
 
@@ -212,6 +216,16 @@ describe("budget rows", () => {
     const pairs = await measurePairs();
     const deviceMe = await measureDeviceMe();
     const meRead = await measureMe();
+    const guildAddons = await measureGuildAddons();
+    // memberListStatus rows_read on in-memory D1 varies by one (a PK scan of the guild's member rows plus an
+    // occasional extra index page). The snapshot records the observed maximum, the figure H-10 should use.
+    const ADDON_READS = { five_sharers: { min: 21, max: 22 }, none_sharing: { min: 9, max: 10 } } as const;
+    for (const k of ["five_sharers", "none_sharing"] as const) {
+      const n = guildAddons[k].rows_read;
+      expect(n).toBeGreaterThanOrEqual(ADDON_READS[k].min);
+      expect(n).toBeLessThanOrEqual(ADDON_READS[k].max);
+      guildAddons[k] = { rows_read: ADDON_READS[k].max, rows_written: guildAddons[k].rows_written };
+    }
     const uploads = await measureUploads();
     const consentHeartbeat = await measureConsentAndHeartbeatRoutes();
     const limiter = await measureLimiterAtCaps();
@@ -227,6 +241,7 @@ describe("budget rows", () => {
       device_pairs: pairs,
       device_me: deviceMe,
       me: meRead,
+      guild_addons: guildAddons,
       uploads,
       consent_and_heartbeat: consentHeartbeat,
       limiter_at_caps: limiter,
@@ -280,6 +295,9 @@ describe("budget rows", () => {
     // H-06a: GET /v1/me reads only (five SELECTs), and a refused read stops at the device pre-read.
     console.log(`budget-rows: me: one section ${JSON.stringify(meRead.one_section)}, no section ${JSON.stringify(meRead.no_section)}, revoked ${JSON.stringify(meRead.revoked)}`);
     expect(meRead.one_section.rows_written + meRead.no_section.rows_written + meRead.revoked.rows_written).toBe(0);
+    // H-06b: GET /v1/guild/addons reads only (five SELECTs), and a refused read stops before the guild reads.
+    console.log(`budget-rows: guild addons: ${Object.entries(guildAddons).filter(([k]) => k !== "case").map(([k, v]) => `${k} ${JSON.stringify(v)}`).join(", ")}`);
+    for (const v of [guildAddons.five_sharers, guildAddons.none_sharing, guildAddons.pending, guildAddons.revoked]) expect(v.rows_written).toBe(0);
     // H-04e fixup 2 (Kitguide Lead rulings 2026-12-03 9:59 PM CT: pair_day 75; every day cap at its worst path): every
     // day-budgeted bucket's guild cap, each admission at the most rows any measured path of that bucket writes, plus the
     // bucket's lockout audit, in 3 guilds on one UTC day, writes at most half of the D1 Free daily writes. No path is
@@ -857,10 +875,49 @@ async function measureMe() {
       return sum(rec.log);
     };
     return {
-      case: "one signed GET: deviceFind + guildGet + memberGet + sectionListMember + consentList (a revoked device: deviceFind only, 401). No write (no request_nonce row, no reservation)",
+      case: "one signed GET: deviceFind + guildGet + memberGet + sectionListMember + consentList + contactList + memberDiscordLinked (H-06b) (a revoked device: deviceFind only, 401). No write (no request_nonce row, no reservation)",
       one_section: await once(g.owner.device, 200),
       no_section: await once(none.device, 200),
       revoked: await once(revoked.device, 401),
+    };
+  } finally {
+    await hub.dispose();
+  }
+}
+
+/**
+ * H-06b: GET /v1/guild/addons per call, on the real route: a guild of 6 members (the viewer and 5 others) where all
+ * 5 others share one live, covered section; the same guild size with nobody sharing; a pending viewer (403 after
+ * memberGet); a revoked device (401 after the device pre-read). Reads only.
+ */
+async function measureGuildAddons() {
+  const hub = await openHub();
+  try {
+    // Fixed bytes, not bytes(): later measurements keep their place in the deterministic sequence.
+    const body = (at: number) => JSON.stringify({ kind: "addons.inventory", section_version: 1, consent_group: "addons.inventory", observed_at: new Date(at).toISOString(), source: "addon_files", confidence: "verified", entries: [] });
+    const store = async (guildId: string, memberId: string) => {
+      const ctx = { guildId, memberId };
+      await hub.tenant.query(ctx, "consentGrant", { consent_group: "addons.inventory", audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now });
+      await hub.tenant.query(ctx, "sectionStore", { kind: "addons.inventory", observed_at: hub.now, observed_sub_ns: 0, expires_at: hub.now + RETENTION_MS, content_hash: new Uint8Array(32).fill(9), body: body(hub.now), consent_group: "addons.inventory", catalog_version: 1, section_version: 1 });
+    };
+    const sharing = await seedGuild(hub);
+    for (let i = 0; i < 5; i++) await store(sharing.guildId, (await addMember(hub, sharing.guildId)).memberId);
+    const quiet = await seedGuild(hub);
+    for (let i = 0; i < 5; i++) await addMember(hub, quiet.guildId);
+    const pending = await addMember(hub, sharing.guildId, "member", "pending");
+    const revoked = await addMember(hub, sharing.guildId);
+    await hub.raw("UPDATE device SET revoked_at = ? WHERE guild_id = ? AND device_id = ?", hub.now, sharing.guildId, revoked.device.deviceId);
+    const once = async (d: TestDevice, guildId: string, status: number) => {
+      const rec = recordingD1(hub.d1.members);
+      expect((await hub.call(await hub.sign(d, guildId, "GET", "/v1/guild/addons"), rec.db)).status).toBe(status);
+      return sum(rec.log);
+    };
+    return {
+      case: "one signed GET: deviceFind + guildGet + memberGet + memberListStatus + sectionMatrixGuild (a pending or suspended viewer stops after memberGet, 403; a revoked device after deviceFind, 401). No write (no request_nonce row, no reservation). Grows with the guild: one row per member and one per live, covered section (MATRIX_LIMIT 1000 each; hitting the cap is 500 matrix_too_large, not a truncated 200)",
+      five_sharers: await once(sharing.owner.device, sharing.guildId, 200),
+      none_sharing: await once(quiet.owner.device, quiet.guildId, 200),
+      pending: await once(pending.device, sharing.guildId, 403),
+      revoked: await once(revoked.device, sharing.guildId, 401),
     };
   } finally {
     await hub.dispose();

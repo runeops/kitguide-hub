@@ -147,8 +147,16 @@ function build(fields: CatalogField[], prefix: string, root: ObjectNode): Object
 
 export const ENVELOPE: ObjectNode = build(CATALOG.envelope, "", newObject());
 
+/**
+ * Compile one section's catalog fields into its lookup tree (parents before children). H-06b's guild addon matrix
+ * (src/routes/read.ts) compiles the subset of a section's fields a viewer's role may see.
+ */
+export function compileSection(fields: CatalogField[]): ObjectNode {
+  return build(fields, "sections[].", newObject());
+}
+
 export const SECTIONS: ReadonlyMap<string, SectionDef> = new Map(
-  CATALOG.sections.map((s) => [s.kind, { version: s.section_version, node: build(s.fields, "sections[].", newObject()) }]),
+  CATALOG.sections.map((s) => [s.kind, { version: s.section_version, node: compileSection(s.fields) }]),
 );
 
 if (!CATALOG.format.startsWith(CATALOG.family_prefix) || CATALOG.family_prefix !== "guildhub-") fail("format/family_prefix");

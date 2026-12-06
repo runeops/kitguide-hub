@@ -38,6 +38,11 @@ describe("declared statements", () => {
     expect(entries.filter(([, s]) => s.sql.startsWith("DELETE")).map(([n]) => n)).toEqual(["requestNonceTrim", "attemptCountTrim", "oauthStateTake", "oauthStateTrim", "pairingTake", "pairClaimClear", "uploadClaimClear"]);
     const enc = entries.filter(([, s]) => s.sql.startsWith("SELECT") && /_enc\b/.test(s.sql)).map(([n]) => n);
     expect(enc).toEqual(["memberGetDiscord"]);
+    // H-06b: the only other statements naming a Discord column are writes, the keyed-hash lookups (which select
+    // member rows, not the hash), and memberDiscordLinked, which returns a count, never the column.
+    const discordReads = entries.filter(([, s]) => s.sql.startsWith("SELECT") && /\bdiscord_|role_connection/.test(s.sql.slice(0, s.sql.indexOf(" FROM ")))).map(([n]) => n);
+    expect(discordReads).toEqual(["memberGetDiscord", "memberDiscordLinked"]);
+    expect(QUERIES.memberDiscordLinked.sql.slice(0, QUERIES.memberDiscordLinked.sql.indexOf(" FROM "))).toBe("SELECT count(discord_id_hmac) AS discord_linked");
   });
 
   it("the expiry trims delete a bounded number of rows (each ends in LIMIT ?: H-04d fixup 2 CLEANUP_CAP for the unsigned start's; H-05b2 review 1 F2 NONCE_TRIM_CAP for the signed-write nonce trim)", () => {
@@ -149,7 +154,7 @@ describe("consent and expiry rules", () => {
   });
 
   it("the declared section statements carry the guard, the clock-bound expiry and the consent-sourced write", () => {
-    for (const n of ["sectionGet", "sectionListGuild", "sectionListMember", "sectionHeartbeat", "sectionReceipt"] as const) {
+    for (const n of ["sectionGet", "sectionListGuild", "sectionListMember", "sectionMatrixGuild", "sectionHeartbeat", "sectionReceipt"] as const) {
       expect(QUERIES[n].sql).toContain(` AND expires_at > ? AND ${GUARD}`);
       expect(QUERIES[n].binds).toContain("now");
       expect(describeStatement(QUERIES[n].sql)).toMatchObject({ guarded: true });

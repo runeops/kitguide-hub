@@ -1,6 +1,6 @@
 # Device auth: signed requests (the App-lane contract, H-04b)
 
-How the Kitguide App signs requests to the hub, and what the hub promises in return. This is the signed-request half, plus the OAuth start routes (H-04c) and the OAuth callback that redeems the invite and issues the pairing code (H-04d). H-04e adds the pair route that turns the code into a device and `GET /v1/devices/me`, which tells a device its own status (below; the enroll half of the contract is summarised in "Enrollment end to end"). H-05b2 adds the upload route, `POST /v1/upload` ("Upload (H-05b2)"). H-05c adds the member's consent grant, `POST /v1/consent/grant` ("Consent grant (H-05c)"), and the heartbeat, `POST /v1/heartbeat` ("Heartbeat (H-05c)"). H-06a adds one no-query rule for every signed route ("No query string") and the member's own-data export, `GET /v1/me` ("My sharing (H-06a)"). Auth is Discord `identify` + officer invite + per-device key, with no Cloudflare Access in v0 (RULINGS-2026-12-02 #1, KITGUIDE §4, D-025).
+How the Kitguide App signs requests to the hub, and what the hub promises in return. This is the signed-request half, plus the OAuth start routes (H-04c) and the OAuth callback that redeems the invite and issues the pairing code (H-04d). H-04e adds the pair route that turns the code into a device and `GET /v1/devices/me`, which tells a device its own status (below; the enroll half of the contract is summarised in "Enrollment end to end"). H-05b2 adds the upload route, `POST /v1/upload` ("Upload (H-05b2)"). H-05c adds the member's consent grant, `POST /v1/consent/grant` ("Consent grant (H-05c)"), and the heartbeat, `POST /v1/heartbeat` ("Heartbeat (H-05c)"). H-06a adds one no-query rule for every signed route ("No query string") and the member's own-data export, `GET /v1/me` ("My sharing (H-06a)"). H-06b adds the member's contact opt-ins and `discord_linked` to `GET /v1/me`, and the guild addon matrix, `GET /v1/guild/addons` ("Guild addon matrix (H-06b)"). There is no `/v1/meta` route here: the "meta" of a read is the metadata on each served value (source, observed_at, age, stale band, unknown with a reason); `/v1/meta` is H-08's. Auth is Discord `identify` + officer invite + per-device key, with no Cloudflare Access in v0 (RULINGS-2026-12-02 #1, KITGUIDE §4, D-025).
 
 Source of truth: `src/auth/device-key.ts`, `src/routes/admin.ts`, member migration `0003_signed_writes.sql` (and for the starts `src/routes/enroll.ts`, migration `0004_oauth_start.sql`; for the callback `src/routes/oauth-callback.ts`, migration `0005_oauth_callback.sql`, tests `test/integration/oauth-callback.test.ts`). Tests: `test/unit/device-auth.test.ts`, `test/integration/signed-write-guard.test.ts`, `test/integration/signed-routes.test.ts`. Design: `docs/adr/0002-signed-writes.md`.
 
@@ -36,7 +36,7 @@ KG-SIG-V1
 <BODY SHA-256>           lowercase hex SHA-256 of the exact body bytes (of the empty string if no body)
 ```
 
-- **No query string** (H-06a): every signed route (the signed writes, the pair, `GET /v1/devices/me` and `GET /v1/me`) refuses any `?` in the request URL, a bare trailing `?` included, with `400 bad_request`. The hub checks this first, before it reads a header, the clock or the body, so nothing is recorded, reserved or written. The member and guild come only from the verified signer, never from a query. The unsigned OAuth start and callback are not signed requests and keep their own rules.
+- **No query string** (H-06a): every signed route (the signed writes, the pair, `GET /v1/devices/me`, `GET /v1/me` and `GET /v1/guild/addons`) refuses any `?` in the request URL, a bare trailing `?` included, with `400 bad_request`. The hub checks this first, before it reads a header, the clock or the body, so nothing is recorded, reserved or written. The member and guild come only from the verified signer, never from a query. The unsigned OAuth start and callback are not signed requests and keep their own rules.
 - **Clock window:** the timestamp must be within ±5 minutes of the hub's clock, edges included.
 - **Body cap:** 4096 bytes on these routes, the consent grant and the heartbeat included (`413 body_too_large`); `POST /v1/upload` alone allows 262,144 (H-05b2).
 
@@ -156,12 +156,15 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 ```
 {"ok":true,"served_at":1800007200000,
  "member":{"status":"active","role":"member"},
+ "discord_linked":false,
  "sections":[{"kind":"addons.inventory","consent_group":"addons.inventory","audience":"guild",
    "catalog_version":1,"section_version":1,
    "source":"addon_files","confidence":"verified","observed_at":"2027-01-15T07:00:00.123456789Z","age_ms":10799877,
    "received_at":1800000000000,"refreshed_at":1800000000000,"stale_band":"fresh","expires_at":1802592000000,
    "data":{"entries":[{"family":"sample-raid-timers","version":"10.2.15","managed":true,"forever_compatible":true}]}}],
- "consents":[{"consent_group":"addons.inventory","audience":"guild","catalog_version":1,"section_version":1,"granted_at":1800000000000}]}
+ "consents":[{"consent_group":"addons.inventory","audience":"guild","catalog_version":1,"section_version":1,"granted_at":1800000000000}],
+ "contact":[{"kind":"board","opted_in_at":1800000000000,"stopped_at":null},
+   {"kind":"dm_weekly_recap","opted_in_at":1800000000000,"stopped_at":1800003600000}]}
 ```
 
 - **`sections`:** the member's **live, covered** sections only, sorted by `kind`: unexpired, and under an active consent for the same group and versions. An expired section is not there at all (it is never shown as `0` or as an empty copy); a section whose consent was revoked is gone. An empty list means the hub holds no shared section for the member.
@@ -170,7 +173,47 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 - **Unknown with a reason.** If a stored section's kind or versions are not in the hub's current catalog, or its stored copy does not fit them, `source`, `confidence` and `data` are `null` and `unknown_reason` says why (`not_in_catalog`, `unreadable`); `observed_at` is then the stored stamp at millisecond precision. The hub never guesses a value.
 - **`consents`:** the member's active consent grants (revoked ones are left out), sorted by `consent_group`: the hub's own records, stamped by the hub clock (`granted_at`).
 - **`member`:** the member's own status and role.
-- **Cost:** 6 rows read with one section, 3 with none, 1 for a revoked device; 0 written (`docs/budget-rows.json`, `me`).
+- **`contact`** (H-06b): the member's contact opt-ins (D-025), one per kind, sorted by `kind`, **stopped ones included**: `kind` (`board`, `linked_role`, `dm_weekly_recap`, `dm_raid_ready`), `opted_in_at` and `stopped_at` (`null` while the opt-in stands; set once the member stopped that kind). Exactly these three keys; an empty list means no opt-in was ever made.
+- **`discord_linked`** (H-06b): `true` when the hub holds the member's Discord ID (stored only encrypted, D-025), else `false`. A boolean only: the hub reads it as a 0/1 count, so the ID, its keyed hash, its ciphertext and the linked-role token never enter this response, an error or a log, in any encoding (`test/integration/me.test.ts` checks the body and headers against seeded fixture values as text, hex, base64 and base64url).
+- **Cost:** 7 rows read with one section, 4 with none, 1 for a revoked device; 0 written (`docs/budget-rows.json`, `me`).
+
+## Guild addon matrix (H-06b)
+
+`GET /v1/guild/addons`, no body, no query string: the shared addon sections of the member's guild, one entry per member who shares, so the App can show the guild's addons side by side. A signed request (KG-SIG-V1) by the member's current device: method `GET`, path `/v1/guild/addons`, body hash the SHA-256 of the empty string. Source: `src/routes/read.ts` (`readGuildAddons`, `audienceVisible`, `visibleCatalog`); tests: `test/integration/guild-addons.test.ts` with the cross-tenant harness `test/helpers-isolation.ts`, and `test/unit/audience.test.ts`.
+
+| Case | Response |
+|---|---|
+| An active member, officer or owner (active or frozen guild) | `200` with the matrix (below) |
+| Revoked or replaced device, a key never paired in this guild, another guild's id, a guild header that does not match the signature, a removed member, or a bad signature | `401 auth_invalid` (nothing about any member) |
+| Missing or malformed headers / timestamp outside ±5 minutes | `401 auth_missing` / `401 auth_stale` (with `Date`) |
+| The guild is closed | `403 guild_closed` |
+| The member is pending / suspended | `403 member_pending` / `403 member_suspended` |
+| A query string | `400 bad_request` |
+| Another method | `405`, `Allow: GET` |
+
+- **Only the signer's guild.** The guild comes only from the verified signer. No row of another guild, ever. A **frozen** guild still answers (a freeze refuses writes, not this read).
+- **Who is listed (sharers only).** A member is listed only when they are an **active** member of the guild with at least one **live, covered** section (unexpired, under an active consent for the same group and versions) of a kind the viewer may see. Everyone else is simply not there: a member who never shared, whose consent was revoked, whose section expired, who is pending or suspended, or who was removed. There is no stub, no "not sharing" flag and no count ("N of M" and coverage are out of scope until D-026). An empty `sharers` list means nobody in the guild shares anything the viewer may see.
+- **Who sees what (catalog audience).** Each catalog section and each of its fields has an audience. `guild` is seen by members, officers and owners; `officers` by officers and owners only; `hub` is never shown to other members, and an audience the hub does not know is seen by nobody. A section the viewer may not see is left out (and a member who shares only such sections is not listed); a field the viewer may not see is left out of `data`, with everything under it. Catalog v1 has one section, `addons.inventory`, and every field of it is `guild`, so today every viewer sees the same rows.
+- **How a sharer is named.** By `member_id`, the hub's opaque id for the member in this guild (the same id the hub uses everywhere else; no name). `is_self` marks the viewer's own entry. Never a guild id, device id, key, code, hash or Discord ID.
+- **A read, not a write.** It records nothing (no replay row, no rate-limit slot): the same signed GET sent again inside its ±5-minute window gets the same answer. `Cache-Control: no-store`.
+
+**Success:** `200`, the hub's one clock reading for the request as `served_at`:
+
+```
+{"ok":true,"served_at":1800007200000,
+ "viewer":{"role":"officer"},
+ "sharers":[{"member_id":"0f1e2d3c4b5a69788796a5b4c3d2e1f0","is_self":false,
+   "sections":[{"kind":"addons.inventory","consent_group":"addons.inventory","audience":"guild",
+     "catalog_version":1,"section_version":1,
+     "source":"addon_files","confidence":"verified","observed_at":"2027-01-15T07:00:00.123456789Z","age_ms":10799877,
+     "received_at":1800000000000,"refreshed_at":1800000000000,"stale_band":"fresh","expires_at":1802592000000,
+     "data":{"entries":[{"family":"sample-raid-timers","version":"10.2.15","managed":true,"forever_compatible":true}]}}]}]}
+```
+
+- **`sharers`:** sorted by `member_id`; each sharer's `sections` sorted by `kind`. Each section has exactly the shape and rules of a `GET /v1/me` section (catalog fields only; `source`, `confidence`, `observed_at`; `age_ms` from `observed_at`; `stale_band` from `refreshed_at`: `fresh` up to 24 hours, `aging` up to 7 days, `stale` after; gone at expiry, never `0`; unknown values `null` with their reason; a stored copy that does not fit its catalog section is `null` with `unknown_reason`), cut to the fields the viewer may see.
+- **`viewer`:** the viewer's own role (it decides which audiences they see).
+- **Size:** no pagination. Each of the route's two guild reads is capped at 1,000 rows (`MATRIX_LIMIT`, the tenant layer's maximum), far above a G1 guild (one section kind, a few dozen members at most). If either read returns 1,000 rows, the hub answers `500 matrix_too_large` rather than a list that might omit a live sharer.
+- **Cost:** 5 SELECTs, 0 rows written. Rows read grow with the guild: one per member row and one per live, covered section, plus the signer's pre-reads (22 for a 6-member guild where 5 share, 9 where nobody shares; 3 for a pending viewer, 1 for a revoked device: `docs/budget-rows.json`, `guild_addons`).
 
 ## Upload (H-05b2)
 
@@ -293,13 +336,13 @@ Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value fro
 | 400 | `bad_request` | Any signed request with a `?` in its URL, a bare trailing one included (H-06a); malformed JSON, an unknown field, a wrong type or a malformed id; `GET /v1/devices/me` with a query string or a body; `POST /v1/upload` with a query string; `POST /v1/consent/grant` with a query string or a body that is not exactly `{"consent_group","catalog_version","section_version"}` (string, integers); `POST /v1/heartbeat` with a query string or any body |
 | 401 | `auth_missing` | A signing header is missing or malformed |
 | 401 | `auth_stale` | Timestamp outside ±5 minutes. Carries the hub's `Date` header |
-| 401 | `auth_invalid` | Unknown, revoked or replaced device, a device of another guild, or a bad signature (wrong key, path or body), including a device revoked or replaced while the write was in flight. `GET /v1/devices/me`: unknown device, another guild's, or a bad signature (a revoked device with a good signature gets `200` `revoked` instead). `GET /v1/me`: also a revoked device and a removed member |
+| 401 | `auth_invalid` | Unknown, revoked or replaced device, a device of another guild, or a bad signature (wrong key, path or body), including a device revoked or replaced while the write was in flight. `GET /v1/devices/me`: unknown device, another guild's, or a bad signature (a revoked device with a good signature gets `200` `revoked` instead). `GET /v1/me` and `GET /v1/guild/addons`: also a revoked device and a removed member |
 | 401 | `auth_replayed` | This signed request, or another with the same device timestamp, was already accepted. Nothing was written. Re-sign with a new timestamp to repeat the action |
-| 403 | `member_pending` | Signed correctly, but not approved yet |
-| 403 | `member_suspended` | The signer is suspended (also when suspended while the write was in flight). Pair: the code's member is suspended. Callback (login): the member is suspended (also while the callback was in flight); no pairing code |
+| 403 | `member_pending` | Signed correctly, but not approved yet (`GET /v1/guild/addons` included) |
+| 403 | `member_suspended` | The signer is suspended (also when suspended while the write was in flight; `GET /v1/guild/addons` included). Pair: the code's member is suspended. Callback (login): the member is suspended (also while the callback was in flight); no pairing code |
 | 403 | `forbidden_role` | The route needs an officer, or the owner for officer invites (also when demoted in flight) |
 | 403 | `guild_frozen` | The guild is frozen; only self-forget and unfreeze pass. The refusal is audited. The OAuth starts and the callback are refused too (not audited) |
-| 403 | `guild_closed` | The guild is closed (`GET /v1/me` included; a frozen guild still answers it) |
+| 403 | `guild_closed` | The guild is closed (`GET /v1/me` and `GET /v1/guild/addons` included; a frozen guild still answers them) |
 | 400 | `oauth_state_invalid` | Callback: no state or cookie, a malformed one, a state without its own cookie, or a state that is unknown, expired or already used |
 | 400 | `oauth_denied` | Callback: Discord sent back an error (the member declined) or no code; the state is used up |
 | 403 | `invite_invalid` | Enroll start: the invite code is unknown, malformed, used, revoked, expired or another guild's (also when that changed while the start was in flight). Callback: the start's invite was used, revoked or expired since (also while the callback was in flight); nothing was created |
@@ -325,4 +368,5 @@ Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value fro
 | 429 | `upload_throttled` | Upload: less than 15 minutes since the member's last accepted upload or heartbeat; `Retry-After` gives the seconds left (1 to 900). Never for a heartbeat: a heartbeat in a used slot is a `200` no-op |
 | 429 | `rate_limited` | (H-04e: also failed pairs, 5 per client / 250 per guild per window, and pairs per UTC day, 20 / 75.) Too many failed invite codes or OAuth starts from this client, that is this IPv4 address or IPv6 /64 (or, past the guild-wide backstop, this guild), in the current 15-minute window: `Retry-After` gives the seconds until that window ends (1 to 900). Or (H-04d fixup 2) this client's or this guild's daily start budget (20 / 1,000 per UTC day) is used up: `Retry-After` gives the seconds until 00:00 UTC (at least 1) |
 | 503 | `hub_not_configured` | A binding or secret (for the starts and the callback, also a Discord secret) is missing or malformed; nothing was read or written (a callback's state is not used up) |
+| 500 | `matrix_too_large` | `GET /v1/guild/addons`: either guild-scoped read hit the 1,000-row cap; the hub returns nothing rather than a truncated matrix |
 | 500 | `internal_error` | |

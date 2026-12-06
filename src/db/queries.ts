@@ -58,7 +58,10 @@
 // row included) and commitHeartbeat answers the refusal as a no-op success (Kitguide Lead rulings F1/F2).
 // uploadClaimClear is a DELETE scoped to the member (the claim table is empty at rest).
 // Own-data read (H-06a; src/routes/me.ts, GET /v1/me): SELECTs only, no batch [deviceFind, guildGet, memberGet,
-// sectionListMember, consentList], every one scoped to the verified signer's guild and member.
+// sectionListMember, consentList], every one scoped to the verified signer's guild and member. H-06b adds
+// [contactList, memberDiscordLinked] (a 0/1 count, never the Discord columns themselves).
+// Guild addon matrix (H-06b; src/routes/read.ts, GET /v1/guild/addons): SELECTs only, no batch [deviceFind, guildGet,
+// memberGet, memberListStatus, sectionMatrixGuild], the last two guild-scoped to the verified signer's guild.
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member";
@@ -133,6 +136,26 @@ export const QUERIES = {
     scope: "member",
     sql: "SELECT discord_id_enc, role_connection_enc FROM member WHERE guild_id = ? AND member_id = ?",
     binds: ["guild_id", "member_id"],
+  },
+  /**
+   * H-06b GET /v1/me: whether the member has a Discord ID stored, as a count of 0 or 1 (0001's CHECK ties the
+   * ciphertext and its lookup hash together, so either one decides). Only the count leaves the database: the hash,
+   * the ciphertext and the role-connection token never enter the response path.
+   */
+  memberDiscordLinked: {
+    scope: "member",
+    sql: "SELECT count(discord_id_hmac) AS discord_linked FROM member WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  /**
+   * H-06b GET /v1/guild/addons: the guild's members with `status` (bound to "active"), at most `limit`
+   * (MATRIX_LIMIT in src/routes/read.ts). Only an active member's sections are listed in the matrix. The route
+   * fails closed (500 matrix_too_large) if this read hits the cap, rather than omit a live sharer.
+   */
+  memberListStatus: {
+    scope: "guild",
+    sql: "SELECT member_id FROM member WHERE guild_id = ? AND status = ? LIMIT ?",
+    binds: ["guild_id", "status", "limit"],
   },
   memberFindByDiscord: {
     scope: "guild",
@@ -321,6 +344,17 @@ export const QUERIES = {
     scope: "guild",
     sql: `SELECT member_id, kind, section_version, observed_at, received_at, refreshed_at, expires_at, content_hash, body FROM section WHERE guild_id = ? AND kind = ? AND expires_at > ? AND ${CONSENT_GUARD} LIMIT ?`,
     binds: ["guild_id", "kind", "now", "limit"],
+  },
+  /**
+   * H-06b GET /v1/guild/addons: every live, covered section of the guild, every kind, at most `limit` (MATRIX_LIMIT
+   * in src/routes/read.ts). Guild-scoped (the verified signer's guild only); CONSENT_GUARD is the last conjunct as on
+   * every read. The route keeps only active members' rows and the kinds the viewer's role may see, and fails closed
+   * (500 matrix_too_large) if this read hits the cap.
+   */
+  sectionMatrixGuild: {
+    scope: "guild",
+    sql: `SELECT member_id, kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, body FROM section WHERE guild_id = ? AND expires_at > ? AND ${CONSENT_GUARD} LIMIT ?`,
+    binds: ["guild_id", "now", "limit"],
   },
 
   tombstonePut: {

@@ -1,5 +1,6 @@
 // GET /v1/me (H-06a): my-sharing, "everything held about me". The signer's own live, covered sections and unrevoked
-// consent grants, so a member can see exactly what they share. Contract: docs/device-auth.md "My sharing (H-06a)";
+// consent grants, so a member can see exactly what they share. H-06b adds the member's contact opt-ins (stopped ones
+// included) and `discord_linked`, a boolean only. Contract: docs/device-auth.md "My sharing (H-06a)";
 // tests: test/integration/me.test.ts and the cross-tenant harness test/helpers-isolation.ts.
 //
 // A signed READ, like GET /v1/devices/me: KG-SIG-V1 over the GET, empty body, no query string. It changes no state, so
@@ -14,13 +15,15 @@
 //   3. guildGet: a closed guild is 403 guild_closed. A frozen guild still serves (freeze refuses writes, not this read).
 //   4. memberGet: no member row (removed) is 401 auth_invalid. Pending and suspended members read their own rows.
 //   5. sectionListMember (expires_at > now AND CONSENT_GUARD, member-scoped) and consentList (revoked rows dropped).
+//   6. H-06b: contactList (kind, opted_in_at, stopped_at; nothing else) and memberDiscordLinked, a 0/1 count: the
+//      Discord ID's hash and ciphertext and the role-connection token never leave the database on this path.
 // Only catalog fields are served, never a raw row: no guild, member or device id, key, code, hash or Discord ID. A
 // stored section is projected through its catalog section (src/validate/catalog.ts SECTIONS), so a key outside the
 // catalog is never served. Nothing here logs.
 import { requireSigner, type SignerDeps } from "../auth/device-key.ts";
 import { HttpError, json } from "../http.ts";
 import { fixedClock } from "../time.ts";
-import { CATALOG, SECTIONS, type Node } from "../validate/catalog.ts";
+import { CATALOG, compileSection, type Node, type ObjectNode } from "../validate/catalog.ts";
 import type { HubDeps } from "./deps.ts";
 
 /** Stale bands, from the section's refreshed_at (its last upload or heartbeat): fresh up to 24 h, aging up to 7 d. */
@@ -43,7 +46,26 @@ export type SectionUnknownReason = "not_in_catalog" | "unreadable";
 const LIFTED = ["kind", "section_version", "consent_group", "observed_at", "source", "confidence"] as const;
 
 const MEMBER_STATUSES: ReadonlySet<unknown> = new Set(["pending", "active", "suspended"]);
-const ROLES: ReadonlySet<unknown> = new Set(["member", "officer", "owner"]);
+export const ROLES: ReadonlySet<unknown> = new Set(["member", "officer", "owner"]);
+
+/** One catalog section as a read serves it: its version, its catalog audience and the field tree it may serve. */
+export interface ServedSectionDef {
+  readonly section_version: number;
+  readonly audience: string;
+  readonly node: ObjectNode;
+}
+
+/** The catalog a read serves through: the catalog version and, by kind, the sections (and fields) it may serve. */
+export interface CatalogView {
+  readonly catalogVersion: number;
+  readonly sections: ReadonlyMap<string, ServedSectionDef>;
+}
+
+/** The hub's whole catalog: GET /v1/me serves a member's own data through every catalog field. */
+export const FULL_VIEW: CatalogView = {
+  catalogVersion: CATALOG.catalog_version,
+  sections: new Map(CATALOG.sections.map((s) => [s.kind, { section_version: s.section_version, audience: s.audience, node: compileSection(s.fields) }])),
+};
 
 const BAD = Symbol("bad");
 
@@ -78,14 +100,15 @@ const num = (v: unknown): number => {
 };
 
 /**
- * Pure: one stored section row (sectionListMember) as served at `now`. Hub fields: kind, consent group, audience (the
- * catalog's), versions, received_at, refreshed_at, expires_at; age_ms = now - observed_at (never below 0); stale_band
- * from refreshed_at. Catalog fields: source, confidence and observed_at (the stored stamp, exactly as uploaded) lifted,
- * and `data`, the section's other catalog fields. When the row's kind and versions are not in the current catalog, or
- * its stored copy does not fit them, source, confidence and data are null with `unknown_reason`, and observed_at is the
- * stored millisecond stamp (never a guess and never 0).
+ * Pure: one stored section row (sectionListMember, sectionMatrixGuild) as served at `now` through `view` (default the
+ * whole catalog). Hub fields: kind, consent group, audience (the catalog's), versions, received_at, refreshed_at,
+ * expires_at; age_ms = now - observed_at (never below 0); stale_band from refreshed_at. Catalog fields: source,
+ * confidence and observed_at (the stored stamp, exactly as uploaded) lifted, and `data`, the section's other catalog
+ * fields (only those in `view`). When the row's kind and versions are not in the view's catalog, or its stored copy
+ * does not fit them, source, confidence and data are null with `unknown_reason`, and observed_at is the stored
+ * millisecond stamp (never a guess and never 0).
  */
-export function serveSection(row: Readonly<Record<string, unknown>>, now: number): Record<string, unknown> {
+export function serveSection(row: Readonly<Record<string, unknown>>, now: number, view: CatalogView = FULL_VIEW): Record<string, unknown> {
   const kind = row["kind"];
   const sectionVersion = row["section_version"];
   const catalogVersion = row["catalog_version"];
@@ -104,12 +127,12 @@ export function serveSection(row: Readonly<Record<string, unknown>>, now: number
     stale_band: staleBand(refreshedAt, now),
     expires_at: num(row["expires_at"]),
   };
-  const def = typeof kind === "string" ? SECTIONS.get(kind) : undefined;
-  const cat = CATALOG.sections.find((s) => s.kind === kind && s.section_version === sectionVersion);
+  const found = typeof kind === "string" ? view.sections.get(kind) : undefined;
+  const def = found?.section_version === sectionVersion ? found : undefined;
   const unknown = (reason: SectionUnknownReason) => ({
-    ...hub, audience: cat?.audience ?? null, source: null, confidence: null, observed_at: new Date(observedMs).toISOString(), ...timing, data: null, unknown_reason: reason,
+    ...hub, audience: def?.audience ?? null, source: null, confidence: null, observed_at: new Date(observedMs).toISOString(), ...timing, data: null, unknown_reason: reason,
   });
-  if (!def || !cat || def.version !== sectionVersion || catalogVersion !== CATALOG.catalog_version) return unknown("not_in_catalog");
+  if (!def || catalogVersion !== view.catalogVersion) return unknown("not_in_catalog");
   let parsed: unknown;
   try {
     parsed = JSON.parse(String(row["body"]));
@@ -122,10 +145,10 @@ export function serveSection(row: Readonly<Record<string, unknown>>, now: number
   if (fields["kind"] !== kind || typeof fields["observed_at"] !== "string") return unknown("unreadable");
   const data: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(fields)) if (!(LIFTED as readonly string[]).includes(k)) data[k] = v;
-  return { ...hub, audience: cat.audience, source: fields["source"] ?? null, confidence: fields["confidence"] ?? null, observed_at: fields["observed_at"], ...timing, data };
+  return { ...hub, audience: def.audience, source: fields["source"] ?? null, confidence: fields["confidence"] ?? null, observed_at: fields["observed_at"], ...timing, data };
 }
 
-const byKey = (key: string) => (a: Record<string, unknown>, b: Record<string, unknown>) => String(a[key]).localeCompare(String(b[key]));
+export const byKey = (key: string) => (a: Record<string, unknown>, b: Record<string, unknown>) => String(a[key]).localeCompare(String(b[key]));
 
 /** GET /v1/me: see the top of this file for the order and docs/device-auth.md for the response shape. */
 export async function readMe(request: Request, hub: HubDeps): Promise<Response> {
@@ -146,5 +169,11 @@ export async function readMe(request: Request, hub: HubDeps): Promise<Response> 
     .filter((r) => r["revoked_at"] === null)
     .map((r) => ({ consent_group: r["consent_group"], audience: r["audience"], catalog_version: r["catalog_version"], section_version: r["section_version"], granted_at: r["granted_at"] }))
     .sort(byKey("consent_group"));
-  return json({ ok: true, served_at: now, member: { status: member["status"], role: member["role"] }, sections, consents });
+  // H-06b: every contact opt-in, stopped ones included (stopped_at set), exactly these three columns.
+  const contact = (await at.tenant.query(self, "contactList", {})).rows
+    .map((r) => ({ kind: r["kind"], opted_in_at: r["opted_in_at"], stopped_at: r["stopped_at"] }))
+    .sort(byKey("kind"));
+  // H-06b: a boolean only. The statement returns a 0/1 count, never the Discord columns.
+  const discordLinked = (await at.tenant.query(self, "memberDiscordLinked", {})).rows[0]?.["discord_linked"] === 1;
+  return json({ ok: true, served_at: now, member: { status: member["status"], role: member["role"] }, discord_linked: discordLinked, sections, consents, contact });
 }
