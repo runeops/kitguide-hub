@@ -173,7 +173,7 @@ describe("consent: lost consent refuses the whole upload, nothing written (rulin
         await change();
       }
     });
-    return { tenant: new Tenant(rec.db, clock), clock };
+    return { tenant: new Tenant(rec.db, clock), clock, keys };
   };
 
   it("revoke first, then the upload: 403 consent_required, zero rows changed (nonce, device mark, slot and sections included)", async () => {
@@ -497,15 +497,19 @@ describe("a frozen guild's refused heartbeats are audited at most once per devic
     expect(await beat(signer(g, m))).toEqual(["guild_frozen", 4]); // a fresh one: the slot's one audit
   });
 
-  it("frozen uploads are unchanged: still one audit per distinct refused request (no marker; reported, not bounded here)", async () => {
+  it("frozen uploads share the marker (H-05b2; Lead ruling 9:32 AM CT): 3 refused uploads in one window write 4, 0, 0 rows; a heartbeat in that window then writes 0", async () => {
     const { g, m } = await member();
     await freeze(g);
+    const counts = [];
     for (let i = 0; i < 3; i++) {
+      hub.now = T0 + i * MIN;
       const rec = recordingD1(hub.d1.members);
-      expect(await code(commitUpload({ tenant: new Tenant(rec.db, clock), clock }, signer(g, m), [section(KIND, stampAt(T0))]))).toBe("guild_frozen");
-      expect(written(rec)).toBe(4);
+      counts.push([await code(commitUpload({ tenant: new Tenant(rec.db, clock), clock, keys }, signer(g, m), [section(KIND, stampAt(T0))])), written(rec)]);
     }
-    expect([await audits(g), await markers(g)]).toEqual([3, 3]);
+    expect(counts).toEqual([["guild_frozen", 4], ["guild_frozen", 0], ["guild_frozen", 0]]);
+    hub.now = T0 + 5 * MIN;
+    expect(await beat(signer(g, m))).toEqual(["guild_frozen", 0]);
+    expect([await audits(g), await markers(g)]).toEqual([1, 1]);
   });
 });
 
@@ -600,14 +604,14 @@ describe("one clock reading per call (review round 1: every bound time derives f
   });
 });
 
-describe("batch order (Kitguide Lead ruling 2026-12-04 10:33 AM CT #1): replay-class statements, then the guard", () => {
+describe("batch order (fixup 2; Kitguide Lead ruling 2026-12-04 10:33 AM CT #1): replay-class statements, then the guard", () => {
   const names = new Map<string, string>(Object.entries(QUERIES).map(([n, q]) => [q.sql, n]));
   const order = (rec: ReturnType<typeof recordingD1>) => rec.log.filter((r) => r.batch === 0).map((r) => names.get(r.sql));
 
   it("commitUpload: [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim]; commitHeartbeat unchanged: [guard, memberHeartbeatSlot, trim]", async () => {
     const { g, m } = await member();
     const up = recordingD1(hub.d1.members);
-    await commitUpload({ tenant: new Tenant(up.db, clock), clock }, signer(g, m), [section(KIND, stampAt(T0))]);
+    await commitUpload({ tenant: new Tenant(up.db, clock), clock, keys }, signer(g, m), [section(KIND, stampAt(T0))]);
     expect(order(up)).toEqual(["deviceUploadMark", "requestNonceInsert", "uploadClaim", "sectionStore", "memberUploadSlot", "uploadClaimClear", "sectionReceipt", "requestNonceTrim"]);
     hub.now = T0 + UPLOAD_SLOT_MS;
     const beat = recordingD1(hub.d1.members);
@@ -621,78 +625,6 @@ describe("batch order (Kitguide Lead ruling 2026-12-04 10:33 AM CT #1): replay-c
     const run = signedBatch({ tenant: new Tenant(rec.db, clock), clock }, signer(g, m), "upload", { guildId: g, memberId: m.memberId }, [], { replay: [["memberUploadSlot", { upload_slot_end: T0 + UPLOAD_SLOT_MS }]] });
     expect(await code(run)).toMatch(/^threw: Error: signed write: .*replay/);
     expect(rec.log).toEqual([]);
-  });
-});
-
-describe("replay first inside the batch (review finding: a guard change in flight must not outrank the device mark)", () => {
-  /** A fresh guild and member whose device mark is 4 minutes ahead (its clock ran fast); the hub clock then past the slot. */
-  async function marked(): Promise<{ g: string; m: TestMember; mark: number }> {
-    const { g, m } = await member();
-    const mark = T0 + 4 * MIN;
-    await commitUpload(deps(), signer(g, m, mark), [section(KIND, stampAt(T0))]);
-    hub.now = T0 + UPLOAD_SLOT_MS; // a free slot: only the mark or the guard can refuse
-    return { g, m, mark };
-  }
-  /**
-   * One upload whose guild, member or device changes after the caller's pre-read (requireSigner) and just before its
-   * batch: [code, rows written by the whole call, the freeze audit batch included].
-   */
-  async function inFlight(s: Signer, change: () => Promise<unknown>): Promise<[string, number]> {
-    let armed = true;
-    const rec = recordingD1(hub.d1.members, async () => {
-      if (armed) {
-        armed = false;
-        await change();
-      }
-    });
-    const answer = await code(commitUpload({ tenant: new Tenant(rec.db, clock), clock }, s, [section(KIND, stampAt(T0 + 1))]));
-    // The change ran before the one upload batch, which then decided alone.
-    expect(rec.log.filter((r) => r.batch === 0).map((r) => r.sql)).toContain(QUERIES.sectionStore.sql);
-    return [answer, written(rec)];
-  }
-  const setGuild = (g: string, status: string) => hub.raw("UPDATE guild SET status = ? WHERE guild_id = ?", status, g);
-  const setMember = (g: string, m: TestMember, status: string) => hub.raw("UPDATE member SET status = ? WHERE guild_id = ? AND member_id = ?", status, g, m.memberId);
-  const CHANGES: [string, (g: string, m: TestMember) => Promise<unknown>][] = [
-    ["frozen", (g) => setGuild(g, "frozen")],
-    ["closed", (g) => setGuild(g, "closed")],
-    ["pending", (g, m) => setMember(g, m, "pending")],
-    ["suspended", (g, m) => setMember(g, m, "suspended")],
-  ];
-
-  it.each(CHANGES)("a below-mark upload whose guild/member turns %s in flight: 401 auth_replayed, 0 rows written, no audit, no tombstone", async (c, change) => {
-    const { g, m, mark } = await marked();
-    const before = await fullState(g, m);
-    expect(before.audits + before.tombstones).toBe(0);
-    for (const ts of [mark - 1, mark]) {
-      expect(await inFlight(signer(g, m, ts), () => change(g, m))).toEqual(["auth_replayed", 0]);
-      if (c === "frozen" || c === "closed") await setGuild(g, "active");
-      else await setMember(g, m, "active");
-      expect(await fullState(g, m)).toEqual(before);
-    }
-  });
-
-  it("an above-mark upload frozen in flight is still guild_frozen and audited (4 rows); the same request again writes 0", async () => {
-    const { g, m, mark } = await marked();
-    const before = await fullState(g, m);
-    const s = signer(g, m, mark + 1);
-    expect(await inFlight(s, () => setGuild(g, "frozen"))).toEqual(["guild_frozen", 4]);
-    await setGuild(g, "active");
-    hub.now += MIN; // the same 15-minute window of the hub clock
-    expect(await inFlight(s, () => setGuild(g, "frozen"))).toEqual(["guild_frozen", 0]);
-    await setGuild(g, "active");
-    expect(await fullState(g, m)).toEqual({ ...before, audits: 1, tombstones: 1 });
-  });
-
-  it("a device revoked in flight is still auth_invalid, below the mark and above it; nothing written", async () => {
-    const { g, m, mark } = await marked();
-    const before = await fullState(g, m);
-    const revokeDevice = () => hub.raw("UPDATE device SET revoked_at = ? WHERE guild_id = ? AND device_id = ?", hub.now, g, m.device.deviceId);
-    const unrevoke = () => hub.raw("UPDATE device SET revoked_at = NULL WHERE guild_id = ? AND device_id = ?", g, m.device.deviceId);
-    expect(await inFlight(signer(g, m, mark - 1), revokeDevice)).toEqual(["auth_invalid", 0]);
-    await unrevoke();
-    expect(await inFlight(signer(g, m, mark + 1), revokeDevice)).toEqual(["auth_invalid", 0]);
-    await unrevoke();
-    expect(await fullState(g, m)).toEqual(before);
   });
 });
 

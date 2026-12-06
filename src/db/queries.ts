@@ -47,10 +47,10 @@
 // Device pairing (H-04e; src/routes/pair.ts): pairingFind is the pre-read; then one batch [pairClaim (member
 // migration 0006's guard), pairingTake, deviceRevokeAll, deviceInsert, requestNonceInsert (device_pair), auditInsert,
 // attemptUncount x2, pairClaimClear]. pairingTake and pairClaimClear are DELETEs scoped to the member.
-// Upload (H-05b1; src/routes/upload.ts commitUpload, unmounted until H-05b2): one signedBatch("upload") with no
-// deciding pre-read [deviceUploadMark, requestNonceInsert, uploadClaim x N, sectionStore x N, memberUploadSlot,
-// uploadClaimClear, sectionReceipt, requestNonceTrim] (the device mark, a declared replay statement, precedes the guard;
-// REPLAY_STATEMENTS in src/auth/device-key.ts). Member migration 0007's triggers decide inside it: the device's
+// Upload (H-05b1; src/routes/upload.ts commitUpload, mounted by H-05b2's POST /v1/upload): one signedBatch("upload")
+// with no deciding pre-read [deviceUploadMark, requestNonceInsert, uploadClaim x N, sectionStore x N, memberUploadSlot,
+// uploadClaimClear, sectionReceipt, requestNonceTrim] (H-05b2 fixup 2: the device mark, a declared replay statement,
+// precedes the guard, as in the route's probe; REPLAY_STATEMENTS in src/auth/device-key.ts). Member migration 0007's triggers decide inside it: the device's
 // timestamp high-water mark (deviceUploadMark), consent and newest-wins (uploadClaim, never stored), the 15-minute
 // slot (memberUploadSlot), and the slot's refresh of the member's other live, covered sections. The heartbeat
 // (commitHeartbeat, mounted by H-05c) is [requestNonceInsert, memberHeartbeatSlot, requestNonceTrim]: the same
@@ -205,9 +205,9 @@ export const QUERIES = {
   },
   /**
    * H-05b1 upload batch: the signing device's strict timestamp high-water mark (ruling R2). member migration 0007's
-   * device_upload_sequence_v1 aborts (kg_upload_sequence) unless upload_ts is after the mark. A declared replay
-   * statement, run just BEFORE the guard, so a below-mark replay answers auth_replayed before the guard's codes;
-   * revoked_at IS NULL keeps a revoked device's answer the guard's auth_invalid.
+   * device_upload_sequence_v1 aborts (kg_upload_sequence) unless upload_ts is after the mark. H-05b2 fixup 2: a declared
+   * replay statement, run just BEFORE the guard in the batch and the probe, so a below-mark replay answers auth_replayed
+   * before the guard's codes; revoked_at IS NULL keeps a revoked device's answer the guard's auth_invalid.
    */
   deviceUploadMark: {
     scope: "member",
@@ -334,10 +334,24 @@ export const QUERIES = {
     sql: "INSERT INTO request_nonce (guild_id, member_id, device_id, request_hash, request_ts, action, min_role, member_statuses, on_freeze, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     binds: ["guild_id", "member_id", "device_id", "request_hash", "request_ts", "action", "min_role", "member_statuses", "on_freeze", "created_at", "expires_at"],
   },
+  /**
+   * The signer's expired replay rows, at most `limit` per batch (H-05b2 review 1 F2: NONCE_TRIM_CAP, 1, in
+   * src/auth/device-key.ts), so an expired backlog never raises one request's rows written. H-05b2 fixup 2 (Kitguide Lead
+   * ruling 2026-12-04 10:33 AM CT #2): ORDER BY follows the existing index request_nonce_device_ts (guild_id, member_id,
+   * device_id, request_ts), so the planner walks that index in order and stops at the first expired row (EXPLAIN QUERY
+   * PLAN on local D1: "SEARCH request_nonce USING INDEX request_nonce_device_ts (guild_id=? AND member_id=?)", no temp
+   * b-tree; rows read flat at 1, 20 and 200 expired rows, test/integration/upload.test.ts). Within a device that is
+   * oldest first: request_ts is within the clock window of acceptance (across a member's devices it goes in device_id
+   * order, so live rows of an earlier device, at most 15 minutes of its writes, are read first). ORDER BY expires_at (no index holds it) read and
+   * sorted the whole backlog, about 2 rows per backlog row on every signed write. At cap 1 the backlog rotates but does
+   * not shrink under sustained writes; its purge is handed to H-10. A leftover expired row is harmless: nothing SELECTs
+   * request_nonce, and its replay keys (request hash, device timestamp) only ever meet a request whose timestamp is
+   * outside the clock window (NONCE_TTL_MS), refused before any batch. Time comparisons bind `now` (the tenant's clock).
+   */
   requestNonceTrim: {
     scope: "member",
-    sql: "DELETE FROM request_nonce WHERE guild_id = ? AND member_id = ? AND expires_at < ?",
-    binds: ["guild_id", "member_id", "now"],
+    sql: "DELETE FROM request_nonce WHERE guild_id = ? AND member_id = ? AND expires_at < ? ORDER BY device_id, request_ts LIMIT ?",
+    binds: ["guild_id", "member_id", "now", "limit"],
   },
 
   /**

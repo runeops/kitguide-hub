@@ -65,6 +65,8 @@ export interface SignOpts {
   /** Sign with this device but name another in the headers (wrong-key tests). */
   readonly headerDeviceId?: string;
   readonly headerGuildId?: string;
+  /** H-05b2: sign and send these exact bytes (or text) instead of JSON.stringify(body) (fixture files, padding). */
+  readonly rawBody?: string | Uint8Array;
 }
 
 export interface Hub {
@@ -123,9 +125,9 @@ export async function openHub(opts: HubOpts = {}): Promise<Hub> {
     deps: (db) => hubDeps({ members: db ?? d1.members, ...secrets }, clock, idp.factory, limits),
     call: (req, db) => handle(req, { hub: () => hub.deps(db) }),
     async sign(device, guildId, method, path, body, opts = {}) {
-      const text = body === undefined ? "" : JSON.stringify(body);
+      const text = opts.rawBody ?? (body === undefined ? "" : JSON.stringify(body));
       const ts = String(opts.timestamp ?? device.nextTimestamp(hub.now));
-      const bodyHash = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
+      const bodyHash = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", typeof text === "string" ? new TextEncoder().encode(text) : text)));
       const msg = canonicalString({ method, path, timestamp: ts, guildId, deviceId: device.deviceId, bodySha256Hex: bodyHash });
       const headers: Record<string, string> = {
         [HEADERS.guild]: opts.headerGuildId ?? guildId,

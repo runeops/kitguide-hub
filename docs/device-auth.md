@@ -1,6 +1,6 @@
 # Device auth: signed requests (the App-lane contract, H-04b)
 
-How the Kitguide App signs requests to the hub, and what the hub promises in return. This is the signed-request half, plus the OAuth start routes (H-04c) and the OAuth callback that redeems the invite and issues the pairing code (H-04d). H-04e adds the pair route that turns the code into a device and `GET /v1/devices/me`, which tells a device its own status (below; the enroll half of the contract is summarised in "Enrollment end to end"). Auth is Discord `identify` + officer invite + per-device key, with no Cloudflare Access in v0 (RULINGS-2026-12-02 #1, KITGUIDE §4, D-025).
+How the Kitguide App signs requests to the hub, and what the hub promises in return. This is the signed-request half, plus the OAuth start routes (H-04c) and the OAuth callback that redeems the invite and issues the pairing code (H-04d). H-04e adds the pair route that turns the code into a device and `GET /v1/devices/me`, which tells a device its own status (below; the enroll half of the contract is summarised in "Enrollment end to end"). H-05b2 adds the upload route, `POST /v1/upload` ("Upload (H-05b2)"). Auth is Discord `identify` + officer invite + per-device key, with no Cloudflare Access in v0 (RULINGS-2026-12-02 #1, KITGUIDE §4, D-025).
 
 Source of truth: `src/auth/device-key.ts`, `src/routes/admin.ts`, member migration `0003_signed_writes.sql` (and for the starts `src/routes/enroll.ts`, migration `0004_oauth_start.sql`; for the callback `src/routes/oauth-callback.ts`, migration `0005_oauth_callback.sql`, tests `test/integration/oauth-callback.test.ts`). Tests: `test/unit/device-auth.test.ts`, `test/integration/signed-write-guard.test.ts`, `test/integration/signed-routes.test.ts`. Design: `docs/adr/0002-signed-writes.md`.
 
@@ -37,7 +37,7 @@ KG-SIG-V1
 ```
 
 - **Clock window:** the timestamp must be within ±5 minutes of the hub's clock, edges included.
-- **Body cap:** 4096 bytes on these routes (`413 body_too_large`).
+- **Body cap:** 4096 bytes on these routes (`413 body_too_large`); `POST /v1/upload` alone allows 262,144 (H-05b2).
 
 ### Timestamps are unique per device (b)
 
@@ -57,7 +57,7 @@ Every state-changing signed request is accepted **at most once**. The hub keeps 
 - **Refused requests are not consumed.** If a signed write is refused (any code other than `auth_replayed`), nothing was stored. Sending the same bytes again gets the same refusal while the window lasts.
 - **Authorization is re-checked inside the write.** The device, the member's status and role, and the guild's state are checked again in the same database transaction that writes. If any changed after the request was sent, nothing is written and the request gets `auth_invalid`, `member_suspended`, `forbidden_role` or `guild_frozen`.
 
-H-05 adds a per-device monotonic sequence for uploads. It is in addition to these rules, not a replacement.
+Uploads add a per-device high-water mark (H-05b1, below): an upload whose timestamp is at or below the device's last **accepted upload**'s gets `401 auth_replayed`. It is in addition to these rules, not a replacement; rule (b) already satisfies it.
 
 ### Stale timestamps (c)
 
@@ -133,6 +133,53 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 - **Frozen or closed guild:** answered as usual.
 - **Cost:** 2 rows read (active) or 1 (revoked), 0 written (`docs/budget-rows.json`, `device_me`).
 
+## Upload (H-05b2)
+
+`POST /v1/upload`, a signed request (KG-SIG-V1, headers above) whose body is one `guildhub-share` v1 document (`formats/guildhub/v1/`, catalog v1: one section kind, `addons.inventory`). Source: `src/routes/upload.ts` (`uploadShare`, over H-05b1's `commitUpload`); schema and triggers: member migration `0007_upload.sql`; tests: `test/integration/upload.test.ts`, `test/integration/upload-transaction.test.ts`; design: `docs/adr/0002-signed-writes.md`, "H-05b1" and "H-05b2".
+
+**App note.** There is no end-to-end upload until H-05c: an upload needs the member's active consent for the section's consent group at the catalog and section versions, and the route that grants it is H-05c's. The App's producer stays **off** until H-07's revoke ships as well (sharing must be revocable, KITGUIDE §2).
+
+- **Who:** an `active` member's current device, in an `active` guild. The member and guild come **only** from the verified signer (`Kitguide-Guild`, `Kitguide-Device`): no body field, path or query names them. A query string is `400 bad_request`.
+- **Body:** the exact document bytes, at most **262,144** bytes (the catalog's `max_bytes`; `413 body_too_large` before anything is parsed). Every other signed route keeps 4,096. The hub stores the validator's parsed section re-serialized, never the request bytes. It does not log the body.
+- **Stamps:** `generated_at` and every `sections[].observed_at` are RFC 3339 UTC with 0-9 fractional digits and are held exactly (H-05a). Each must be at or after `2026-01-01T00:00:00Z` and at most 10 minutes after the hub's clock, at full precision: exactly 10 minutes is accepted, 1 ns later is `422 future_stamp`; a stamp before 2026 is `422 implausible_stamp`. The hub reads its clock once per request; every check and stored time uses that one reading.
+- **Consent:** each section needs the member's active consent for its group at catalog version 1 and its section version. If any section is not covered, the **whole** upload is refused (`403 consent_required`) and nothing is stored.
+- **One upload per member per 15 minutes** (the slot is shared with the heartbeat, H-05c). Too soon: `429 upload_throttled` with `Retry-After` = the whole seconds until the slot ends (an integer, 1 to 900). Exactly 15 minutes after the last accepted upload is allowed. Wait for `Retry-After`; re-signing sooner gets the same answer.
+- **Latest only, newest wins.** The hub keeps one row per member and section kind. A section whose `observed_at` is newer than or equal to the stored one replaces it (`stored`). An older one leaves the stored row's data as it is and only renews its expiry (`kept_newer`). An expired stored row never blocks. Rows expire 30 days after the last accepted upload or heartbeat.
+
+**Check order** (pinned by test; the first that applies answers): request checks (`400 bad_request` for a query string; `401 auth_missing`, `auth_stale`, `413 body_too_large`, `401 auth_invalid`), then (1) replay: `401 auth_replayed` (these bytes or this device timestamp already accepted, or a timestamp at or below the device's last accepted upload's), never audited, even in a frozen guild (also when the guild or member changes while the request is in flight: the hub checks replay first inside the write too); (2) the guard: `403 guild_closed`, `403 guild_frozen` (audited), `403 member_pending`, `403 member_suspended`; (3) the document: `422 invalid_share`; (4) the stamps: `422 implausible_stamp` / `422 future_stamp`, `generated_at` first; (5) consent: `403 consent_required`; (6) the slot: `429 upload_throttled`.
+
+**Success:** `200` with `Cache-Control: no-store`:
+
+```
+{"ok":true,"received_at":1800000000000,"sections":[{"kind":"addons.inventory","result":"stored","expires_at":1802592000000}]}
+```
+
+- `received_at`: the hub's clock reading for this request (epoch ms).
+- `sections`: one entry per section sent, in order. `result` is `stored` (the hub now holds this upload's section) or `kept_newer` (a newer section stayed; only its expiry was renewed). There is no other result.
+- `expires_at`: the expiry the hub now holds for that section (epoch ms), read back in the same transaction; today always `received_at` + 30 days, for both results.
+
+**Refusals:** `{"ok":false,"error":"<code>"}`; `invalid_share` adds the validator's reasons, codes and JSON Pointers only, never a value from the document:
+
+```
+{"ok":false,"error":"invalid_share","reasons":[{"code":"unknown_field","path":""}]}
+```
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `bad_request` | A query string |
+| 401 | `auth_missing` / `auth_stale` / `auth_invalid` | As for every signed request |
+| 401 | `auth_replayed` | These bytes, or this device timestamp, were already accepted; or the timestamp is at or below the device's last accepted upload's |
+| 403 | `guild_closed` / `guild_frozen` / `member_pending` / `member_suspended` | The guard (re-checked inside the write) |
+| 413 | `body_too_large` | Over 262,144 bytes |
+| 422 | `invalid_share` | Any H-02 reason (a wrong format family, including the Waypoint exchange family as `wrong_family`; an unknown field, kind or version; a canary; free text; a pattern, enum or type mismatch; duplicates) |
+| 422 | `implausible_stamp` / `future_stamp` | A stamp before 2026, or more than 10 minutes ahead of the hub |
+| 403 | `consent_required` | A section without active consent at its versions; nothing stored |
+| 429 | `upload_throttled` | Less than 15 minutes since the member's last accepted upload or heartbeat; `Retry-After` |
+
+- **Refused uploads are not consumed.** A refusal stores nothing: no replay row, no upload mark, no slot, no section. The same bytes sent again get the same refusal while they are inside their ±5-minute window; a throttled upload may be sent again unchanged once `Retry-After` has passed, if still inside its window. Re-sign otherwise.
+- **Frozen guild:** refused uploads are audited at most once per device per 15-minute window of the hub clock (see "Freeze").
+- **Lost 200:** do not resend the same bytes (contract (a)). Re-sign the document with a new timestamp; until the slot ends that answers `429 upload_throttled` (which itself tells the App the lost upload was accepted, since a refused one takes no slot), and after `Retry-After` it is a normal upload. Newest wins makes the repeat harmless.
+
 ## Enrollment end to end (the enroll half of the contract)
 
 1. **Officer:** `POST /v1/admin/invites` (signed) → an invite code, shown once. The officer sends it and the guild id to the new member out of band. A forwarded invite alone grants nothing: it only lets a browser *start* an enrollment, and Discord login must follow in that same browser.
@@ -147,7 +194,7 @@ Refusals on the way: a used, revoked or expired invite `403 invite_invalid`; a b
 
 ## Freeze
 
-While the guild is frozen, every signed write is refused with `403 guild_frozen`, except a member's own forget (H-07) and an officer's unfreeze (H-08). Pending and suspended members may still forget themselves. Each refused request leaves one audit row (action, actor member id, time; no device id, body or Discord ID), and a replay of that request adds no second row. A `closed` guild refuses every signed write with `403 guild_closed`.
+While the guild is frozen, every signed write is refused with `403 guild_frozen`, except a member's own forget (H-07) and an officer's unfreeze (H-08). Pending and suspended members may still forget themselves. Each refused request leaves one audit row (action, actor member id, time; no device id, body or Discord ID), and a replay of that request adds no second row. A refused upload (H-05b2; and the heartbeat, H-05c) is audited at most once per device per 15-minute window of the hub clock (:00, :15, :30, :45 UTC), uploads and heartbeats together: the window's later refusals from that device are refused the same way and add no row. A `closed` guild refuses every signed write with `403 guild_closed`.
 
 ## Error codes
 
@@ -155,7 +202,7 @@ Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value fro
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `bad_request` | Malformed JSON, an unknown field, a wrong type or a malformed id; `GET /v1/devices/me` with a query string or a body |
+| 400 | `bad_request` | Malformed JSON, an unknown field, a wrong type or a malformed id; `GET /v1/devices/me` with a query string or a body; `POST /v1/upload` with a query string |
 | 401 | `auth_missing` | A signing header is missing or malformed |
 | 401 | `auth_stale` | Timestamp outside ±5 minutes. Carries the hub's `Date` header |
 | 401 | `auth_invalid` | Unknown, revoked or replaced device, a device of another guild, or a bad signature (wrong key, path or body), including a device revoked or replaced while the write was in flight. `GET /v1/devices/me`: unknown device, another guild's, or a bad signature (a revoked device with a good signature gets `200` `revoked` instead) |
@@ -180,7 +227,12 @@ Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value fro
 | 405 | `method not allowed` | `Allow` names the method |
 | 409 | `already_active` | Approve of an active member, including one approved by another officer at the same time |
 | 409 | `member_suspended` | Approve of a suspended member |
-| 413 | `body_too_large` | |
+| 413 | `body_too_large` | Over 4,096 bytes on a signed route; over 262,144 on `POST /v1/upload` |
+| 422 | `invalid_share` | Upload: the document fails the catalog (reasons: codes and JSON Pointers only) |
+| 422 | `future_stamp` | Upload: a stamp more than 10 minutes after the hub clock (at full precision) |
+| 422 | `implausible_stamp` | Upload: a stamp that does not parse or is before 2026-01-01 |
+| 403 | `consent_required` | Upload: a section without the member's active consent at its versions; nothing stored |
+| 429 | `upload_throttled` | Upload: less than 15 minutes since the member's last accepted upload; `Retry-After` gives the seconds left (1 to 900) |
 | 429 | `rate_limited` | (H-04e: also failed pairs, 5 per client / 250 per guild per window, and pairs per UTC day, 20 / 75.) Too many failed invite codes or OAuth starts from this client, that is this IPv4 address or IPv6 /64 (or, past the guild-wide backstop, this guild), in the current 15-minute window: `Retry-After` gives the seconds until that window ends (1 to 900). Or (H-04d fixup 2) this client's or this guild's daily start budget (20 / 1,000 per UTC day) is used up: `Retry-After` gives the seconds until 00:00 UTC (at least 1) |
 | 503 | `hub_not_configured` | A binding or secret (for the starts and the callback, also a Discord secret) is missing or malformed; nothing was read or written (a callback's state is not used up) |
 | 500 | `internal_error` | |

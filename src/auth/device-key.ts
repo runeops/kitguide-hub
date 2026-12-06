@@ -8,9 +8,9 @@
 // W1 (one transaction): requireSigner is a pre-read. It finds the device's public key and checks the signature,
 // and it decides nothing else. Every state-changing signed route writes through signedBatch: ONE D1 batch
 // [...declared replay statements, request_nonce insert as the signer (the guard), ...route writes, trim of the signer's
-// expired rows]. One batch; only declared replay-class statements (REPLAY_STATEMENTS: today the upload's device mark)
-// may precede the guard (Kitguide Lead ruling 2026-12-04 10:33 AM CT #1), so a replay answers before the guard's codes
-// inside the batch; atomicity is unchanged.
+// expired rows (at most NONCE_TRIM_CAP)]. Only a declared replay-class statement (REPLAY_STATEMENTS: today the upload's
+// device mark) may precede the guard (H-05b2 fixup 2, Kitguide Lead ruling 2026-12-04 10:33 AM CT #1), so a replay
+// answers before the guard's codes inside the batch as it does in the probe; atomicity is unchanged.
 // Member migration 0003's request_nonce_guard_v1 trigger aborts the whole batch unless, inside that transaction, the device is
 // still the signer's unrevoked device and the action's requirements (bound on the row from SIGNED_ACTIONS)
 // still hold; the row's keys abort a replay. So a device revoked or replaced, a member suspended or demoted, or
@@ -19,8 +19,14 @@
 // Freeze (Kitguide Lead ruling 2026-12-03 #3): in a frozen guild every signed write is refused except the
 // freeze-exempt actions (self_forget, unfreeze). A refusal is audited by a separate, bounded write after the
 // abort (the aborted batch rolled back): one audit row per distinct signed request, no IDs other than the
-// signer's hub member id, no body. A caller may bound it further with a RefusalMarker: the heartbeat's makes it
-// one audit row per device per 15-minute slot (Kitguide Lead ruling F4, 2026-12-04).
+// signer's hub member id, no body. A caller may bound it further with a RefusalMarker: the heartbeat's and the
+// upload's (one shared marker) make it one audit row per device per 15-minute slot of the hub clock (Kitguide Lead
+// ruling F4, 2026-12-04; extended to uploads by the Lead's 9:32 AM CT ruling, H-05b2).
+//
+// Replays first (H-05b2, ported from the closed H-05a fixup 2): an accepted request's replay is 401 auth_replayed and
+// writes nothing on every path. In a batch the declared replay statements run first and the row's keys fail before the
+// trigger runs; a refusal a route finds before its batch is answered only after guardFirst has let the replay
+// statements and the guard (and so the replay keys) answer. Probe and batch run the same prefix in the same order.
 import { lookupHash, type HubKeys } from "../crypto/at-rest.ts";
 import { concatBytes, fromBase64, sha256, toHex, utf8Bytes } from "../crypto/encoding.ts";
 import type { MEMBER_STATUS_SETS, SIGNED_ACTION_KINDS } from "../db/columns.ts";
@@ -44,7 +50,18 @@ export const CLOCK_WINDOW_MS = 5 * 60 * 1000;
  * skew margin between Worker isolates. The schema holds it to [10, 15] minutes.
  */
 export const NONCE_TTL_MS = 15 * 60 * 1000;
-/** Body cap for H-04b's signed routes (H-05 sets its own for uploads). */
+/**
+ * The most expired request_nonce rows one signed batch trims (H-05b2 review 1 F2; kept at 1 by the Kitguide Lead's
+ * ruling of 2026-12-04 10:33 AM CT #2). Each accepted signed write inserts one row and trims at most this many, oldest
+ * first along request_nonce_device_ts (src/db/queries.ts requestNonceTrim), so an expired backlog never raises one
+ * write's rows written (the upload's pinned worst stays 9, ceiling 10) or its rows read (measured flat at 1, 20 and 200
+ * expired rows). The backlog does NOT shrink under sustained writes: each write adds one row and trims one, so it rotates
+ * oldest-first at its size, which is at most the signer's busiest NONCE_TTL_MS of writes (the count grows only while none
+ * of its rows has expired). Purging that backlog is handed to H-10 (ADR 0002, "Replay"). Cap 2 would drain it but put
+ * the worst upload at 10 rows.
+ */
+export const NONCE_TRIM_CAP = 1;
+/** Body cap for every signed route except POST /v1/upload (H-05b2: the catalog's max_bytes, src/routes/upload.ts). */
 export const SIGNED_BODY_LIMIT = 4096;
 
 export type Role = "member" | "officer" | "owner";
@@ -60,8 +77,8 @@ export interface Requirement {
 }
 
 /**
- * Requirements per action kind. Routes name an action; they never pass requirements themselves. self_forget
- * (H-07), unfreeze (H-08), upload (H-05b1's commitUpload; mounted by H-05b2) and heartbeat (H-05b1's
+ * Requirements per action kind. Routes name an action; they never pass requirements themselves. upload is POST
+ * /v1/upload (H-05b2, through H-05b1's commitUpload). self_forget (H-07), unfreeze (H-08) and heartbeat (H-05b1's
  * commitHeartbeat; mounted by H-05c) are mounted by no route yet; tests drive them through signedBatch.
  */
 export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
@@ -238,7 +255,8 @@ export function guardError(e: unknown): HttpError | null {
 /**
  * A wider dedup key for a freeze refusal's audit than the request hash (Kitguide Lead ruling F4). `key` (a keyed hash,
  * 32 bytes) is computed only when a freeze refusal is audited; its tombstone lives until `expiresAt`, which must be
- * after the refusal's clock reading. commitHeartbeat's keys (device, 15-minute slot): one audit per device per slot.
+ * after the refusal's clock reading. src/routes/upload.ts slotRefusalMarker, shared by the heartbeat and the upload
+ * (keys: device, 15-minute window of the hub clock): one audit per device per window.
  */
 export interface RefusalMarker {
   readonly key: () => Promise<Uint8Array>;
@@ -266,21 +284,38 @@ async function auditFrozenRefusal(deps: Pick<SignerDeps, "tenant" | "clock">, si
 }
 
 /**
- * The only statements that may precede the guard in a signed batch (Kitguide Lead ruling 2026-12-04 10:33 AM CT #1):
- * replay checks whose triggers refuse only with auth_replayed. deviceUploadMark: the device's Kitguide-Timestamp
- * high-water mark (ruling R2, member migration 0007's kg_upload_sequence). Its WHERE holds revoked_at IS NULL, so a
- * revoked device's mark matches no row and the guard still answers auth_invalid.
+ * Pure: the refusal migration 0003's guard would give `action` for this guild status and member row, in the
+ * trigger's own order (closed, frozen, pending, status, role), or null when the guard would pass. A missing guild
+ * is closed and a missing member is suspended, as in the trigger. (H-05b2: ported from the closed H-05a, 2de0aee.)
+ */
+export function guardRefusal(guildStatus: unknown, member: { status: unknown; role: unknown } | undefined, action: SignedAction): HttpError | null {
+  const r = SIGNED_ACTIONS[action];
+  if (guildStatus !== "active" && guildStatus !== "frozen") return new HttpError(403, "guild_closed");
+  if (guildStatus === "frozen" && r.onFreeze !== "allow") return new HttpError(403, "guild_frozen");
+  const allowed = r.memberStatuses.split("_");
+  if (member?.status === "pending" && !allowed.includes("pending")) return new HttpError(403, "member_pending");
+  if (typeof member?.status !== "string" || !allowed.includes(member.status)) return new HttpError(403, "member_suspended");
+  if (r.minRole !== "member" && member.role !== r.minRole && member.role !== "owner") return new HttpError(403, "forbidden_role");
+  return null;
+}
+
+/**
+ * The only statements that may precede the guard in a signed batch or the probe (H-05b2 fixup 2, Kitguide Lead ruling
+ * 2026-12-04 10:33 AM CT #1): replay checks whose triggers refuse only with auth_replayed. deviceUploadMark: the
+ * device's Kitguide-Timestamp high-water mark (ruling R2, member migration 0007's kg_upload_sequence). Its WHERE holds
+ * revoked_at IS NULL, so a revoked device's mark matches no row and the guard still answers auth_invalid.
  */
 export const REPLAY_STATEMENTS: readonly QueryName[] = ["deviceUploadMark"];
 
-/** What a route hands signedBatch: the freeze audit's marker, and its replay-class statements. */
+/** What a route hands signedBatch and the replay probe: the freeze audit's marker, and its replay-class statements. */
 export interface ProbeOpts {
   /** Bounds a freeze refusal's audit (one per marker key). */
   readonly marker?: RefusalMarker;
   /**
    * Replay checks other than the guard row's own keys, each a REPLAY_STATEMENTS statement (the upload's
-   * deviceUploadMark). signedBatch runs them BEFORE the guard, so a replay answers before the guard's codes and is
-   * never audited as a freeze refusal. Each must not depend on the guard row.
+   * deviceUploadMark). signedBatch and the probe both run them BEFORE the guard, so a replay answers before the guard's
+   * codes and is never audited as a freeze refusal (H-05b2 review 1 F1: replay first; fixup 2: in the batch too). Each
+   * must not depend on the guard row; in the probe it writes nothing that outlives the probe (it never commits).
    */
   readonly replay?: readonly (Call | MemberCall)[];
 }
@@ -296,19 +331,66 @@ function replayPrefix(opts: ProbeOpts): readonly (Call | MemberCall)[] {
 }
 
 /**
+ * Let the guard answer first (H-05b2, ported from the closed H-05a fixup 2): call this before answering any refusal a
+ * route finds outside its batch. It runs the route's replay checks and the request's guard row in a batch that never
+ * commits: [...replay, guard, tombstoneAdd K, tombstoneAdd K] with K the request's refused_request key, so the second
+ * insert always fails and rolls the batch back. Replays first, then the guard's codes:
+ *   * a statement in `replay` refuses (kg_upload_sequence: a timestamp at or below the device's upload mark): this
+ *     throws 401 auth_replayed, writing nothing, never a freeze audit;
+ *   * the request (its hash) or its device timestamp was already accepted: the row's keys fail first (the trigger
+ *     is AFTER INSERT) and this throws 401 auth_replayed, writing nothing, never a freeze audit (App contract (a), (b));
+ *   * the guard's trigger refuses: this throws its code; guild_frozen is audited exactly as signedBatch audits it
+ *     (once per request, or once per `marker` key);
+ *   * all pass: nothing was written and this returns; the caller answers its own refusal.
+ * D1 reports no rows for a failed batch: it writes nothing (budget-rows.test.ts measures the request).
+ */
+export async function guardFirst(deps: Pick<SignerDeps, "tenant" | "clock">, signer: Signer, action: SignedAction, opts: ProbeOpts = {}): Promise<void> {
+  const replay = replayPrefix(opts);
+  const now = deps.clock.now();
+  const key: Call = ["tombstoneAdd", { kind: "refused_request", key_hash: signer.requestHash, expires_at: now + NONCE_TTL_MS }];
+  try {
+    await deps.tenant.batch({ guildId: signer.guildId }, [...replay, guardCall(signer, action, now), key, key]);
+  } catch (e) {
+    const mapped = guardError(e);
+    if (mapped) {
+      if (mapped.code === "guild_frozen") await auditFrozenRefusal(deps, signer, opts.marker);
+      throw mapped;
+    }
+    if (REFUSAL_SEEN.test(errorText(e))) return;
+    throw e;
+  }
+  throw new Error("guard probe: the batch committed");
+}
+
+/**
+ * A pre-read (no write): finds a guard-class refusal (guild_closed, guild_frozen, member_pending, member_suspended,
+ * forbidden_role) before a route's own checks, so a route that validates before its batch cannot answer anything else
+ * first. It answers nothing itself: when the pre-read sees a refusal, guardFirst lets the guard answer (a replay of an
+ * accepted request is auth_replayed and writes nothing; a guild_frozen refusal is audited as in signedBatch). If the
+ * guard passes (the state changed after the pre-read), the route goes on; the guard in its signedBatch stays the
+ * authority.
+ */
+export async function guardPrecheck(deps: Pick<SignerDeps, "tenant" | "clock">, signer: Signer, action: SignedAction, opts: ProbeOpts = {}): Promise<void> {
+  const status = (await deps.tenant.query({ guildId: signer.guildId }, "guildGet", {})).rows[0]?.["status"];
+  const member = (await deps.tenant.query({ guildId: signer.guildId, memberId: signer.memberId }, "memberGet", {})).rows[0];
+  if (guardRefusal(status, member && { status: member["status"], role: member["role"] }, action)) await guardFirst(deps, signer, action, opts);
+}
+
+/**
  * Run a signed write: ONE D1 batch [...opts.replay, guard, ...calls, trim], in the signer's guild. Only declared
- * replay statements (REPLAY_STATEMENTS) may precede the guard: a replay answers auth_replayed before the guard's codes
- * and is never audited, even if the guard changed after the pre-read. If a replay statement, the guard or a trigger
- * aborts, nothing in the batch is written and this throws the matching HttpError (401 auth_invalid / auth_replayed,
- * 403 …, 404 / 409 for approve); any other error propagates (500). A guild_frozen refusal is audited first (once per
- * request, or once per `opts.marker` key). Returns the results of `calls` only.
+ * replay statements (REPLAY_STATEMENTS) may precede the guard, the same prefix guardFirst probes, in the same order: a
+ * replay answers auth_replayed before the guard's codes and is never audited, even if the guard changed after the
+ * pre-read (H-05b2 fixup 2). If a replay statement, the guard or a trigger aborts, nothing in the batch is written and
+ * this throws the matching HttpError (401 auth_invalid / auth_replayed, 403 …, 404 / 409 for approve); any other error
+ * propagates (500). A guild_frozen refusal is audited first (once per request, or once per `opts.marker` key). Returns
+ * the results of `calls` only.
  */
 export async function signedBatch(deps: Pick<SignerDeps, "tenant" | "clock">, signer: Signer, action: SignedAction, ctx: TenantContext, calls: readonly (Call | MemberCall)[], opts: ProbeOpts = {}): Promise<QueryResult[]> {
   if (ctx.guildId !== signer.guildId) throw new Error("signed write: the batch must be in the signer's guild");
   const replay = replayPrefix(opts);
   let results: QueryResult[];
   try {
-    results = await deps.tenant.batch(ctx, [...replay, guardCall(signer, action, deps.clock.now()), ...calls, { memberId: signer.memberId, call: ["requestNonceTrim", {}] }]);
+    results = await deps.tenant.batch(ctx, [...replay, guardCall(signer, action, deps.clock.now()), ...calls, { memberId: signer.memberId, call: ["requestNonceTrim", { limit: NONCE_TRIM_CAP }] }]);
   } catch (e) {
     const mapped = guardError(e);
     if (!mapped) throw e;

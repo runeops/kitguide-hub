@@ -2,10 +2,13 @@
 // batch, in which only declared replay-class statements (REPLAY_STATEMENTS: the upload's device mark) may precede the
 // guard (requestNonceInsert), and whose last statement is the trim; everything outside that batch is a SELECT. The only second batch is the documented freeze-refusal audit, after the guard aborted.
 // Also the /v1 router: methods, unknown paths, fail-closed dependencies, and security headers.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { REPLAY_STATEMENTS } from "../../src/auth/device-key.ts";
 import { QUERIES } from "../../src/db/queries.ts";
 import worker, { handle, SIGNED_ROUTES } from "../../src/index.ts";
+import { ROOT } from "../helpers.ts";
 import { addPending, HOST, openHub, recordingD1, seedGuild, type Hub, type Seeded } from "../helpers-hub.ts";
 
 let hub: Hub;
@@ -20,6 +23,14 @@ afterAll(() => hub.dispose());
 const FIXTURES: Record<string, () => Promise<unknown>> = {
   "/v1/admin/invites": () => Promise.resolve({}),
   "/v1/admin/approve": async () => ({ member_id: await addPending(hub, g.guildId) }),
+  // H-05b2: the valid fixture share, stamped now, under the owner's active consent (the owner's one upload of the slot).
+  "/v1/upload": async () => {
+    await hub.tenant.query({ guildId: g.guildId, memberId: g.owner.memberId }, "consentGrant", { consent_group: "addons.inventory", audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now });
+    const doc = JSON.parse(readFileSync(join(ROOT, "formats/guildhub/v1/fixtures/valid/share.json"), "utf8")) as { generated_at: string; sections: { observed_at: string }[] };
+    doc.generated_at = new Date(hub.now).toISOString();
+    for (const s of doc.sections) s.observed_at = doc.generated_at;
+    return doc;
+  },
 };
 
 describe("W1: one state-changing batch per signed write; only declared replay-class statements precede the guard", () => {
@@ -37,8 +48,8 @@ describe("W1: one state-changing batch per signed write; only declared replay-cl
     const batches = new Set(rec.log.map((r) => r.batch).filter((b) => b !== null));
     expect(batches.size).toBe(1);
     const batch = rec.log.filter((r) => r.batch !== null);
-    // Only declared replay-class statements may precede the guard (Lead ruling 10:33 AM CT #1): the upload's device
-    // mark, so a below-mark replay answers auth_replayed before the guard's codes. Every other route: none.
+    // Only declared replay-class statements may precede the guard (fixup 2; Lead ruling 10:33 AM CT #1): the upload's
+    // device mark, so a below-mark replay answers auth_replayed before the guard's codes. Every other route: none.
     const guard = batch.findIndex((r) => r.sql === QUERIES.requestNonceInsert.sql);
     const prefix = batch.slice(0, guard).map((r) => r.sql);
     expect(prefix).toEqual(path === "/v1/upload" ? [QUERIES.deviceUploadMark.sql] : []);

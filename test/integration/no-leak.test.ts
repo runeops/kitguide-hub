@@ -7,6 +7,9 @@
 // H-04d acceptance 7: across every OAuth callback path, no raw Discord ID, token, authorization code, state, cookie,
 // pairing code or key reaches a log, an error, a header or a stored row; the pairing code appears only in its owner's
 // success body, and the Discord ID and token only as ciphertext (opt-in).
+// H-05b2 acceptance 7: across the upload paths (success, kept_newer, invalid document, future stamp, consent, throttle,
+// guard, freeze, replay, internal error), the request body is never logged and no document value reaches an error, a
+// header, the audit or any table but section; refusals carry codes and JSON Pointers only.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { toHex } from "../../src/crypto/encoding.ts";
 import { QUERIES } from "../../src/db/queries.ts";
@@ -20,10 +23,13 @@ beforeAll(async () => {
 afterAll(() => hub.dispose());
 
 /** Every row of every member-D1 table as text (BLOBs as hex and latin1). */
-async function dumpMembers(): Promise<string> {
+const dumpMembers = (): Promise<string> => dumpMembersExcept();
+
+/** H-05b2: the same, without `skip` (the section table, which holds an accepted upload by design). */
+async function dumpMembersExcept(skip?: string): Promise<string> {
   const tables = (await hub.d1.members.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all<{ name: string }>()).results;
   const out: string[] = [];
-  for (const { name } of tables) {
+  for (const { name } of tables.filter((t) => t.name !== skip)) {
     for (const row of (await hub.d1.members.prepare(`SELECT * FROM ${name}`).all()).results) {
       for (const v of Object.values(row)) {
         if (Array.isArray(v) || v instanceof ArrayBuffer) {
@@ -222,6 +228,71 @@ describe("no leaks across the signed-write paths", () => {
     expect(findLeaks(outputs, all)).toEqual([]);
     for (const r of outputs.filter((x) => x.startsWith('{"ok":false'))) expect(r).toMatch(/^\{"ok":false,"error":"[a-z_]+"\}$/);
     expect(findLeaks([await dumpMembers()], all)).toEqual([]);
+  });
+
+  it("H-05b2 upload: logs nothing (the body included); no response, header, audit row or other table holds a document value; errors carry codes and paths only", async () => {
+    const logged: string[] = [];
+    const spies = [
+      ...(["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(" ")))),
+      vi.spyOn(process.stdout, "write").mockImplementation((c: string | Uint8Array) => (logged.push(String(c)), true)),
+      vi.spyOn(process.stderr, "write").mockImplementation((c: string | Uint8Array) => (logged.push(String(c)), true)),
+    ];
+    // Synthetic, distinctive document values: if any of them reaches a log, error, header or a table other than
+    // section (where the accepted section is stored by design), the finder sees it.
+    const families = ["leakprobe-family-alpha", "leakprobe-family-beta"];
+    const versions = ["lp7.31.4-rc9", "lp8.44.1-rc2"];
+    const doc = (observed: number, extra: Record<string, unknown> = {}) => ({
+      format: "guildhub-share", schema_version: 1, generated_by: "kitguide", generated_at: new Date(observed).toISOString(),
+      sections: [{ kind: "addons.inventory", section_version: 1, consent_group: "addons.inventory", observed_at: new Date(observed).toISOString(), source: "addon_files", confidence: "likely",
+        entries: families.map((family, i) => ({ family, version: versions[i], managed: true, forever_compatible: true, ...extra })) }],
+    });
+    const outputs: string[] = [];
+    const statuses: number[] = [];
+    const saved = hub.now;
+    let g: Awaited<ReturnType<typeof seedGuild>>;
+    let frozen: Awaited<ReturnType<typeof seedGuild>>;
+    try {
+      g = await seedGuild(hub);
+      frozen = await seedGuild(hub, "frozen");
+      const m = await addMember(hub, g.guildId);
+      const s = await addMember(hub, g.guildId, "member", "suspended");
+      const f = await addMember(hub, frozen.guildId);
+      for (const [gid, x] of [[g.guildId, m], [g.guildId, s], [frozen.guildId, f]] as const) await hub.tenant.query({ guildId: gid, memberId: x.memberId }, "consentGrant", { consent_group: "addons.inventory", audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now });
+      const none = await addMember(hub, g.guildId);
+      const keep = async (res: Response) => {
+        statuses.push(res.status);
+        outputs.push(await res.text(), JSON.stringify([...res.headers.entries()]));
+      };
+      const send = async (who: typeof m, body: unknown, db?: Parameters<Hub["call"]>[1], gid = g.guildId) => keep(await hub.call(await hub.sign(who.device, gid, "POST", "/v1/upload", body), db));
+      const first = await hub.sign(m.device, g.guildId, "POST", "/v1/upload", doc(hub.now));
+      await keep(await hub.call(first.clone())); // 200 stored
+      await keep(await hub.call(first)); // 401 auth_replayed
+      await send(m, doc(hub.now)); // 429 upload_throttled
+      hub.now += 16 * MIN;
+      await send(m, doc(hub.now - 20 * MIN)); // 200 kept_newer
+      await send(m, doc(hub.now, { note: "leakprobe free text value" })); // 422 unknown_field
+      await send(m, { ...doc(hub.now), sections: [{ ...doc(hub.now).sections[0], confidence: "leakprobe-confidence" }] }); // 422 enum_mismatch
+      await send(m, doc(hub.now + 11 * MIN)); // 422 future_stamp
+      await send(none, doc(hub.now)); // 403 consent_required
+      await send(s, doc(hub.now)); // 403 member_suspended
+      await send(f, doc(hub.now), undefined, frozen.guildId); // 403 guild_frozen (audited)
+      await send(none, doc(hub.now), recordingD1(hub.d1.members, () => Promise.reject(new Error(`boom ${families[0] ?? ""} ${versions[0] ?? ""}`))).db); // 500
+    } finally {
+      for (const sp of spies) sp.mockRestore();
+      hub.now = saved;
+    }
+    expect(statuses).toEqual([200, 401, 429, 200, 422, 422, 422, 403, 403, 403, 500]);
+    const needles = [...families, ...versions, "leakprobe free text value", "leakprobe-confidence", ...Object.values(hub.secrets)];
+    expect(logged).toEqual([]);
+    expect(findLeaks(outputs, needles)).toEqual([]);
+    for (const r of outputs.filter((x) => x.startsWith('{"ok":false'))) expect(r).toMatch(/^\{"ok":false,"error":"[a-z_]+"(,"reasons":\[\{"code":"[a-z_]+","path":"(\/([a-z_]+|[0-9]+))*"\}(,\{"code":"[a-z_]+","path":"(\/([a-z_]+|[0-9]+))*"\})*\])?\}$/);
+    // Only the section table holds the accepted values; audit and every other table hold none of them.
+    const audit = JSON.stringify((await hub.d1.members.prepare("SELECT * FROM audit WHERE guild_id IN (?, ?)").bind(g.guildId, frozen.guildId).all()).results);
+    expect(audit).toContain("frozen_write_refused");
+    expect(findLeaks([audit], needles)).toEqual([]);
+    const section = JSON.stringify((await hub.d1.members.prepare("SELECT body FROM section WHERE guild_id = ?").bind(g.guildId).all()).results);
+    expect(findLeaks([section], families)).toEqual(families);
+    expect(findLeaks([await dumpMembersExcept("section")], needles)).toEqual([]);
   });
 
   it("the leak finder finds a planted leak (the check is not vacuous)", () => {

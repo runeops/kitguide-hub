@@ -1,21 +1,49 @@
-// H-05b1: one atomic upload decision (member migration 0007). Exported, NOT mounted: no route in src/index.ts serves
-// POST /v1/upload until H-05b2 adds the handler (document validation, stamp bounds, the 429 face), which calls
-// commitUpload. Kitguide Lead ruling R1 (2026-12-04): tested through signedBatch, the H-04b self_forget precedent.
-// Design: docs/adr/0002-signed-writes.md "H-05b1"; triggers: ADR 0001, Consequences.
+// POST /v1/upload (H-05b2) over H-05b1's one atomic upload decision (member migration 0007). Contract:
+// docs/device-auth.md "Upload (H-05b2)"; design: docs/adr/0002-signed-writes.md "H-05b1" and "H-05b2"; triggers: ADR
+// 0001, Consequences. The route decides nothing the batch decides: consent, newest-wins, the device mark and the
+// 15-minute slot stay in commitUpload's ONE signedBatch, with no deciding pre-read.
+//
+// uploadShare, in this pinned order (test/integration/upload.test.ts "check order"). One clock read per request: the
+// route reads the hub clock once and runs everything on it (fixedClock, Tenant.withClock).
+//   0. A query string is 400 bad_request (nothing but the verified signer names the member or guild).
+//   1. requireSigner with the catalog's max_bytes (262,144) as the body cap (413 body_too_large before any parsing;
+//      every other signed route keeps SIGNED_BODY_LIMIT, 4,096), then the device pre-read and the signature (401).
+//   2. Replay, then the guard's codes: guardPrecheck (guild and member pre-reads); if they show a refusal, guardFirst
+//      probes [deviceUploadMark, guard] in a batch that never commits, so a replay (a timestamp at or below the
+//      device's upload mark, ruling R2, or an accepted request's hash or device timestamp) is 401 auth_replayed with
+//      no audit, else 403 guild_closed / guild_frozen (audited: at most once per device per 15-minute window,
+//      slotRefusalMarker) / member_pending / member_suspended / forbidden_role. The device mark comes FIRST because
+//      it is a replay check and replays outrank the guard (H-05b2 review 1 F1), in the probe and the batch alike.
+//   3. The document (checkShare): validateShare on the verified bytes; any H-02 reason is 422 invalid_share with
+//      {code, path} reasons only, never a value.
+//   4. Stamps (checkShare): generated_at, then every observed_at, through stampRefusal on the request's one clock read
+//      (422 implausible_stamp / future_stamp). Steps 3 and 4 answer only after guardFirst has let replay and the
+//      guard answer first.
+//   5-6. commitUpload: consent (403 consent_required: any section uncovered refuses the whole upload) and then the
+//      slot (429 upload_throttled, Retry-After = the seconds left, an integer >= 1), both inside the batch; a replay
+//      or a guard change after step 2 is still answered by the batch's own replay prefix and guard row first.
+// Probe order and batch order are the same (H-05b2 fixup 2, Kitguide Lead ruling 2026-12-04 10:33 AM CT #1): both run
+// [deviceUploadMark, guard, ...] (uploadReplay, passed as ProbeOpts.replay). So a below-mark upload that passed the
+// pre-read and met a guard change in flight (the guild frozen or closed, the member pending or suspended) is still 401
+// auth_replayed with nothing written and no audit or tombstone; an above-mark upload frozen in flight is guild_frozen,
+// audited once per window; a device revoked in flight is auth_invalid (its mark matches no row: revoked_at IS NULL).
+// Tested: upload.test.ts "replay first inside the batch too".
+//   7. 200 {"ok":true,"received_at","sections":[{"kind","result","expires_at"}]}: result "stored" | "kept_newer", and
+//      expires_at the expiry the database holds for that section (read back in the batch).
+// A refusal consumes nothing: no nonce, device mark, slot or section row (a freeze's bounded audit aside). Only the
+// validator's parsed section, re-serialized, is stored, never the request bytes. Nothing here logs, and no error
+// carries a body, stamp, hash or id.
 //
 // commitUpload runs ONE signedBatch("upload") and decides nothing from a pre-read:
 //   [deviceUploadMark, guard, uploadClaim x N, sectionStore x N, memberUploadSlot, uploadClaimClear, sectionReceipt,
 //    trim]
-// (only the declared replay statement, the device mark, precedes the guard: uploadReplay, passed as ProbeOpts.replay;
-// Kitguide Lead ruling 2026-12-04 10:33 AM CT #1). Refusals, each an abort that writes nothing (nonce, device mark,
-// slot and sections included), in this order of precedence inside the batch: replays (401 auth_replayed: the device's
-// upload high-water mark, then the guard row's keys), the guard's own codes (403 guild_frozen, member_pending, ...,
-// 401 auth_invalid), consent (403 consent_required: any one section uncovered refuses all), then the 15-minute slot
-// (429 upload_throttled, thrown as UploadThrottled with the seconds left). So a below-mark upload that meets a guard
-// change after the caller's pre-read (the guild frozen or closed, the member pending or suspended) is still 401
-// auth_replayed with nothing written and no audit or tombstone; a device revoked in flight is auth_invalid (its mark
-// matches no row: revoked_at IS NULL). Tested: upload-transaction.test.ts "replay first inside the batch".
-// The receipt comes from the batch's own read-back of the stored rows, never from `changes`:
+// (only the declared replay statement, the device mark, precedes the guard). Refusals, each an abort that writes
+// nothing (nonce, device mark, slot and sections included), in this order of precedence inside the batch: replays (401
+// auth_replayed: the device's upload high-water mark, then the guard row's keys), the guard's own codes (403
+// guild_frozen, member_pending, ..., 401 auth_invalid), consent (403 consent_required: any one section uncovered refuses
+// all), then the 15-minute slot (429 upload_throttled, thrown as UploadThrottled with the seconds left). The probe runs
+// the same prefix in the same order (step 2 above). The receipt comes from the batch's own read-back of the stored rows,
+// never from `changes`:
 // "stored" when the row now holds this upload's stamp, "kept_newer" when a strictly newer row stayed (its body, hash,
 // stamp and received_at unchanged, its expiry refreshed), and in both cases the expiry actually stored.
 //
@@ -26,20 +54,25 @@
 // no replay prefix, so its guard is first: a replay is auth_replayed, and a frozen/closed guild, pending/suspended
 // member or revoked device keep their codes. A no-op heartbeat is not consumed (F3): its replay row rolled back, so the same bytes get the same no-op
 // while the slot lasts and may take the slot once it frees (within the route's clock window), then replay as
-// auth_replayed; an accepted heartbeat replays as auth_replayed. Under a freeze, refused heartbeats are audited at most
-// once per device per 15-minute slot (F4; heartbeatRefusalMarker), not once per request.
+// auth_replayed; an accepted heartbeat replays as auth_replayed. Under a freeze, refused heartbeats and uploads are
+// audited at most once per device per 15-minute window of the hub clock, the two sharing one marker (F4 and the
+// Lead's 9:32 AM CT ruling; slotRefusalMarker), not once per request.
 // A member who never uploaded or heartbeat (e.g. rows carried forward from before 0007) has slot end 0: a FREE slot.
 // One clock: each call reads the injected clock exactly once and runs on that reading (pinned()): the guard row, the
 // slot end, last_upload_at and the throttle comparison, received_at / refreshed_at / expires_at, the receipt and the
 // seconds left all derive from it, so an upload at 15 min - 1 ms can never be admitted by a later second reading.
-// Nothing here logs, and no error carries a body, stamp, hash or id.
-import { signedBatch, type RefusalMarker, type Signer, type SignerDeps } from "../auth/device-key.ts";
+import { guardFirst, guardPrecheck, requireSigner, signedBatch, type ProbeOpts, type RefusalMarker, type Signer, type SignerDeps } from "../auth/device-key.ts";
 import { lookupHash, type HubKeys } from "../crypto/at-rest.ts";
+import { sha256, utf8Bytes } from "../crypto/encoding.ts";
 import { RETENTION_MS } from "../db/columns.ts";
 import type { Call, MemberCall, QueryResult } from "../db/tenant.ts";
-import { HttpError } from "../http.ts";
+import { HttpError, json } from "../http.ts";
 import { fixedClock } from "../time.ts";
-import { compareStamps, parseStamp, type Stamp } from "../validate/stamp.ts";
+import { CATALOG } from "../validate/catalog.ts";
+import { validateShare, type ReasonCode, type ShareDoc } from "../validate/envelope.ts";
+import { MAX_SHARE_BYTES } from "../validate/size.ts";
+import { compareStamps, parseStamp, stampRefusal, type Stamp, type StampRefusal } from "../validate/stamp.ts";
+import type { HubDeps } from "./deps.ts";
 
 /** One upload or heartbeat per member per 15 minutes (MODULE rule 7; R3 #3; ruling R4: a shared slot). */
 export const UPLOAD_SLOT_MS = 15 * 60 * 1000;
@@ -67,21 +100,21 @@ export interface SectionReceipt {
 }
 
 /**
- * The throttle refusal (kg_upload_throttle). H-05b2 answers it 429 with Retry-After = retryAfterSeconds; this slice
- * only exposes the value (one primary-key read of the member's slot, after the abort).
+ * The throttle refusal (kg_upload_throttle): 429 upload_throttled with `Retry-After` = retryAfterSeconds (an integer,
+ * 1..900; H-05b2), from one primary-key read of the member's slot after the abort.
  */
 export class UploadThrottled extends HttpError {
   readonly retryAfterSeconds: number;
   constructor(retryAfterSeconds: number) {
-    super(429, "upload_throttled");
+    super(429, "upload_throttled", { "Retry-After": String(retryAfterSeconds) });
     this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
 /**
- * The upload's replay prefix (ruling R2): the device's upload timestamp high-water mark, which member migration 0007
- * aborts at or below the mark (auth_replayed). commitUpload's batch runs it before the guard (signedBatch
- * ProbeOpts.replay).
+ * The upload's replay prefix (ruling R2; H-05b2 fixup 2): the device's upload timestamp high-water mark, which member
+ * migration 0007 aborts at or below the mark (auth_replayed). The probe and commitUpload's batch both run it before the
+ * guard (signedBatch / guardFirst ProbeOpts.replay).
  */
 export const uploadReplay = (signer: Signer): MemberCall[] => [{ memberId: signer.memberId, call: ["deviceUploadMark", { device_id: signer.deviceId, upload_ts: signer.timestamp }] }];
 
@@ -104,13 +137,13 @@ export function uploadCalls(sections: readonly (UploadSection & { readonly stamp
   ];
 }
 
-type Deps = Pick<SignerDeps, "tenant" | "clock">;
+type Deps = Pick<SignerDeps, "tenant" | "clock" | "keys">;
 
 /** ONE reading of the injected clock, and deps whose tenant and clock both answer that reading for the whole call. */
 function pinned(deps: Deps): { now: number; deps: Deps } {
   const now = deps.clock.now();
   const clock = fixedClock(now);
-  return { now, deps: { tenant: deps.tenant.withClock(clock), clock } };
+  return { now, deps: { tenant: deps.tenant.withClock(clock), clock, keys: deps.keys } };
 }
 
 /**
@@ -142,7 +175,7 @@ export async function commitUpload(callerDeps: Deps, signer: Signer, sections: r
   const ctx = { guildId: signer.guildId, memberId: signer.memberId };
   let results: QueryResult[];
   try {
-    results = await signedBatch(deps, signer, "upload", ctx, uploadCalls(parsed, now), { replay: uploadReplay(signer) });
+    results = await signedBatch(deps, signer, "upload", ctx, uploadCalls(parsed, now), { replay: uploadReplay(signer), marker: slotRefusalMarker(deps.keys, signer, now) });
   } catch (e) {
     if (e instanceof HttpError && e.code === "upload_throttled") throw new UploadThrottled(await secondsLeft(deps, signer, now));
     throw e;
@@ -163,14 +196,16 @@ export async function commitUpload(callerDeps: Deps, signer: Signer, sections: r
 }
 
 /**
- * Ruling F4: the freeze-refusal audit marker of a heartbeat. Its key is a keyed hash (domain "refused-slot") of the
- * signing device and the index of the 15-minute slot of the hub clock that `now` falls in (floor(now / 15 min)); it
- * lives until that slot ends. The first refused heartbeat of a device in a slot writes the marker and one audit row;
- * every later one that slot fails the marker's insert and writes nothing. At most 96 audits per device per day.
+ * Ruling F4, extended to uploads (Kitguide Lead, 2026-12-04 9:32 AM CT): the freeze-refusal audit marker of a
+ * heartbeat or an upload, one marker shared by both. Its key is a keyed hash (domain "refused-slot") of the signing
+ * device and the index of the 15-minute window of the hub clock that `now` falls in (floor(now / 15 min)); it lives
+ * until that window ends. The first refused upload or heartbeat of a device in a window writes the marker and one
+ * audit row; every later one that window fails the marker's insert and writes nothing. At most 96 audits per device
+ * per day, uploads and heartbeats together.
  */
-export function heartbeatRefusalMarker(keys: HubKeys, signer: Signer, now: number): RefusalMarker {
+export function slotRefusalMarker(keys: HubKeys, signer: Signer, now: number): RefusalMarker {
   const slot = Math.floor(now / UPLOAD_SLOT_MS);
-  return { key: () => lookupHash(keys, "refused-slot", `heartbeat\0${signer.deviceId}\0${String(slot)}`), expiresAt: (slot + 1) * UPLOAD_SLOT_MS };
+  return { key: () => lookupHash(keys, "refused-slot", `slot\0${signer.deviceId}\0${String(slot)}`), expiresAt: (slot + 1) * UPLOAD_SLOT_MS };
 }
 
 /**
@@ -179,17 +214,78 @@ export function heartbeatRefusalMarker(keys: HubKeys, signer: Signer, now: numbe
  * rows written) and this returns false: a no-op success (rulings F1, F2). Throws HttpError for the guard's codes
  * (auth_replayed, auth_invalid, guild_frozen, ...); any other error propagates (500).
  */
-export async function commitHeartbeat(callerDeps: Pick<SignerDeps, "tenant" | "clock" | "keys">, signer: Signer): Promise<boolean> {
+export async function commitHeartbeat(callerDeps: Deps, signer: Signer): Promise<boolean> {
   const { now, deps } = pinned(callerDeps);
   let results: QueryResult[];
   try {
     results = await signedBatch(deps, signer, "heartbeat", { guildId: signer.guildId, memberId: signer.memberId }, [
       ["memberHeartbeatSlot", { upload_slot_end: now + UPLOAD_SLOT_MS }],
-    ], { marker: heartbeatRefusalMarker(callerDeps.keys, signer, now) });
+    ], { marker: slotRefusalMarker(callerDeps.keys, signer, now) });
   } catch (e) {
     if (e instanceof HttpError && e.code === "upload_throttled") return false;
     throw e;
   }
   if ((results[0]?.changes ?? 0) < 1) throw new Error("heartbeat: member slot not taken");
   return true;
+}
+
+// ---- POST /v1/upload (H-05b2) ----
+
+/** A refusal's reason: a catalog reason code and a JSON Pointer of catalog names and indexes, never a value. */
+export interface ShareReason {
+  readonly code: ReasonCode;
+  readonly path: string;
+}
+
+export type ShareCheck =
+  | { readonly ok: true; readonly doc: ShareDoc }
+  | { readonly ok: false; readonly error: "invalid_share"; readonly reasons: readonly ShareReason[] }
+  | { readonly ok: false; readonly error: StampRefusal };
+
+/**
+ * Pure (no clock read, no I/O): the route's document and stamp checks, in order. validateShare on the verified bytes
+ * (invalid_share with {code, path} reasons only), then generated_at and every sections[].observed_at through
+ * stampRefusal against `now`, the request's one clock reading (implausible_stamp / future_stamp; the first refusal
+ * found, generated_at first). Timed in test/unit/validate-perf.test.ts.
+ */
+export function checkShare(body: Uint8Array, now: number): ShareCheck {
+  const v = validateShare(body);
+  if (!v.ok) return { ok: false, error: "invalid_share", reasons: v.reasons.map((r) => ({ code: r.code, path: r.path })) };
+  for (const s of [v.doc.generated_at, ...v.doc.sections.map((x) => x.observed_at)]) {
+    const refusal = stampRefusal(s, now);
+    if (refusal) return { ok: false, error: refusal };
+  }
+  return { ok: true, doc: v.doc };
+}
+
+/** The sections of a checked document as commitUpload takes them: the validator's section, re-serialized, and its hash. */
+async function toSections(doc: ShareDoc): Promise<UploadSection[]> {
+  return Promise.all(doc.sections.map(async (s) => {
+    const body = JSON.stringify(s);
+    return {
+      kind: s.kind, consentGroup: s.consent_group, catalogVersion: CATALOG.catalog_version, sectionVersion: s.section_version,
+      observedAt: s.observed_at, contentHash: await sha256(utf8Bytes(body)), body,
+    };
+  }));
+}
+
+/** POST /v1/upload: see the top of this file for the pinned check order and the response shapes. */
+export async function uploadShare(request: Request, hub: HubDeps): Promise<Response> {
+  if (request.url.includes("?")) throw new HttpError(400, "bad_request");
+  // The one clock read of this request: everything below runs on `now`.
+  const now = hub.clock.now();
+  const clock = fixedClock(now);
+  const at: Deps = { tenant: hub.tenant.withClock(clock), clock, keys: hub.keys };
+  const signer = await requireSigner(request, at, MAX_SHARE_BYTES);
+  // The probe answers replays first (the device mark, then the guard row's keys), then the guard's codes.
+  const probe: ProbeOpts = { marker: slotRefusalMarker(hub.keys, signer, now), replay: uploadReplay(signer) };
+  await guardPrecheck(at, signer, "upload", probe);
+  const checked = checkShare(signer.body, now);
+  if (!checked.ok) {
+    await guardFirst(at, signer, "upload", probe);
+    if (checked.error === "invalid_share") return json({ ok: false, error: "invalid_share", reasons: checked.reasons }, 422);
+    throw new HttpError(422, checked.error);
+  }
+  const receipt = await commitUpload(at, signer, await toSections(checked.doc));
+  return json({ ok: true, received_at: now, sections: receipt.map((r) => ({ kind: r.kind, result: r.result, expires_at: r.expiresAt })) });
 }

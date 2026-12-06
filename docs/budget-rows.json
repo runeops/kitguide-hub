@@ -84,7 +84,7 @@
       "rows_written": 2
     },
     "members.requestNonceTrim": {
-      "case": "signer's rows: 1 expired of 2",
+      "case": "signer's rows: 1 expired of 2 (review 1 F2: LIMIT NONCE_TRIM_CAP)",
       "rows_read": 4,
       "rows_written": 1
     },
@@ -320,7 +320,7 @@
     }
   },
   "signed_writes": {
-    "case": "officer, steady state: the signed batch [guard, route writes, trim] trims one expired nonce row of the signer; pre_read is the device lookup before the signature check",
+    "case": "officer, steady state: the signed batch [guard, route writes, trim] trims one expired nonce row of the signer (oldest first along request_nonce_device_ts: rows read flat in the backlog); pre_read is the device lookup before the signature check",
     "overhead": "pre_read + guard + trim: what a signed write adds to its route's own writes (H-05 uploads pay the same)",
     "invite": {
       "pre_read": {
@@ -336,19 +336,19 @@
         "rows_written": 5
       },
       "trim": {
-        "rows_read": 3,
+        "rows_read": 4,
         "rows_written": 1
       },
       "batch": {
-        "rows_read": 11,
+        "rows_read": 12,
         "rows_written": 8
       },
       "request": {
-        "rows_read": 12,
+        "rows_read": 13,
         "rows_written": 8
       },
       "overhead": {
-        "rows_read": 12,
+        "rows_read": 13,
         "rows_written": 3
       }
     },
@@ -366,19 +366,19 @@
         "rows_written": 3
       },
       "trim": {
-        "rows_read": 3,
+        "rows_read": 4,
         "rows_written": 1
       },
       "batch": {
-        "rows_read": 17,
-        "rows_written": 6
-      },
-      "request": {
         "rows_read": 18,
         "rows_written": 6
       },
+      "request": {
+        "rows_read": 19,
+        "rows_written": 6
+      },
       "overhead": {
-        "rows_read": 12,
+        "rows_read": 13,
         "rows_written": 3
       }
     },
@@ -387,14 +387,14 @@
       "signed_writes_per_member_per_day": 96,
       "signed_writes_per_day": 2304,
       "overhead_per_write": {
-        "rows_read": 12,
+        "rows_read": 13,
         "rows_written": 3
       },
-      "rows_read_per_day": 27648,
+      "rows_read_per_day": 29952,
       "rows_written_per_day": 6912,
       "free_rows_read_per_day": 5000000,
       "free_rows_written_per_day": 100000,
-      "share_of_free_rows_read_pct": 0.55,
+      "share_of_free_rows_read_pct": 0.6,
       "share_of_free_rows_written_pct": 6.91,
       "h10_thresholds_pct": {
         "rows_read": 5,
@@ -586,11 +586,11 @@
     }
   },
   "uploads": {
-    "case": "one member, one section (catalog v1 has one kind), through commitUpload / commitHeartbeat (unmounted; H-05b2 mounts the route and adds its pre-reads). batch: the one signedBatch [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim] (the device mark, a declared replay statement, precedes the guard; heartbeat: [guard, memberHeartbeatSlot, trim]); steady state trims the previous write's nonce row. Refusals: the aborted batch writes nothing and D1 reports no meta for it (0/0); follow_up is the throttle's slot read or a freeze's refusal audit",
+    "case": "one member, one section (catalog v1 has one kind), through commitUpload / commitHeartbeat (commitUpload is mounted by POST /v1/upload, measured end to end in `route`; the heartbeat route is H-05c's). batch: the one signedBatch [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim] (H-05b2 fixup 2: the device mark, a declared replay statement, precedes the guard; heartbeat: [guard, memberHeartbeatSlot, trim]); steady state trims the previous write's nonce row. Refusals: the aborted batch writes nothing and D1 reports no meta for it (0/0); follow_up is the throttle's slot read or a freeze's refusal audit",
     "paths": {
       "first_upload": {
         "batch": {
-          "rows_read": 25,
+          "rows_read": 26,
           "rows_written": 7
         },
         "follow_up": {
@@ -598,7 +598,7 @@
           "rows_written": 0
         },
         "request": {
-          "rows_read": 25,
+          "rows_read": 26,
           "rows_written": 7
         },
         "statements": [
@@ -609,12 +609,12 @@
           "memberUploadSlot 6/1",
           "uploadClaimClear 1/0",
           "sectionReceipt 2/0",
-          "requestNonceTrim 2/0"
+          "requestNonceTrim 3/0"
         ]
       },
       "stored": {
         "batch": {
-          "rows_read": 27,
+          "rows_read": 28,
           "rows_written": 9
         },
         "follow_up": {
@@ -622,7 +622,7 @@
           "rows_written": 0
         },
         "request": {
-          "rows_read": 27,
+          "rows_read": 28,
           "rows_written": 9
         },
         "statements": [
@@ -633,12 +633,12 @@
           "memberUploadSlot 6/1",
           "uploadClaimClear 1/0",
           "sectionReceipt 2/0",
-          "requestNonceTrim 3/1"
+          "requestNonceTrim 4/1"
         ]
       },
       "kept_newer": {
         "batch": {
-          "rows_read": 28,
+          "rows_read": 29,
           "rows_written": 7
         },
         "follow_up": {
@@ -646,7 +646,7 @@
           "rows_written": 0
         },
         "request": {
-          "rows_read": 28,
+          "rows_read": 29,
           "rows_written": 7
         },
         "statements": [
@@ -657,12 +657,12 @@
           "memberUploadSlot 6/1",
           "uploadClaimClear 1/0",
           "sectionReceipt 2/0",
-          "requestNonceTrim 3/1"
+          "requestNonceTrim 4/1"
         ]
       },
       "heartbeat_free_slot": {
         "batch": {
-          "rows_read": 19,
+          "rows_read": 20,
           "rows_written": 6
         },
         "follow_up": {
@@ -670,13 +670,13 @@
           "rows_written": 0
         },
         "request": {
-          "rows_read": 19,
+          "rows_read": 20,
           "rows_written": 6
         },
         "statements": [
           "requestNonceInsert 8/2",
           "memberHeartbeatSlot 8/3",
-          "requestNonceTrim 3/1"
+          "requestNonceTrim 4/1"
         ]
       },
       "heartbeat_used_slot": {
@@ -798,6 +798,30 @@
           "requestNonceTrim aborted"
         ]
       },
+      "guild_frozen_repeat_in_window": {
+        "batch": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "follow_up": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "request": {
+          "rows_read": 0,
+          "rows_written": 0
+        },
+        "statements": [
+          "deviceUploadMark aborted",
+          "requestNonceInsert aborted",
+          "uploadClaim aborted",
+          "sectionStore aborted",
+          "memberUploadSlot aborted",
+          "uploadClaimClear aborted",
+          "sectionReceipt aborted",
+          "requestNonceTrim aborted"
+        ]
+      },
       "heartbeat_frozen_first_in_slot": {
         "batch": {
           "rows_read": 0,
@@ -837,8 +861,144 @@
         ]
       }
     },
+    "route": {
+      "case": "POST /v1/upload end to end (H-05b2): one member, the valid fixture share (one section). request = every statement the request ran: pre-reads (device, guild, member), the replay probe when a refusal is found before the batch ([deviceUploadMark, guard, tombstone, tombstone]: replays first, never commits: 0/0), the upload batch (the same replay prefix: [deviceUploadMark, guard, ...]), and any follow-up (the throttle's slot read, a freeze's audit). batches counts D1 batches, aborted ones included.",
+      "paths": {
+        "first_upload": {
+          "status": 200,
+          "batches": 1,
+          "request": {
+            "rows_read": 29,
+            "rows_written": 7
+          }
+        },
+        "stored": {
+          "status": 200,
+          "batches": 1,
+          "request": {
+            "rows_read": 31,
+            "rows_written": 9
+          }
+        },
+        "kept_newer": {
+          "status": 200,
+          "batches": 1,
+          "request": {
+            "rows_read": 32,
+            "rows_written": 7
+          }
+        },
+        "stored_after_20_expired_nonces": {
+          "status": 200,
+          "batches": 1,
+          "request": {
+            "rows_read": 31,
+            "rows_written": 9
+          }
+        }
+      },
+      "refusals": {
+        "auth_replayed": {
+          "status": 401,
+          "batches": 1,
+          "request": {
+            "rows_read": 3,
+            "rows_written": 0
+          }
+        },
+        "auth_replayed_invalid_document": {
+          "status": 401,
+          "batches": 1,
+          "request": {
+            "rows_read": 3,
+            "rows_written": 0
+          }
+        },
+        "guild_closed": {
+          "status": 403,
+          "batches": 1,
+          "request": {
+            "rows_read": 3,
+            "rows_written": 0
+          }
+        },
+        "guild_frozen_first_in_window": {
+          "status": 403,
+          "batches": 2,
+          "request": {
+            "rows_read": 3,
+            "rows_written": 4
+          }
+        },
+        "guild_frozen_repeat_in_window": {
+          "status": 403,
+          "batches": 2,
+          "request": {
+            "rows_read": 3,
+            "rows_written": 0
+          }
+        },
+        "member_pending": {
+          "status": 403,
+          "batches": 1,
+          "request": {
+            "rows_read": 3,
+            "rows_written": 0
+          }
+        },
+        "invalid_share": {
+          "status": 422,
+          "batches": 1,
+          "request": {
+            "rows_read": 3,
+            "rows_written": 0
+          }
+        },
+        "future_stamp": {
+          "status": 422,
+          "batches": 1,
+          "request": {
+            "rows_read": 3,
+            "rows_written": 0
+          }
+        },
+        "consent_required": {
+          "status": 403,
+          "batches": 1,
+          "request": {
+            "rows_read": 3,
+            "rows_written": 0
+          }
+        },
+        "upload_throttled": {
+          "status": 429,
+          "batches": 1,
+          "request": {
+            "rows_read": 4,
+            "rows_written": 0
+          }
+        },
+        "body_too_large": {
+          "status": 413,
+          "batches": 0,
+          "request": {
+            "rows_read": 0,
+            "rows_written": 0
+          }
+        }
+      }
+    },
+    "rows_written_ceiling": {
+      "note": "H-05b2 (re-plan §2; ruling R3): at most 10 rows written per upload request on every upload path, measured end to end through POST /v1/upload (pre-reads, the replay probe, the batch and any follow-up), asserted by budget-rows.test.ts; target 8. Catalog v1 has one section kind, so an upload holds one section; each further kind would add its claim's delete (0-1) and insert (2-3).",
+      "ceiling": 10,
+      "target": 8,
+      "measured_worst": {
+        "path": "stored",
+        "rows_written": 9
+      }
+    },
     "freeze_audits": {
-      "note": "Kitguide Lead rulings F1-F4 (2026-12-04 9:12 AM CT). A heartbeat in a used slot writes 0 rows (paths.heartbeat_used_slot: the throttle trigger rolls its whole batch back, replay row included), so a member's writing requests are capped at 96 slots a day. In a frozen guild a refused heartbeat is audited once per device per 15-minute slot of the hub clock: the first writes a refused_request marker (keyed hash of device and slot index) and one frozen_write_refused audit row; every later one in that slot fails the marker's insert and writes 0 rows, with no extra read. A refused UPLOAD in a frozen guild is still audited once per distinct signed request (unchanged in b1, reported for H-10): not bounded by the hub; only the Workers Free request cap bounds it.",
+      "note": "Kitguide Lead rulings F1-F4 (2026-12-04 9:12 AM CT) and 9:32 AM CT (uploads, H-05b2). A heartbeat in a used slot writes 0 rows (paths.heartbeat_used_slot: the throttle trigger rolls its whole batch back, replay row included), so a member's writing requests are capped at 96 slots a day. In a frozen guild a refused heartbeat or upload is audited once per device per 15-minute window of the hub clock, the two sharing one marker: the first writes a refused_request marker (keyed hash of device and window index) and one frozen_write_refused audit row; every later one in that window fails the marker's insert and writes 0 rows, with no extra read. So the freeze audit costs at most 96 audits (384 rows) per device per day, uploads and heartbeats together; replays answer auth_replayed and write nothing.",
       "heartbeat_rows_written_first_in_slot": 4,
       "heartbeat_rows_written_repeat_in_slot": 0,
       "heartbeat_per_device_per_day": {
@@ -846,15 +1006,17 @@
         "rows_written": 384,
         "share_of_free_rows_written_pct": 0.38
       },
-      "upload_rows_written_per_refused_request": 4,
-      "upload_unbounded_at_worker_request_cap": {
-        "requests_per_day": 100000,
-        "rows_written": 400000,
-        "share_of_free_rows_written_pct": 400
+      "upload_rows_written_first_in_window": 4,
+      "upload_rows_written_repeat_in_window": 0,
+      "per_device_per_day_uploads_and_heartbeats": {
+        "windows": 96,
+        "audits": 96,
+        "rows_written": 384,
+        "share_of_free_rows_written_pct": 0.38
       }
     },
     "h10_handoff": {
-      "note": "Kitguide Lead ruling R3 (2026-12-04): no upload day cap and no limiter bucket in H-05; attack_day (49,299) is unchanged. Uploads are member activity, owned by H-10's budget. One upload or heartbeat per member per 15-minute slot = 96 a day. At b2's ceiling of 10 written rows per upload, 24 members write 23.0% of the D1 Free daily writes, over H-10's 20% target: H-10 must hold the target at 8 rows per upload or get a ruling. Measured here (at_measured_worst): the stored replace is the worst success path, 9 rows (guard 2, device mark 1, the claim's delete of the older row 1, insert 3, slot 1, nonce trim 1), 20.7% at 24 members; an in-place replace instead of delete + insert would make it 7 (not done: b1 keeps the approved design).",
+      "note": "Kitguide Lead ruling R3 (2026-12-04): no upload day cap and no limiter bucket in H-05; attack_day (49,299) is unchanged. Uploads are member activity, owned by H-10's budget. One upload or heartbeat per member per 15-minute slot = 96 a day. At the pinned ceiling of 10 written rows per upload (H-05b2, rows_written_ceiling), 24 members write 23.0% of the D1 Free daily writes, over H-10's 20% target: H-10 must hold the target at 8 rows per upload or get a ruling. Measured end to end through POST /v1/upload (H-05b2; at_measured_worst): the stored replace is the worst path, 9 rows (guard 2, device mark 1, the claim's delete of the older row 1, insert 3, slot 1, nonce trim 1; the route's pre-reads and the replay probe write nothing), 20.7% at 24 members; an in-place replace instead of delete + insert would make it 7 (not done: b1 keeps the approved design). Also handed to H-10 by name (Kitguide Lead ruling 2026-12-04 10:33 AM CT #3; H-10 owns cost): the purge of the expired request_nonce backlog. Each signed write trims at most NONCE_TRIM_CAP (1) expired row of its signer, oldest first along request_nonce_device_ts, so rows read and written per write stay flat whatever the backlog (route.paths.stored_after_20_expired_nonces), but under sustained writes the backlog rotates and does not shrink; it is storage only (nothing reads a leftover row) and stays until the member is forgotten or H-10 purges it.",
       "members": 24,
       "slots_per_member_per_day": 96,
       "uploads_per_day": 2304,

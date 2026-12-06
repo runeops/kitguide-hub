@@ -26,15 +26,15 @@ On `build/integration`; `main` still holds only the initial commit. Nothing is d
 
 Scaffold (H-01): the Worker serves `GET /health` and a fail-closed Discord interactions stub.
 
-Formats (H-02): the `guildhub-share` v1 contract lives in `formats/guildhub/v1/`. It holds the field catalog (only `addons.inventory`), a schema generated from it, synthetic fixtures and digests. The App lane vendors it reader-first; see that folder's README. The pure validator in `src/validate/` refuses unknown fields and kinds, the exchange family, free text and canaries, each with a stable reason code. No route uses it yet (H-05).
+Formats (H-02): the `guildhub-share` v1 contract lives in `formats/guildhub/v1/`. It holds the field catalog (only `addons.inventory`), a schema generated from it, synthetic fixtures and digests. The App lane vendors it reader-first; see that folder's README. The pure validator in `src/validate/` refuses unknown fields and kinds, the exchange family, free text and canaries, each with a stable reason code. `POST /v1/upload` runs it (H-05b2).
 
 D1 (H-03): the member and `forget_log` D1 schemas as numbered, forward-only migrations, the guild-scoped tenant layer (`src/db/tenant.ts`, the only member-D1 query path), the forget manifest, and an insert-only forget log.
 
 Enroll (H-04): Discord `identify` OAuth start and callback, officer invite and approve routes, per-device Ed25519 keys with signed requests, device pairing (one active device per member) and `GET /v1/devices/me`. Discord IDs are encrypted at rest. The App-lane contract is [docs/device-auth.md](docs/device-auth.md).
 
-Upload decision (H-05a, H-05b1): exact catalog stamps (`src/validate/stamp.ts`) and member migration 0007's one atomic upload batch (consent, newest wins, the 15-minute slot shared with the heartbeat, a per-device timestamp mark). `commitUpload` and `commitHeartbeat` in `src/routes/upload.ts` are exported but **not mounted**: `POST /v1/upload` stays unrouted until H-05b2 (the heartbeat route is H-05c).
+Upload (H-05a, H-05b1, H-05b2): exact catalog stamps (`src/validate/stamp.ts`) and member migration 0007's one atomic upload batch (consent, newest wins, the 15-minute slot shared with the heartbeat, a per-device timestamp mark). `POST /v1/upload` (H-05b2) mounts `commitUpload`: signed, 262,144-byte cap, the H-02 validator and stamp bounds, a pinned check order with replays first, `429` with `Retry-After`, and refused uploads in a frozen guild audited at most once per device per 15 minutes. `commitHeartbeat` is exported but not mounted until H-05c. No end-to-end upload until H-05c (consent grant); the App's producer stays off until H-07's revoke ships.
 
-Not built yet: the upload route itself (H-05b2), consent grant and heartbeat routes (H-05c), read, my-sharing, forget and meta routes, the kill switch, `/kit`, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
+Not built yet: consent grant and heartbeat routes (H-05c), read, my-sharing, forget and meta routes, the kill switch, `/kit`, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
 
 Rules: `docs/KITGUIDE.md` (pinned project reference), then `docs/MODULE.md` (hub lane rules).
 

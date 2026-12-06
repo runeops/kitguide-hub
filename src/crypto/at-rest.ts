@@ -60,8 +60,9 @@ export type EncColumn = "discord_id_enc" | "role_connection_enc";
  * attempt_counter.key_hash (a client address), oauth_state.state_hash (the OAuth state) and oauth_state.browser_hash (the browser-binding cookie), and
  * (H-04d) member.discord_login_hmac (the Discord ID, for login lookup only; a different domain from "discord-id",
  * so the login hash never equals the opt-in discord_id_hmac) and pairing.code_hash (the device pairing code).
- * (H-05b1, ruling F4) "refused-slot": the tombstone.key_hash of a frozen heartbeat's refusal marker, a keyed hash of
- * (device id, 15-minute slot index), so a frozen guild's refused heartbeats are audited once per device per slot.
+ * (H-05b1, ruling F4; H-05b2 adds uploads) "refused-slot": the tombstone.key_hash of a frozen heartbeat's or upload's
+ * refusal marker (one shared marker), a keyed hash of (device id, 15-minute window index of the hub clock), so a
+ * frozen guild's refused heartbeats and uploads are audited once per device per window.
  * Later slices add theirs.
  */
 export type LookupDomain = "discord-id" | "invite-code" | "signed-request" | "client" | "oauth-state" | "oauth-browser" | "discord-login" | "pairing-code" | "refused-slot";

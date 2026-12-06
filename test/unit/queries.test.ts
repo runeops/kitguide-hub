@@ -40,8 +40,8 @@ describe("declared statements", () => {
     expect(enc).toEqual(["memberGetDiscord"]);
   });
 
-  it("the unsigned start's trims delete a bounded number of rows (H-04d fixup 2: each ends in LIMIT ?, bound to CLEANUP_CAP)", () => {
-    for (const name of ["attemptCountTrim", "oauthStateTrim"] as const) {
+  it("the expiry trims delete a bounded number of rows (each ends in LIMIT ?: H-04d fixup 2 CLEANUP_CAP for the unsigned start's; H-05b2 review 1 F2 NONCE_TRIM_CAP for the signed-write nonce trim)", () => {
+    for (const name of ["attemptCountTrim", "oauthStateTrim", "requestNonceTrim"] as const) {
       expect(QUERIES[name].sql).toMatch(/ LIMIT \?$/);
       expect(QUERIES[name].binds.at(-1)).toBe("limit");
     }

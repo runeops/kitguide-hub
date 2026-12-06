@@ -1,4 +1,4 @@
-// Worker entry (H-01; H-04b mounts the signed /v1 routes, H-04c the OAuth start routes, H-04d the OAuth callback). Router, security
+// Worker entry (H-01; H-04b mounts the signed /v1 routes (H-05b2 adds the upload), H-04c the OAuth start routes, H-04d the OAuth callback). Router, security
 // headers, JSON error shape. /health and /discord/interactions read no env, secrets or clock. A /v1 route gets its
 // dependencies from `deps.hub()`, built only when one is hit: the members binding, the one real clock and the one
 // outbound fetch (src/runtime.ts), the keys and the Discord IdP; a missing binding, key or Discord secret answers
@@ -19,6 +19,7 @@ import { startEnroll, startLogin } from "./routes/enroll.ts";
 import { oauthCallback } from "./routes/oauth-callback.ts";
 import { deviceMe } from "./routes/devices-me.ts";
 import { pairDevice } from "./routes/pair.ts";
+import { uploadShare } from "./routes/upload.ts";
 import { outboundFetch, systemClock } from "./runtime.ts";
 import type { Clock } from "./time.ts";
 
@@ -37,6 +38,8 @@ export interface Deps {
 export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
   "/v1/admin/invites": ["POST", createInvite],
   "/v1/admin/approve": ["POST", approveMember],
+  /** H-05b2: a guildhub-share upload through H-05b1's commitUpload (body cap: the catalog's max_bytes, not SIGNED_BODY_LIMIT). */
+  "/v1/upload": ["POST", uploadShare],
 };
 
 /**

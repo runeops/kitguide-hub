@@ -66,7 +66,7 @@ export const FORGET_MANIFEST = {
     action: "keep_hashed",
     memberKeys: [],
     discordColumns: [],
-    note: "Hashed keys only. Forget adds a member tombstone to block stale uploads; expired rows are trimmed here (H-07), never in forget_log. H-04b adds refused_request rows (a keyed hash of a signed request refused under a freeze, so its audit row is written once; H-05b1 ruling F4: a refused heartbeat's row is instead a keyed hash of its device and 15-minute slot index, expiring when the slot ends, so it is audited once per device per slot). H-04d fixup 2 adds budget_lockout rows (a plain digest of the day budget's bucket and UTC day, so the guild's start_budget_exhausted audit row is written once a day; no member, client or request data).",
+    note: "Hashed keys only. Forget adds a member tombstone to block stale uploads; expired rows are trimmed here (H-07), never in forget_log. H-04b adds refused_request rows (a keyed hash of a signed request refused under a freeze, so its audit row is written once; H-05b1 ruling F4, extended to uploads in H-05b2: a refused heartbeat's or upload's row is instead a keyed hash of its device and 15-minute window index, shared by both, expiring when the window ends, so they are audited once per device per window). H-04d fixup 2 adds budget_lockout rows (a plain digest of the day budget's bucket and UTC day, so the guild's start_budget_exhausted audit row is written once a day; no member, client or request data).",
   },
   guard_policy: {
     action: "no_member_data",
@@ -78,7 +78,7 @@ export const FORGET_MANIFEST = {
     action: "delete_rows",
     memberKeys: ["member_id"],
     discordColumns: [],
-    note: "H-04b: one row per accepted signed write (signer's member and device id, a keyed hash of the signed canonical string, its timestamp and requirements; no signature or body). Expires 15 minutes after acceptance; the signer's next signed write trims its expired rows, so rows of a member who stops writing stay, expired and inert, until forget or H-07's purge. Device-linked: also removed by ON DELETE CASCADE from device (and so from member).",
+    note: "H-04b: one row per accepted signed write (signer's member and device id, a keyed hash of the signed canonical string, its timestamp and requirements; no signature or body). Expires 15 minutes after acceptance; each signed write of the signer trims at most NONCE_TRIM_CAP (1) of its expired rows, oldest first (H-05b2 fixup 2: along request_nonce_device_ts, rows read flat in the backlog). Under sustained writes the expired backlog rotates oldest-first but does not shrink, and rows of a member who stops writing stay; both are expired and inert until forget or the backlog purge handed to H-10 (Kitguide Lead ruling 2026-12-04 10:33 AM CT #3). Device-linked: also removed by ON DELETE CASCADE from device (and so from member).",
   },
   attempt: {
     action: "no_member_data",
