@@ -3,7 +3,8 @@
 // H-05b1's commitHeartbeat (src/routes/upload.ts) unchanged; every decision stays in its one signedBatch("heartbeat").
 //
 // postHeartbeat, in this order. One clock read per request (fixedClock, Tenant.withClock), as in uploadShare.
-//   0. Any "?" in the raw request URL, a bare trailing one included, is 400 bad_request and is never read.
+//   0. Any "?" in the raw request URL, a bare trailing one included, is 400 bad_request and is never read
+//      (requireSigner's readSignedRequest runs refuseQuery first; H-06a).
 //   1. requireSigner with SIGNED_BODY_LIMIT (4,096; 413 body_too_large), then the device pre-read and the signature (401).
 //   2. The body must be empty (a heartbeat carries nothing); any byte is 400 bad_request, answered only after
 //      guardFirst has let replay (401 auth_replayed) and the guard's codes answer first (guild_frozen audited with the
@@ -25,7 +26,6 @@ import { commitHeartbeat, slotRefusalMarker } from "./upload.ts";
 
 /** POST /v1/heartbeat: see the top of this file for the order and the response shape. */
 export async function postHeartbeat(request: Request, hub: HubDeps): Promise<Response> {
-  if (request.url.includes("?")) throw new HttpError(400, "bad_request");
   // The one clock read of this request: everything below (commitHeartbeat's own pinned reading included) runs on `now`.
   const now = hub.clock.now();
   const clock = fixedClock(now);

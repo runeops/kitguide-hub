@@ -1,6 +1,6 @@
 # Device auth: signed requests (the App-lane contract, H-04b)
 
-How the Kitguide App signs requests to the hub, and what the hub promises in return. This is the signed-request half, plus the OAuth start routes (H-04c) and the OAuth callback that redeems the invite and issues the pairing code (H-04d). H-04e adds the pair route that turns the code into a device and `GET /v1/devices/me`, which tells a device its own status (below; the enroll half of the contract is summarised in "Enrollment end to end"). H-05b2 adds the upload route, `POST /v1/upload` ("Upload (H-05b2)"). H-05c adds the member's consent grant, `POST /v1/consent/grant` ("Consent grant (H-05c)"), and the heartbeat, `POST /v1/heartbeat` ("Heartbeat (H-05c)"). Auth is Discord `identify` + officer invite + per-device key, with no Cloudflare Access in v0 (RULINGS-2026-12-02 #1, KITGUIDE §4, D-025).
+How the Kitguide App signs requests to the hub, and what the hub promises in return. This is the signed-request half, plus the OAuth start routes (H-04c) and the OAuth callback that redeems the invite and issues the pairing code (H-04d). H-04e adds the pair route that turns the code into a device and `GET /v1/devices/me`, which tells a device its own status (below; the enroll half of the contract is summarised in "Enrollment end to end"). H-05b2 adds the upload route, `POST /v1/upload` ("Upload (H-05b2)"). H-05c adds the member's consent grant, `POST /v1/consent/grant` ("Consent grant (H-05c)"), and the heartbeat, `POST /v1/heartbeat` ("Heartbeat (H-05c)"). H-06a adds one no-query rule for every signed route ("No query string") and the member's own-data export, `GET /v1/me` ("My sharing (H-06a)"). Auth is Discord `identify` + officer invite + per-device key, with no Cloudflare Access in v0 (RULINGS-2026-12-02 #1, KITGUIDE §4, D-025).
 
 Source of truth: `src/auth/device-key.ts`, `src/routes/admin.ts`, member migration `0003_signed_writes.sql` (and for the starts `src/routes/enroll.ts`, migration `0004_oauth_start.sql`; for the callback `src/routes/oauth-callback.ts`, migration `0005_oauth_callback.sql`, tests `test/integration/oauth-callback.test.ts`). Tests: `test/unit/device-auth.test.ts`, `test/integration/signed-write-guard.test.ts`, `test/integration/signed-routes.test.ts`. Design: `docs/adr/0002-signed-writes.md`.
 
@@ -29,13 +29,14 @@ Headers on every signed request:
 ```
 KG-SIG-V1
 <METHOD>                 e.g. POST
-<PATH>                   pathname plus query exactly as sent, e.g. /v1/admin/approve
+<PATH>                   the pathname exactly as sent, e.g. /v1/admin/approve (a signed request has no query)
 <TIMESTAMP>              the Kitguide-Timestamp value
 <GUILD ID>               the Kitguide-Guild value
 <DEVICE ID>              the Kitguide-Device value
 <BODY SHA-256>           lowercase hex SHA-256 of the exact body bytes (of the empty string if no body)
 ```
 
+- **No query string** (H-06a): every signed route (the signed writes, the pair, `GET /v1/devices/me` and `GET /v1/me`) refuses any `?` in the request URL, a bare trailing `?` included, with `400 bad_request`. The hub checks this first, before it reads a header, the clock or the body, so nothing is recorded, reserved or written. The member and guild come only from the verified signer, never from a query. The unsigned OAuth start and callback are not signed requests and keep their own rules.
 - **Clock window:** the timestamp must be within ±5 minutes of the hub's clock, edges included.
 - **Body cap:** 4096 bytes on these routes, the consent grant and the heartbeat included (`413 body_too_large`); `POST /v1/upload` alone allows 262,144 (H-05b2).
 
@@ -132,6 +133,44 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 - **A read, not a write.** It records nothing: no replay row, no rate-limit slot. The ±5-minute window applies, but the same signed GET sent again inside it gets the same answer (not `auth_replayed`), and its timestamp is not used up for later writes. Keep the timestamp rule (b) anyway: send `max(now_ms, last_sent_ms + 1)` for every signed request.
 - **Frozen or closed guild:** answered as usual.
 - **Cost:** 2 rows read (active) or 1 (revoked), 0 written (`docs/budget-rows.json`, `device_me`).
+
+## My sharing (H-06a)
+
+`GET /v1/me`, no body, no query string: everything the hub holds that the member shares, so the App can show "what I share" exactly. A signed request (KG-SIG-V1, headers above) by the member's current device: the canonical string's method is `GET`, its path `/v1/me`, and its body hash the SHA-256 of the empty string. Source: `src/routes/me.ts` (`readMe`); tests: `test/integration/me.test.ts`, with the cross-tenant harness `test/helpers-isolation.ts`.
+
+| Case | Response |
+|---|---|
+| The device is the member's current device | `200` with the member's own data (below) |
+| Revoked or replaced device, a key never paired in this guild, another guild's id, a removed member, or a bad signature | `401 auth_invalid` (nothing about the member) |
+| Missing or malformed headers / timestamp outside ±5 minutes | `401 auth_missing` / `401 auth_stale` (with `Date`) |
+| The guild is closed | `403 guild_closed` |
+| A query string | `400 bad_request` |
+| Another method | `405`, `Allow: GET` |
+
+- **Only the signer's own data.** The member and guild come only from the verified signer. No other member's rows and no other guild's rows, ever. No guild, member or device id, key, code, hash, Discord ID or raw stored row.
+- **Who:** any current device of the member, whatever their status: `pending`, `active` and `suspended` members read their own data (it is theirs). A **frozen** guild still answers (a freeze refuses writes, not this read); a **closed** guild is `403 guild_closed`. A revoked device, or a member who was removed, gets `401 auth_invalid` from the next request on.
+- **A read, not a write.** It records nothing (no replay row, no rate-limit slot), like `GET /v1/devices/me`: the same signed GET sent again inside its ±5-minute window gets the same answer. Keep timestamp rule (b) anyway. `Cache-Control: no-store`.
+
+**Success:** `200`, the hub's one clock reading for the request as `served_at` (every age is measured from it):
+
+```
+{"ok":true,"served_at":1800007200000,
+ "member":{"status":"active","role":"member"},
+ "sections":[{"kind":"addons.inventory","consent_group":"addons.inventory","audience":"guild",
+   "catalog_version":1,"section_version":1,
+   "source":"addon_files","confidence":"verified","observed_at":"2027-01-15T07:00:00.123456789Z","age_ms":10799877,
+   "received_at":1800000000000,"refreshed_at":1800000000000,"stale_band":"fresh","expires_at":1802592000000,
+   "data":{"entries":[{"family":"sample-raid-timers","version":"10.2.15","managed":true,"forever_compatible":true}]}}],
+ "consents":[{"consent_group":"addons.inventory","audience":"guild","catalog_version":1,"section_version":1,"granted_at":1800000000000}]}
+```
+
+- **`sections`:** the member's **live, covered** sections only, sorted by `kind`: unexpired, and under an active consent for the same group and versions. An expired section is not there at all (it is never shown as `0` or as an empty copy); a section whose consent was revoked is gone. An empty list means the hub holds no shared section for the member.
+- **Catalog fields only.** Each section is served through its catalog section (`formats/guildhub/v1/catalog.json`): a stored key outside the catalog is never served. `source`, `confidence` and `observed_at` (the stamp exactly as uploaded) are the section's own catalog fields; `data` holds its other catalog fields (catalog v1: `entries`). Unknown values stay `null` with their catalog reason (`version_unknown_reason`, `unknown_reason`), never `0` or `false`.
+- **Age and staleness.** `age_ms` is `served_at` minus `observed_at` (how old the observation is; never below 0). `stale_band` is measured from `refreshed_at`, the section's last upload or heartbeat (never null; the schema holds it at or after `received_at`): `fresh` up to 24 hours, `aging` up to 7 days, `stale` after that (edges inclusive). A heartbeat refreshes the band without making the observation younger. Sections are deleted 30 days after the last upload or heartbeat (`expires_at`).
+- **Unknown with a reason.** If a stored section's kind or versions are not in the hub's current catalog, or its stored copy does not fit them, `source`, `confidence` and `data` are `null` and `unknown_reason` says why (`not_in_catalog`, `unreadable`); `observed_at` is then the stored stamp at millisecond precision. The hub never guesses a value.
+- **`consents`:** the member's active consent grants (revoked ones are left out), sorted by `consent_group`: the hub's own records, stamped by the hub clock (`granted_at`).
+- **`member`:** the member's own status and role.
+- **Cost:** 6 rows read with one section, 3 with none, 1 for a revoked device; 0 written (`docs/budget-rows.json`, `me`).
 
 ## Upload (H-05b2)
 
@@ -251,16 +290,16 @@ Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value fro
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `bad_request` | Malformed JSON, an unknown field, a wrong type or a malformed id; `GET /v1/devices/me` with a query string or a body; `POST /v1/upload` with a query string; `POST /v1/consent/grant` with a query string or a body that is not exactly `{"consent_group","catalog_version","section_version"}` (string, integers); `POST /v1/heartbeat` with a query string or any body |
+| 400 | `bad_request` | Any signed request with a `?` in its URL, a bare trailing one included (H-06a); malformed JSON, an unknown field, a wrong type or a malformed id; `GET /v1/devices/me` with a query string or a body; `POST /v1/upload` with a query string; `POST /v1/consent/grant` with a query string or a body that is not exactly `{"consent_group","catalog_version","section_version"}` (string, integers); `POST /v1/heartbeat` with a query string or any body |
 | 401 | `auth_missing` | A signing header is missing or malformed |
 | 401 | `auth_stale` | Timestamp outside ±5 minutes. Carries the hub's `Date` header |
-| 401 | `auth_invalid` | Unknown, revoked or replaced device, a device of another guild, or a bad signature (wrong key, path or body), including a device revoked or replaced while the write was in flight. `GET /v1/devices/me`: unknown device, another guild's, or a bad signature (a revoked device with a good signature gets `200` `revoked` instead) |
+| 401 | `auth_invalid` | Unknown, revoked or replaced device, a device of another guild, or a bad signature (wrong key, path or body), including a device revoked or replaced while the write was in flight. `GET /v1/devices/me`: unknown device, another guild's, or a bad signature (a revoked device with a good signature gets `200` `revoked` instead). `GET /v1/me`: also a revoked device and a removed member |
 | 401 | `auth_replayed` | This signed request, or another with the same device timestamp, was already accepted. Nothing was written. Re-sign with a new timestamp to repeat the action |
 | 403 | `member_pending` | Signed correctly, but not approved yet |
 | 403 | `member_suspended` | The signer is suspended (also when suspended while the write was in flight). Pair: the code's member is suspended. Callback (login): the member is suspended (also while the callback was in flight); no pairing code |
 | 403 | `forbidden_role` | The route needs an officer, or the owner for officer invites (also when demoted in flight) |
 | 403 | `guild_frozen` | The guild is frozen; only self-forget and unfreeze pass. The refusal is audited. The OAuth starts and the callback are refused too (not audited) |
-| 403 | `guild_closed` | The guild is closed |
+| 403 | `guild_closed` | The guild is closed (`GET /v1/me` included; a frozen guild still answers it) |
 | 400 | `oauth_state_invalid` | Callback: no state or cookie, a malformed one, a state without its own cookie, or a state that is unknown, expired or already used |
 | 400 | `oauth_denied` | Callback: Discord sent back an error (the member declined) or no code; the state is used up |
 | 403 | `invite_invalid` | Enroll start: the invite code is unknown, malformed, used, revoked, expired or another guild's (also when that changed while the start was in flight). Callback: the start's invite was used, revoked or expired since (also while the callback was in flight); nothing was created |

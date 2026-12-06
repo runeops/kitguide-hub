@@ -4,7 +4,7 @@
 //
 // grantConsent, in this order. One clock read per request (fixedClock, Tenant.withClock), as in uploadShare.
 //   0. Any "?" in the raw request URL, a bare trailing one included, is 400 bad_request and is never read: the member
-//      and guild come only from the verified signer.
+//      and guild come only from the verified signer (requireSigner's readSignedRequest runs refuseQuery first; H-06a).
 //   1. requireSigner with SIGNED_BODY_LIMIT (4,096; 413 body_too_large before any parsing), then the device pre-read
 //      and the signature (401).
 //   2. checkGrant (pure) on the verified bytes: the body is exactly {"consent_group","catalog_version",
@@ -97,7 +97,6 @@ export function checkGrant(body: Uint8Array, catalogVersion: number = CATALOG.ca
 
 /** POST /v1/consent/grant: see the top of this file for the order and the response shape. */
 export async function grantConsent(request: Request, hub: HubDeps): Promise<Response> {
-  if (request.url.includes("?")) throw new HttpError(400, "bad_request");
   // The one clock read of this request: everything below runs on `now`.
   const now = hub.clock.now();
   const clock = fixedClock(now);

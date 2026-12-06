@@ -82,7 +82,8 @@ const writesBy = (log: ReturnType<typeof recordingD1>["log"]) => log.filter((r) 
 
 describe("GET /v1/devices/me", () => {
   it("is mounted as a signed read: GET only", async () => {
-    expect(Object.entries(SIGNED_READ_ROUTES).map(([p, [m, h]]) => [p, m, h.name])).toEqual([[ME, "GET", "deviceMe"]]);
+    // H-06a adds GET /v1/me (test/integration/me.test.ts) next to it.
+    expect(Object.entries(SIGNED_READ_ROUTES).map(([p, [m, h]]) => [p, m, h.name])).toEqual([[ME, "GET", "deviceMe"], ["/v1/me", "GET", "readMe"]]);
     const g = await seedGuild(hub);
     const res = await answer(await hub.sign(g.owner.device, g.guildId, "POST", ME, {}));
     expect([res.status, res.headers.get("Allow")]).toEqual([405, "GET"]);

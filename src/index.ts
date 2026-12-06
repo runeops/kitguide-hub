@@ -1,4 +1,4 @@
-// Worker entry (H-01; H-04b mounts the signed /v1 routes (H-05b2 adds the upload, H-05c the consent grant and the heartbeat), H-04c the OAuth start routes, H-04d the OAuth callback). Router, security
+// Worker entry (H-01; H-04b mounts the signed /v1 routes (H-05b2 adds the upload, H-05c the consent grant and the heartbeat), H-04c the OAuth start routes, H-04d the OAuth callback, H-06a GET /v1/me). Router, security
 // headers, JSON error shape. /health and /discord/interactions read no env, secrets or clock. A /v1 route gets its
 // dependencies from `deps.hub()`, built only when one is hit: the members binding, the one real clock and the one
 // outbound fetch (src/runtime.ts), the keys and the Discord IdP; a missing binding, key or Discord secret answers
@@ -20,6 +20,7 @@ import { startEnroll, startLogin } from "./routes/enroll.ts";
 import { oauthCallback } from "./routes/oauth-callback.ts";
 import { deviceMe } from "./routes/devices-me.ts";
 import { postHeartbeat } from "./routes/heartbeat.ts";
+import { readMe } from "./routes/me.ts";
 import { pairDevice } from "./routes/pair.ts";
 import { uploadShare } from "./routes/upload.ts";
 import { outboundFetch, systemClock } from "./runtime.ts";
@@ -77,10 +78,13 @@ export const PAIR_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> 
 
 /**
  * Signed reads (H-04e): the calling device's own status. Verified like a signed write (KG-SIG-V1) but writes nothing
- * (no replay row, no reservation): src/routes/devices-me.ts, test/integration/enroll-e2e.test.ts.
+ * (no replay row, no reservation): src/routes/devices-me.ts, test/integration/enroll-e2e.test.ts. H-06a adds the
+ * member's own-data export (src/routes/me.ts, test/integration/me.test.ts).
  */
 export const SIGNED_READ_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
   "/v1/devices/me": ["GET", deviceMe],
+  /** H-06a: my-sharing, the signer's own live, covered sections and unrevoked consent grants. */
+  "/v1/me": ["GET", readMe],
 };
 
 const ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = { ...SIGNED_ROUTES, ...START_ROUTES, ...CALLBACK_ROUTES, ...PAIR_ROUTES, ...SIGNED_READ_ROUTES };

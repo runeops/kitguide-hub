@@ -146,11 +146,24 @@ export interface SignedRequest {
 }
 
 /**
- * Read the signing headers and body and build the canonical string; does not check the signature. Missing or
- * malformed headers: 401 auth_missing. Outside the window: 401 auth_stale with the hub's Date header (App
- * contract (c)), echoing nothing.
+ * The no-query rule of every signed route (H-06a; Kitguide Lead ruling 2026-12-06 12:39 AM CT): any "?" in the raw
+ * request URL, a bare trailing one included, is 400 bad_request. It looks at `request.url` only, never URL.search or
+ * URL.href (a parsed URL can drop a bare "?"), and reads no header, clock or body. The member and guild come only from
+ * the verified signer, so nothing in a query could ever name them. readSignedRequest calls it first, which covers
+ * every signed route (requireSigner, the pair and the signed reads) in one place; the unsigned OAuth start and
+ * callback never call it (the callback's query is its input).
+ */
+export function refuseQuery(request: Request): void {
+  if (request.url.includes("?")) throw new HttpError(400, "bad_request");
+}
+
+/**
+ * Read the signing headers and body and build the canonical string; does not check the signature. Any query string
+ * (refuseQuery): 400 bad_request, before anything else is read. Missing or malformed headers: 401 auth_missing.
+ * Outside the window: 401 auth_stale with the hub's Date header (App contract (c)), echoing nothing.
  */
 export async function readSignedRequest(request: Request, clock: Clock, bodyLimit = SIGNED_BODY_LIMIT): Promise<SignedRequest> {
+  refuseQuery(request);
   const h = (name: string) => request.headers.get(name) ?? "";
   const guildId = h(HEADERS.guild);
   const deviceId = h(HEADERS.device);
@@ -160,8 +173,8 @@ export async function readSignedRequest(request: Request, clock: Clock, bodyLimi
   const now = clock.now();
   if (!timestampOk(timestamp, now)) throw new HttpError(401, "auth_stale", { Date: new Date(now).toUTCString() });
   const body = await readBody(request, bodyLimit);
-  const url = new URL(request.url);
-  const message = canonicalString({ method: request.method, path: url.pathname + url.search, timestamp, guildId, deviceId, bodySha256Hex: toHex(await sha256(body)) });
+  // No query reaches here (refuseQuery), so the signed path is the pathname exactly as sent.
+  const message = canonicalString({ method: request.method, path: new URL(request.url).pathname, timestamp, guildId, deviceId, bodySha256Hex: toHex(await sha256(body)) });
   return { guildId, deviceId, timestamp: Number(timestamp), signature, body, message };
 }
 

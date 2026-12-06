@@ -313,6 +313,11 @@
       "rows_read": 9,
       "rows_written": 3
     },
+    "members.sectionListMember": {
+      "case": "me: the member's own live, covered sections (1)",
+      "rows_read": 3,
+      "rows_written": 0
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,
@@ -578,6 +583,21 @@
     "case": "one signed GET: active = deviceStatus + memberGet; revoked = deviceStatus only. No write (no request_nonce row, no reservation)",
     "active": {
       "rows_read": 2,
+      "rows_written": 0
+    },
+    "revoked": {
+      "rows_read": 1,
+      "rows_written": 0
+    }
+  },
+  "me": {
+    "case": "one signed GET: deviceFind + guildGet + memberGet + sectionListMember + consentList (a revoked device: deviceFind only, 401). No write (no request_nonce row, no reservation)",
+    "one_section": {
+      "rows_read": 6,
+      "rows_written": 0
+    },
+    "no_section": {
+      "rows_read": 3,
       "rows_written": 0
     },
     "revoked": {

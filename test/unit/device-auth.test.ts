@@ -1,9 +1,9 @@
 // The device-auth contract the App lane implements (docs/device-auth.md): canonical string, device id, Ed25519,
 // the ±5 minute window, the per-action guard requirements, and the abort → error-code mapping.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { canonicalString, CLOCK_WINDOW_MS, deviceIdFor, guardError, HEADERS, NONCE_TTL_MS, SIGNED_ACTIONS, SIGNED_BODY_LIMIT, timestampOk, verifyEd25519 } from "../../src/auth/device-key.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { canonicalString, CLOCK_WINDOW_MS, deviceIdFor, guardError, HEADERS, NONCE_TTL_MS, readSignedRequest, refuseQuery, SIGNED_ACTIONS, SIGNED_BODY_LIMIT, timestampOk, verifyEd25519 } from "../../src/auth/device-key.ts";
 import { MEMBER_STATUS_SETS, SIGNED_ACTION_KINDS } from "../../src/db/columns.ts";
 import { ROOT } from "../helpers.ts";
 import { T0, TestDevice } from "../helpers-hub.ts";
@@ -59,6 +59,46 @@ describe("device keys and the window", () => {
     expect(NONCE_TTL_MS).toBeGreaterThanOrEqual(2 * CLOCK_WINDOW_MS);
     expect(NONCE_TTL_MS).toBe(15 * 60 * 1000);
     expect(DOC).toMatch(/at least 10 minutes/);
+  });
+});
+
+// H-06a (Kitguide Lead ruling 2026-12-06 12:39 AM CT): one no-query helper for every signed route, on the raw URL.
+describe("refuseQuery: any \"?\" in the raw request URL is 400 bad_request", () => {
+  const at = (path: string, init?: RequestInit) => new Request(`https://hub.invalid${path}`, init);
+
+  it.each(["/v1/me?x=1", "/v1/upload?member_id=a", "/v1/heartbeat?guild_id=b", "/v1/me?", "/v1/me??", "/v1/me?#frag", "/v1/devices/me?="])("refuses %s", (path) => {
+    expect(() => refuseQuery(at(path))).toThrow(expect.objectContaining({ name: "HttpError", status: 400, code: "bad_request" }));
+  });
+
+  it("refuses a bare trailing ? that URL.search reports as empty", () => {
+    const r = at("/v1/me?");
+    expect(new URL(r.url).search).toBe("");
+    expect(r.url.endsWith("?")).toBe(true);
+    expect(() => refuseQuery(r)).toThrow(expect.objectContaining({ status: 400, code: "bad_request" }));
+  });
+
+  it.each(["/v1/me", "/v1/upload", "/v1/devices/me", "/v1/me%3Fx=1"])("passes %s (no query; an encoded %%3F is part of the path)", (path) => {
+    expect(() => refuseQuery(at(path))).not.toThrow();
+  });
+
+  it("readSignedRequest refuses before any header, clock or body read", async () => {
+    const clock = { now: vi.fn(() => T0) };
+    const req = at("/v1/upload?", { method: "POST", body: "{}" });
+    const get = vi.spyOn(req.headers, "get");
+    await expect(readSignedRequest(req, clock)).rejects.toMatchObject({ status: 400, code: "bad_request" });
+    expect([get.mock.calls.length, clock.now.mock.calls.length, req.bodyUsed]).toEqual([0, 0, false]);
+  });
+
+  it("is called once, from readSignedRequest only; no route keeps its own query check (OAuth start and callback keep theirs)", () => {
+    const files = ["src", "discord"].flatMap((d) => readdirSync(join(ROOT, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".ts")).map((e) => join(e.parentPath, e.name)));
+    const calls = files.flatMap((f) => [...readFileSync(f, "utf8").matchAll(/\brefuseQuery\(/g)].map(() => relative(ROOT, f)));
+    // The definition and the one call, both in device-key.ts.
+    expect(calls).toEqual(["src/auth/device-key.ts", "src/auth/device-key.ts"]);
+    const src = readFileSync(join(ROOT, "src/auth/device-key.ts"), "utf8");
+    const body = src.slice(src.indexOf("export async function readSignedRequest"));
+    expect(body.slice(body.indexOf("{") + 1).trimStart().startsWith("refuseQuery(request);")).toBe(true);
+    const routes = files.filter((f) => relative(ROOT, f).startsWith("src/routes/"));
+    expect(routes.filter((f) => /includes\("\?"\)|\.search\b/.test(readFileSync(f, "utf8"))).map((f) => relative(ROOT, f))).toEqual([]);
   });
 });
 

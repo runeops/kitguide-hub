@@ -5,7 +5,8 @@
 //
 // uploadShare, in this pinned order (test/integration/upload.test.ts "check order"). One clock read per request: the
 // route reads the hub clock once and runs everything on it (fixedClock, Tenant.withClock).
-//   0. A query string is 400 bad_request (nothing but the verified signer names the member or guild).
+//   0. A query string is 400 bad_request (nothing but the verified signer names the member or guild): requireSigner's
+//      readSignedRequest refuses any "?" in the raw URL first, before any header or body read (refuseQuery, H-06a).
 //   1. requireSigner with the catalog's max_bytes (262,144) as the body cap (413 body_too_large before any parsing;
 //      every other signed route keeps SIGNED_BODY_LIMIT, 4,096), then the device pre-read and the signature (401).
 //   2. Replay, then the guard's codes: guardPrecheck (guild and member pre-reads); if they show a refusal, guardFirst
@@ -271,7 +272,6 @@ async function toSections(doc: ShareDoc): Promise<UploadSection[]> {
 
 /** POST /v1/upload: see the top of this file for the pinned check order and the response shapes. */
 export async function uploadShare(request: Request, hub: HubDeps): Promise<Response> {
-  if (request.url.includes("?")) throw new HttpError(400, "bad_request");
   // The one clock read of this request: everything below runs on `now`.
   const now = hub.clock.now();
   const clock = fixedClock(now);

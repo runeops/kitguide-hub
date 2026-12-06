@@ -57,6 +57,8 @@
 // throttle trigger fires on memberHeartbeatSlot, so in a used slot the whole batch rolls back (zero rows, the replay
 // row included) and commitHeartbeat answers the refusal as a no-op success (Kitguide Lead rulings F1/F2).
 // uploadClaimClear is a DELETE scoped to the member (the claim table is empty at rest).
+// Own-data read (H-06a; src/routes/me.ts, GET /v1/me): SELECTs only, no batch [deviceFind, guildGet, memberGet,
+// sectionListMember, consentList], every one scoped to the verified signer's guild and member.
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member";
@@ -305,6 +307,15 @@ export const QUERIES = {
     scope: "member",
     sql: `SELECT kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, content_hash, body FROM section WHERE guild_id = ? AND member_id = ? AND kind = ? AND expires_at > ? AND ${CONSENT_GUARD}`,
     binds: ["guild_id", "member_id", "kind", "now"],
+  },
+  /**
+   * H-06a GET /v1/me: the signer's own live, covered sections (at most one per kind), as stored. Member-scoped, so it
+   * can never return another member's or another guild's row; CONSENT_GUARD is the last conjunct as on every read.
+   */
+  sectionListMember: {
+    scope: "member",
+    sql: `SELECT kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, body FROM section WHERE guild_id = ? AND member_id = ? AND expires_at > ? AND ${CONSENT_GUARD}`,
+    binds: ["guild_id", "member_id", "now"],
   },
   sectionListGuild: {
     scope: "guild",

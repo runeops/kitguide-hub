@@ -149,7 +149,7 @@ describe("consent and expiry rules", () => {
   });
 
   it("the declared section statements carry the guard, the clock-bound expiry and the consent-sourced write", () => {
-    for (const n of ["sectionGet", "sectionListGuild", "sectionHeartbeat"] as const) {
+    for (const n of ["sectionGet", "sectionListGuild", "sectionListMember", "sectionHeartbeat", "sectionReceipt"] as const) {
       expect(QUERIES[n].sql).toContain(` AND expires_at > ? AND ${GUARD}`);
       expect(QUERIES[n].binds).toContain("now");
       expect(describeStatement(QUERIES[n].sql)).toMatchObject({ guarded: true });

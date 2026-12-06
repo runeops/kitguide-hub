@@ -34,7 +34,9 @@ Enroll (H-04): Discord `identify` OAuth start and callback, officer invite and a
 
 Upload (H-05a, H-05b1, H-05b2): exact catalog stamps (`src/validate/stamp.ts`) and member migration 0007's one atomic upload batch (consent, newest wins, the 15-minute slot shared with the heartbeat, a per-device timestamp mark). `POST /v1/upload` (H-05b2) mounts `commitUpload`: signed, 262,144-byte cap, the H-02 validator and stamp bounds, a pinned check order with replays first, `429` with `Retry-After`, and refused uploads in a frozen guild audited at most once per device per 15 minutes. Consent grant and heartbeat (H-05c): `POST /v1/consent/grant` is a member's signed self-grant of one catalog consent group at the current catalog and section versions, audited as `consent_grant`; grant then upload works end to end. `POST /v1/heartbeat` mounts `commitHeartbeat`: it shares the member's 15-minute slot with uploads, refreshes only live, covered sections, and in a used slot is a `200` no-op that writes nothing (never `429`). The App's producer stays off until H-07's revoke ships.
 
-Not built yet: consent revoke (H-07), read, my-sharing, forget and meta routes, the kill switch, `/kit`, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
+Read (H-06a): every signed route refuses any `?` in its URL, a bare trailing one included, through one shared check before anything is read. `GET /v1/me` (my sharing) is a signed read of the member's own live, covered sections (catalog fields only, each with source, observed_at, confidence, age and a fresh / aging / stale band) and active consent grants; it writes nothing, is uncached, and is pinned by a cross-tenant isolation harness (two guilds, every identity).
+
+Not built yet: consent revoke (H-07), the guild addon matrix (H-06b), forget and meta routes, the kill switch, `/kit`, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
 
 Rules: `docs/KITGUIDE.md` (pinned project reference), then `docs/MODULE.md` (hub lane rules).
 

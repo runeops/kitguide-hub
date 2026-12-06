@@ -185,6 +185,8 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>][] 
     ["uploadClaimClear", "upload: clear the claims (none stored: 0 rows)", M1, {}],
     ["sectionReceipt", "upload: read back the member's live, covered sections (1)", M1, {}],
     ["memberHeartbeatSlot", "heartbeat: take a free slot; the slot trigger refreshes the member's 1 live, covered section", M3, { upload_slot_end: T0 + 100 + 15 * 60_000 }],
+    // H-06a (appended): GET /v1/me's own-section list, on member 1 (its section stored above).
+    ["sectionListMember", "me: the member's own live, covered sections (1)", M1, {}],
   ];
 }
 
@@ -209,6 +211,7 @@ describe("budget rows", () => {
     const callbacks = await measureCallbacks();
     const pairs = await measurePairs();
     const deviceMe = await measureDeviceMe();
+    const meRead = await measureMe();
     const uploads = await measureUploads();
     const consentHeartbeat = await measureConsentAndHeartbeatRoutes();
     const limiter = await measureLimiterAtCaps();
@@ -223,6 +226,7 @@ describe("budget rows", () => {
       oauth_callbacks: callbacks,
       device_pairs: pairs,
       device_me: deviceMe,
+      me: meRead,
       uploads,
       consent_and_heartbeat: consentHeartbeat,
       limiter_at_caps: limiter,
@@ -273,6 +277,9 @@ describe("budget rows", () => {
     expect(attackDay.every_day_cap_at_worst_path.rows_written).toBe(49_299);
     console.log(`budget-rows: devices/me: active ${JSON.stringify(deviceMe.active)}, revoked ${JSON.stringify(deviceMe.revoked)}`);
     expect(deviceMe.active.rows_written + deviceMe.revoked.rows_written).toBe(0);
+    // H-06a: GET /v1/me reads only (five SELECTs), and a refused read stops at the device pre-read.
+    console.log(`budget-rows: me: one section ${JSON.stringify(meRead.one_section)}, no section ${JSON.stringify(meRead.no_section)}, revoked ${JSON.stringify(meRead.revoked)}`);
+    expect(meRead.one_section.rows_written + meRead.no_section.rows_written + meRead.revoked.rows_written).toBe(0);
     // H-04e fixup 2 (Kitguide Lead rulings 2026-12-03 9:59 PM CT: pair_day 75; every day cap at its worst path): every
     // day-budgeted bucket's guild cap, each admission at the most rows any measured path of that bucket writes, plus the
     // bucket's lockout audit, in 3 guilds on one UTC day, writes at most half of the D1 Free daily writes. No path is
@@ -823,6 +830,37 @@ async function measureDeviceMe() {
       case: "one signed GET: active = deviceStatus + memberGet; revoked = deviceStatus only. No write (no request_nonce row, no reservation)",
       active: await once(g.owner.device),
       revoked: await once(m.device),
+    };
+  } finally {
+    await hub.dispose();
+  }
+}
+
+/**
+ * H-06a: GET /v1/me per call, on the real route: a member with one live, covered section (and its consent), a member
+ * with none, and a revoked device (401 after the device pre-read). Reads only.
+ */
+async function measureMe() {
+  const hub = await openHub();
+  try {
+    const g = await seedGuild(hub);
+    const ctx = { guildId: g.guildId, memberId: g.owner.memberId };
+    await hub.tenant.query(ctx, "consentGrant", { consent_group: "addons.inventory", audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now });
+    const body = JSON.stringify({ kind: "addons.inventory", section_version: 1, consent_group: "addons.inventory", observed_at: new Date(hub.now).toISOString(), source: "addon_files", confidence: "verified", entries: [] });
+    await hub.tenant.query(ctx, "sectionStore", { kind: "addons.inventory", observed_at: hub.now, observed_sub_ns: 0, expires_at: hub.now + RETENTION_MS, content_hash: bytes(32), body, consent_group: "addons.inventory", catalog_version: 1, section_version: 1 });
+    const none = await addMember(hub, g.guildId);
+    const revoked = await addMember(hub, g.guildId);
+    await hub.raw("UPDATE device SET revoked_at = ? WHERE guild_id = ? AND device_id = ?", hub.now, g.guildId, revoked.device.deviceId);
+    const once = async (d: TestDevice, status: number) => {
+      const rec = recordingD1(hub.d1.members);
+      expect((await hub.call(await hub.sign(d, g.guildId, "GET", "/v1/me"), rec.db)).status).toBe(status);
+      return sum(rec.log);
+    };
+    return {
+      case: "one signed GET: deviceFind + guildGet + memberGet + sectionListMember + consentList (a revoked device: deviceFind only, 401). No write (no request_nonce row, no reservation)",
+      one_section: await once(g.owner.device, 200),
+      no_section: await once(none.device, 200),
+      revoked: await once(revoked.device, 401),
     };
   } finally {
     await hub.dispose();

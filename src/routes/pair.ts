@@ -3,7 +3,8 @@
 // docs/adr/0002-signed-writes.md "H-04e"; schema: member migration 0006_device_pair.sql.
 //
 // Flow (W1: one attempt reservation, then at most ONE state-changing batch, every authorizing predicate inside it):
-//   1. readSignedRequest: 401 auth_missing / auth_stale (headers and clock window only).
+//   1. readSignedRequest: 400 bad_request for any query string (refuseQuery, H-06a), then 401 auth_missing /
+//      auth_stale (headers and clock window only).
 //   2. Pre-read the guild (404 guild_not_found, 403 guild_frozen / guild_closed); then reserve one `pair` attempt for
 //      this client (window + UTC-day budget; 429 rate_limited). Every later failure keeps the reservation.
 //   3. Body: exactly {public_key, pairing_code} (400 bad_request). The key must be 32 raw bytes (base64url), its
