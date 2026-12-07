@@ -6,6 +6,9 @@ import { ROOT } from "../helpers.ts";
 const WEB = join(ROOT, "web");
 const files = readdirSync(WEB, { recursive: true, encoding: "utf8" }).filter((f) => /\.(html|css|js|svg)$/.test(f));
 const read = (f: string) => readFileSync(join(WEB, f), "utf8");
+const collapse = (s: string) => s.replace(/\s+/g, " ");
+/** The page's text as a reader sees it: tags stripped, whitespace collapsed. */
+const visible = (html: string) => collapse(html.replace(/<[^>]*>/g, " "));
 
 describe("web", () => {
   it.each(files.filter((f) => f !== "tokens.css"))("%s has no raw color outside tokens.css", (f) => {
@@ -19,11 +22,45 @@ describe("web", () => {
     expect(text).not.toMatch(/tailwind|shadcn/i);
   });
 
-  it("consent page is a script-free placeholder linking tokens.css", () => {
+  it("consent page publishes the privacy note: script-free, no inline style, CSP and tokens.css kept, no placeholder copy", () => {
     const html = read("consent/index.html");
-    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toMatch(/<script|<style|\sstyle\s*=/i);
     expect(html).toContain('href="../tokens.css"');
-    expect(html).toMatch(/placeholder/i);
+    expect(html).toContain(`<meta http-equiv="Content-Security-Policy" content="default-src 'self'">`);
+    expect(html).toMatch(/^<!doctype html>\s*<html lang="en">/);
+    expect(html).toContain("Kitguide, a companion for World of Warcraft: Forever&reg;.");
+    expect(visible(html)).not.toMatch(/placeholder/i);
+    expect(visible(html)).not.toMatch(/when you log in/i);
+  });
+
+  // Lead ruling 2a: fact-level parity between docs/privacy-note.md and the H-09 page. Kept verbatim with the
+  // docs/privacy-note.md rows of test/unit/privacy-note.test.ts, the /kit rows included (their citations live there).
+  it.each([
+    "7-day Time Travel window",
+    "Forgotten rows can return from a backup until replay.",
+    "Kitguide does not claim that backups are erased.",
+    "Kitguide cannot recall copies already posted to Discord (board posts or DMs).",
+    "the hub stores your raw Discord ID and your linked-role connection. Both are encrypted at rest.",
+    "including your encrypted Discord ID and your linked-role connection. Forget deletes them.",
+    "is a separate opt-in, and each has a one-step stop",
+    "never sends you an unsolicited DM",
+    "The operator can read the database.",
+    "A member-database restore is followed by replaying forgets before reopen",
+    "reopens the hub only when the verifier is clean",
+    "30 days after your last successful upload or heartbeat",
+    "that group's data is deleted at once",
+    "a receipt that holds no member data",
+    "the append-only forget log keeps keyed hashes of your guild and of you (never your raw IDs or your Discord ID)",
+    "with no expiry, so the forget can be applied again after a restore",
+    "/kit is a Discord feature, but it does not store your raw Discord ID.",
+    "It finds you only by a keyed hash of your Discord account, stored when you enroll through Discord.",
+    "/kit replies only to you, in a reply only you can see.",
+    "It does not post to the channel, writes nothing",
+    "shows only your own shared sections, never anyone else's.",
+    "or an officer removal, /kit can no longer find you: its next reply is the same as for someone who never enrolled.",
+  ])("the privacy note and the consent page both state: %s", (fact) => {
+    expect(collapse(readFileSync(join(ROOT, "docs/privacy-note.md"), "utf8"))).toContain(fact);
+    expect(visible(read("consent/index.html"))).toContain(fact);
   });
 
   it("tokens.css is a marked placeholder holding named custom properties only", () => {

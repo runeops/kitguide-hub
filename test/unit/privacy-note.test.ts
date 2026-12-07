@@ -27,8 +27,31 @@ describe("docs/privacy-note.md", () => {
     // H-07c review 1 Medium 2: the forget log's retention, stated beside the 30-day marker.
     ["the forget log keeps keyed hashes of the guild and member, never raw ids", "the append-only forget log keeps keyed hashes of your guild and of you (never your raw IDs or your Discord ID)"],
     ["the forget log has no expiry, so forgets can be replayed after a restore", "with no expiry, so the forget can be applied again after a restore"],
+    // The /kit line (Lead kit-proof ruling Q4; rulings 1a and 5b). Citations, trunk 32e0b17:
+    // hash-only lookup: discord/kit/kit.ts:114-115, src/db/queries.ts:128-131, src/db/columns.ts:173; test/discord/kit.test.ts:2-3.
+    // stored at enroll, a later login only looks it up: src/routes/oauth-callback.ts:81-87 and :92-97,
+    //   migrations/members/0005_oauth_callback.sql:17-20; raw ID only for linked roles: oauth-callback.ts:154-170.
+    // caller-only reply (ephemeral, flags 64): discord/kit/kit.ts:28-29, :50-53; test/discord/kit.test.ts:160-172.
+    // no posts: discord/index.ts:99-102, :107; test/discord/interactions.test.ts:32, :36-38 (fetch must stay uncalled).
+    // writes nothing (SELECTs only): discord/kit/kit.ts:16; test/discord/kit.test.ts:366-392.
+    // only your own sections: discord/kit/kit.ts:121, src/db/queries.ts:360-362; test/discord/kit.test.ts:320-325, :174-181.
+    // not findable after forget: src/forget/manifest.ts:32-33; test/discord/kit.test.ts:347-362.
+    ["/kit is a Discord feature that does not store the raw Discord ID", "/kit is a Discord feature, but it does not store your raw Discord ID."],
+    ["/kit finds you only by a keyed hash stored at enroll", "It finds you only by a keyed hash of your Discord account, stored when you enroll through Discord."],
+    ["/kit replies only to the caller, ephemerally", "/kit replies only to you, in a reply only you can see."],
+    ["/kit posts nothing and writes nothing", "It does not post to the channel, writes nothing"],
+    ["/kit shows only your own sections", "shows only your own shared sections, never anyone else's."],
+    ["/kit cannot find you after a forget or removal", "or an officer removal, /kit can no longer find you: its next reply is the same as for someone who never enrolled."],
   ])("states %s", (_fact, text) => {
     expect(note).toContain(text);
+  });
+
+  it("puts the /kit line directly after the Discord-feature line and says the hash is stored at enroll, not at log-in", () => {
+    const lines = note.split(/\r?\n/);
+    const discord = lines.findIndex((l) => l.startsWith("- If you turn on a Discord feature, the hub stores your raw Discord ID"));
+    expect(discord).toBeGreaterThan(0);
+    expect(lines[discord + 1]).toMatch(/^- Discord \/kit is a Discord feature/);
+    expect(note).not.toMatch(/when you log in|made when you/i);
   });
 });
 

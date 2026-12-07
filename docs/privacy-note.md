@@ -7,6 +7,7 @@ This is the source text for the hub's privacy facts (MODULE rule 12; D-025; RULI
 - Only what you choose to share, one consent group at a time, from the published field catalog. You see the exact data in the app before anything is sent. Nothing is collected from other PCs, from the game or from Blizzard.
 - Your shared rows are kept for 30 days after your last successful upload or heartbeat. Then they expire and are deleted. Only your latest upload of each kind is kept.
 - If you turn on a Discord feature, the hub stores your raw Discord ID and your linked-role connection. Both are encrypted at rest. The hub never logs them.
+- Discord /kit is a Discord feature, but it does not store your raw Discord ID. It finds you only by a keyed hash of your Discord account, stored when you enroll through Discord. /kit replies only to you, in a reply only you can see. It does not post to the channel, writes nothing, and shows only your own shared sections, never anyone else's. After "Leave and forget me" or an officer removal, /kit can no longer find you: its next reply is the same as for someone who never enrolled.
 - Each Discord contact kind (board posts, linked roles, each kind of DM) is a separate opt-in, and each has a one-step stop. The hub never sends you an unsolicited DM.
 
 ## Who can see it
