@@ -41,7 +41,13 @@ describe("docs/privacy-note.md", () => {
     ["/kit replies only to the caller, ephemerally", "/kit replies only to you, in a reply only you can see."],
     ["/kit posts nothing and writes nothing", "It does not post to the channel, writes nothing"],
     ["/kit shows only your own sections", "shows only your own shared sections, never anyone else's."],
-    ["/kit cannot find you after a forget or removal", "or an officer removal, /kit can no longer find you: its next reply is the same as for someone who never enrolled."],
+    ["/kit cannot find you after a self-forget or removal", 'After "Leave and forget me" or an officer removal, /kit can no longer find you: its next reply is the same as for someone who never enrolled.'],
+    // Fixup 1: the leading clause of a fact is pinned too, so swapping it away (the condition, the trigger) fails.
+    ["the raw Discord ID is stored only if you turn on a Discord feature", "If you turn on a Discord feature, the hub stores your raw Discord ID"],
+    ["self-forget deletes everything the hub holds about you", '"Leave and forget me" deletes everything the hub holds about you'],
+    ["each Discord contact kind is its own opt-in", "Each Discord contact kind (board posts, linked roles, each kind of DM) is a separate opt-in"],
+    ["your shared rows are kept for 30 days", "Your shared rows are kept for 30 days after"],
+    ["any sharing group can be turned off at any time", "Turn a sharing group off at any time: that group's data is deleted at once."],
   ])("states %s", (_fact, text) => {
     expect(note).toContain(text);
   });

@@ -57,7 +57,12 @@ describe("web", () => {
     "/kit replies only to you, in a reply only you can see.",
     "It does not post to the channel, writes nothing",
     "shows only your own shared sections, never anyone else's.",
-    "or an officer removal, /kit can no longer find you: its next reply is the same as for someone who never enrolled.",
+    'After "Leave and forget me" or an officer removal, /kit can no longer find you: its next reply is the same as for someone who never enrolled.',
+    "If you turn on a Discord feature, the hub stores your raw Discord ID",
+    '"Leave and forget me" deletes everything the hub holds about you',
+    "Each Discord contact kind (board posts, linked roles, each kind of DM) is a separate opt-in",
+    "Your shared rows are kept for 30 days after",
+    "Turn a sharing group off at any time: that group's data is deleted at once.",
   ])("the privacy note and the consent page both state: %s", (fact) => {
     expect(collapse(readFileSync(join(ROOT, "docs/privacy-note.md"), "utf8"))).toContain(fact);
     expect(visible(read("consent/index.html"))).toContain(fact);
