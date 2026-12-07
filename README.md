@@ -44,7 +44,9 @@ Forget (H-07b): `POST /v1/me/forget` lets a member (active, pending or suspended
 
 Replay and the expiry purge (H-07c): a cron (`wrangler.jsonc`, every 15 minutes) runs the Worker's `scheduled` handler. Each tick deletes every guild's expired rows (sections 30 days after the last successful upload or heartbeat, expired tombstones, ended limiter counters and OAuth states; never the `request_nonce` backlog, which is H-10's) and replays `forget_log` against the member D1: a completed forget or group-off whose rows are back (after a member-D1 restore) is applied again at once, and an orphan `requested` older than a 15-minute grace window is applied and healed with one `completed`. Work per tick is bounded (one forget_log read per 50 members, however long their history); the rest goes on the next tick, and replay never starves the purge: every guild is purged at least once every 2N ticks for N guilds (90 minutes at 3 guilds), and on every visit while no forget is waiting to be applied. A file snapshot of the member D1 stands in for Time Travel in the restore-then-replay tests. Privacy facts: `docs/privacy-note.md`; restore policy: `docs/restore-policy.md`. No route was added.
 
-Not built yet: the meta route, the kill switch, `/kit`, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
+`/kit` (H-12, synthetic proof): `POST /discord/interactions` verifies every request's Ed25519 signature and 5-minute timestamp against `DISCORD_PUBLIC_KEY`, then answers `/kit` with an ephemeral reply only the caller sees. It shows the observed-or-pending status of their own shared catalog sections in the one hub guild the deployment is bound to (two Worker secrets). Every refusal gets one identical not-available reply. It reads only and calls nothing outbound. It is not registered with Discord; see [docs/discord-kit.md](docs/discord-kit.md).
+
+Not built yet: the meta route, the kill switch, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
 
 Rules: `docs/KITGUIDE.md` (pinned project reference), then `docs/MODULE.md` (hub lane rules).
 

@@ -1,7 +1,8 @@
 // What a /v1 route is given (H-04b; H-04c adds the Discord IdP): the member tenant layer and the clock it runs
 // on, the at-rest keys, and the Discord IdP. src/index.ts builds the Worker's (hubDeps: the members binding, the
 // one real clock, the secrets, HttpDiscordIdP); tests build theirs with the same factory (local D1, a fixed clock,
-// throwaway keys, a fake IdP). H-07a adds the forget_log binding, passed through when present.
+// throwaway keys, a fake IdP). H-07a adds the forget_log binding, passed through when present. H-12 adds the /kit
+// binding (kitBinding), present only when both of its secrets are well-formed.
 import type { DiscordIdP } from "../auth/discord.ts";
 import type { Limits } from "../auth/rate-limit.ts";
 import type { HubKeys } from "../crypto/at-rest.ts";
@@ -38,6 +39,20 @@ export interface HubDeps {
    * value freezes uploads and nothing else. Read-only: no route, write or signed action changes it.
    */
   readonly uploadFreeze: unknown;
+  /**
+   * H-12: the deployment's one /kit binding (discord/kit/kit.ts): the Discord guild /kit answers in and the hub guild
+   * it reads. Built by hubDeps from the KIT_HUB_GUILD_ID and KIT_DISCORD_GUILD_ID secrets only when both are
+   * well-formed; otherwise absent, and /kit answers its one not-available reply. hubDeps never throws for it.
+   */
+  readonly kitBinding?: KitBinding;
+}
+
+/** H-12: one Discord guild bound to one hub guild for this deployment (two Worker secrets; multi-guild is later). */
+export interface KitBinding {
+  /** The hub guild id: 32 lowercase hex. */
+  readonly hubGuildId: string;
+  /** The Discord guild (snowflake): 17 to 20 digits, no leading zero. */
+  readonly discordGuildId: string;
 }
 
 export type HubRoute = (request: Request, hub: HubDeps) => Promise<Response>;

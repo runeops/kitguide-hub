@@ -88,6 +88,11 @@ export interface Hub {
    * the key from the env entirely (the var not set).
    */
   uploadFreeze: string | undefined;
+  /**
+   * H-12: the /kit binding secrets every deps() call passes (KIT_HUB_GUILD_ID, KIT_DISCORD_GUILD_ID), read again on
+   * every call so a test can set, clear or break them between requests. Default: none (the binding is unset).
+   */
+  kitEnv: { KIT_HUB_GUILD_ID?: string; KIT_DISCORD_GUILD_ID?: string };
   /** The route dependencies, on `db` (default: the local members D1) and `forgetLog` (default: the local forget_log D1; H-07a). */
   deps(db?: D1Database, forgetLog?: D1Database): Promise<HubDeps>;
   call(req: Request, db?: D1Database, forgetLog?: D1Database): Promise<Response>;
@@ -129,8 +134,9 @@ export async function openHub(opts: HubOpts = {}): Promise<Hub> {
     now: T0,
     limits,
     uploadFreeze: "off",
+    kitEnv: {},
     tenant: new Tenant(d1.members, clock),
-    deps: (db, forgetLog) => hubDeps({ members: db ?? d1.members, forget_log: forgetLog ?? d1.forgetLog, ...secrets, ...(hub.uploadFreeze === undefined ? {} : { HUB_UPLOAD_FREEZE: hub.uploadFreeze }) }, clock, idp.factory, limits),
+    deps: (db, forgetLog) => hubDeps({ members: db ?? d1.members, forget_log: forgetLog ?? d1.forgetLog, ...secrets, ...hub.kitEnv, ...(hub.uploadFreeze === undefined ? {} : { HUB_UPLOAD_FREEZE: hub.uploadFreeze }) }, clock, idp.factory, limits),
     call: (req, db, forgetLog) => handle(req, { hub: () => hub.deps(db, forgetLog) }),
     async sign(device, guildId, method, path, body, opts = {}) {
       const text = opts.rawBody ?? (body === undefined ? "" : JSON.stringify(body));

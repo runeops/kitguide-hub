@@ -1,4 +1,4 @@
-// Worker environment (H-04a; H-04c adds the Discord OAuth names). Bindings are declared in wrangler.jsonc (D1
+// Worker environment (H-04a; H-04c adds the Discord OAuth names; H-12 the interactions public key and the /kit binding). Bindings are declared in wrangler.jsonc (D1
 // `members` and `forget_log` only; check-bindings). Secrets are NOT declared there: Nathan sets each with
 // `wrangler secret put <NAME>`. docs/secrets.md lists every secret name, its purpose, format and who sets it;
 // test/unit/secrets.test.ts fails if this type's secret keys and that list differ. Secret values are never
@@ -24,6 +24,15 @@ export interface Secrets {
   readonly DISCORD_CLIENT_SECRET?: string;
   /** The registered redirect: https://<hub host>/v1/oauth/callback. */
   readonly DISCORD_REDIRECT_URI?: string;
+  /**
+   * H-12: the Discord application's Ed25519 public key, 64 hex chars; verifies every interaction
+   * (discord/verify.ts). Missing or malformed: /discord/interactions answers 503 hub_not_configured.
+   */
+  readonly DISCORD_PUBLIC_KEY?: string;
+  /** H-12: the hub guild /kit reads (32 lowercase hex); one pair with KIT_DISCORD_GUILD_ID. */
+  readonly KIT_HUB_GUILD_ID?: string;
+  /** H-12: the one Discord guild /kit answers in (17 to 20 digits); one pair with KIT_HUB_GUILD_ID. */
+  readonly KIT_DISCORD_GUILD_ID?: string;
 }
 
 export type Env = Bindings & Secrets;

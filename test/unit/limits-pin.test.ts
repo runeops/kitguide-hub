@@ -54,7 +54,7 @@ describe("production limiter limits (pinned)", () => {
     const index = readFileSync(join(ROOT, "src/index.ts"), "utf8");
     expect(index).toContain("hubDeps(env, systemClock, httpIdp, LIMITS)");
     // The Worker's fetch builds its hub only through workerHubDeps.
-    expect(index).toMatch(/fetch: \(request: Request, env\?: Env\): Promise<Response> => handle\(request, \{ hub: \(\) => workerHubDeps\(env\) \}\)/);
+    expect(index).toMatch(/fetch: \(request: Request, env\?: Env\): Promise<Response> =>\s+handle\(request, \{ hub: \(\) => workerHubDeps\(env\), interactionVerifier: \(\) => discordVerifier\(env\?\.DISCORD_PUBLIC_KEY, systemClock\) \}\)/);
     const offenders: string[] = [];
     for (const file of srcFiles(join(ROOT, "src"))) {
       const text = readFileSync(file, "utf8");

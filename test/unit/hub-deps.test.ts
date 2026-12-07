@@ -1,6 +1,7 @@
 // The hub factory in src/index.ts (H-04a): it builds the tenant layer on the injected clock and fails closed
 // (ConfigError -> 503 hub_not_configured) when the members binding or a key is missing. Keys are random and
-// made at run time; the D1 is a recording fake, so no statement reaches a database.
+// made at run time; the D1 is a recording fake, so no statement reaches a database. H-12: hubDeps also carries the
+// /kit binding, only when both KIT_* secrets are well-formed, and never throws for it.
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "../../src/crypto/at-rest.ts";
@@ -11,7 +12,7 @@ import { hubDeps, workerHubDeps } from "../../src/index.ts";
 import { systemClock } from "../../src/runtime.ts";
 import { isPlausibleNow } from "../../src/time.ts";
 import { newId } from "../helpers-d1.ts";
-import { FakeDiscordIdP } from "../fake-discord.ts";
+import { FakeDiscordIdP, fakeSnowflake } from "../fake-discord.ts";
 
 const b64Key = (): string => randomBytes(32).toString("base64");
 const T0 = 1_800_000_000_000;
@@ -92,6 +93,36 @@ describe("hub factory", () => {
     const without = await hubDeps(envWith(), { now: () => T0 }, new FakeDiscordIdP().factory);
     expect(without.forgetLog).toBeUndefined();
     expect(Object.hasOwn(without, "forgetLog")).toBe(false);
+  });
+
+  describe("H-12: the /kit binding (KIT_HUB_GUILD_ID + KIT_DISCORD_GUILD_ID, one pair)", () => {
+    const build = (over: Partial<Env>) => hubDeps(envWith(over), { now: () => T0 }, new FakeDiscordIdP().factory);
+    const hubGuild = newId();
+    const discordGuild = fakeSnowflake();
+
+    it("both well-formed: the binding is passed through, exactly the two ids", async () => {
+      const hub = await build({ KIT_HUB_GUILD_ID: hubGuild, KIT_DISCORD_GUILD_ID: discordGuild });
+      expect(hub.kitBinding).toEqual({ hubGuildId: hubGuild, discordGuildId: discordGuild });
+    });
+
+    it.each([
+      ["neither set", {}],
+      ["only the hub guild", { KIT_HUB_GUILD_ID: hubGuild }],
+      ["only the Discord guild", { KIT_DISCORD_GUILD_ID: discordGuild }],
+      ["hub guild upper case", { KIT_HUB_GUILD_ID: hubGuild.toUpperCase(), KIT_DISCORD_GUILD_ID: discordGuild }],
+      ["hub guild 31 chars", { KIT_HUB_GUILD_ID: hubGuild.slice(1), KIT_DISCORD_GUILD_ID: discordGuild }],
+      ["hub guild with a newline", { KIT_HUB_GUILD_ID: `${hubGuild}\n`, KIT_DISCORD_GUILD_ID: discordGuild }],
+      ["Discord guild 16 digits", { KIT_HUB_GUILD_ID: hubGuild, KIT_DISCORD_GUILD_ID: discordGuild.slice(0, 16) }],
+      ["Discord guild 21 digits", { KIT_HUB_GUILD_ID: hubGuild, KIT_DISCORD_GUILD_ID: `${discordGuild}123` }],
+      ["Discord guild leading zero", { KIT_HUB_GUILD_ID: hubGuild, KIT_DISCORD_GUILD_ID: `0${discordGuild.slice(1)}` }],
+      ["Discord guild with a space", { KIT_HUB_GUILD_ID: hubGuild, KIT_DISCORD_GUILD_ID: ` ${discordGuild}` }],
+      ["Discord guild as a number", { KIT_HUB_GUILD_ID: hubGuild, KIT_DISCORD_GUILD_ID: Number(discordGuild) as unknown as string }],
+      ["empty strings", { KIT_HUB_GUILD_ID: "", KIT_DISCORD_GUILD_ID: "" }],
+    ] as [string, Partial<Env>][])("%s: no binding, and hubDeps does not throw (the other routes stay up)", async (_n, over) => {
+      const hub = await build(over);
+      expect(hub.kitBinding).toBeUndefined();
+      expect(Object.hasOwn(hub, "kitBinding")).toBe(false);
+    });
   });
 
   it("any other error is a bare 500 with no message", async () => {
