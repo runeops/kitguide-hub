@@ -1,6 +1,6 @@
 # Hub MODULE.md
 
-> Against `docs/KITGUIDE.md` (KG; vendored v0.8 @`52a122b`, adding D-028 and D-029 to the v5-pinned v0.8 @`80ca112`), which wins conflicts (D-021). KG's appendix is not vendored; its relative `kitguide/APPENDIX.md` links resolve in `runeops/kitguide-data` (`docs/kitguide/APPENDIX.md` @`52a122b`). **Additive only:** never relaxes KG (D-025 already supersedes former rules 5 and 9). On any other conflict, stop and report. **R1**, **R2**, **R3** = Kitguide Lead rulings of 2026-12-01 23:52 CT, 2026-12-02, and 2026-12-02 2:05 AM CT (under Nathan's delegation).
+> Against `docs/KITGUIDE.md` (KG; vendored v0.8 @`64f9637`, adding the later D-015 amendments and closing leftover private-hub lines on v0.8 @`52a122b`), which wins conflicts (D-021). KG's appendix is not vendored; its relative `kitguide/APPENDIX.md` links resolve in `runeops/kitguide-data` (`docs/kitguide/APPENDIX.md` @`64f9637`). **Additive only:** never relaxes KG (D-025 already supersedes former rules 5 and 9). On any other conflict, stop and report. **R1**, **R2**, **R3** = Kitguide Lead rulings of 2026-12-01 23:52 CT, 2026-12-02, and 2026-12-02 2:05 AM CT (under Nathan's delegation).
 
 ## 1. Owns
 
@@ -34,7 +34,7 @@ Public repo `runeops/kitguide-hub`: Worker + D1 (enroll, upload, read, forget, s
 
 ## 4. Process (KG §7)
 
-Integration branch: `build/integration` (Kitguide Lead, 2026-12-02; KG §3 rule 8 names it). Landing is standing (R1 #6): fast-forward only, never force-push, after the SHA-bound `gpt-6-sol` review, the full suite and green CI. Only `main` merges and releases need Nathan. Churn follows Nathan's 2026-12-02 1:49 AM CT low-input rule (no pass cap; stop on High/security findings, hard-rule changes, releases or overspend), which outranks KG D-015.
+Integration branch: `build/integration` (Kitguide Lead, 2026-12-02; KG §3 rule 8 names it). Landing is standing (R1 #6): fast-forward only, never force-push, after the SHA-bound `gpt-6-sol` review, the full suite and green CI. Only `main` merges and releases need Nathan. Churn follows KG D-015 (amended 2026-12-03 12:41 PM CT and 2026-12-04 2:39 AM CT): Fable splits or re-plans at the 3rd review round, and the Lead decides review Highs as long as they are fixed before landing. Stop and ask Nathan only for security findings, a hard-rule change, a release, or over-budget spend.
 
 ## Changes
 
@@ -47,3 +47,4 @@ Integration branch: `build/integration` (Kitguide Lead, 2026-12-02; KG §3 rule 
 - 2026-12-06 (H-08b): rule 19 adds the hub-wide env-var upload freeze `HUB_UPLOAD_FREEZE` (Kitguide Lead rulings 2026-12-06: env-var storage, fail closed; option 2).
 - 2026-12-07 (re-pin, rails; drift check): re-pinned KG v0.8 @`80ca112` to v0.8 @`52a122b` (D-028 stable data-format rule, Coach MCP parked; D-029 one desktop client, no hub web page or browser view). Appendix link pin moved from `fae547a` to `52a122b`. Rule 17 (informational notice plus the OAuth callback, never a data browser) already fits D-029, so no rule here changed.
 - 2026-12-07 (H-12): synthetic `/kit` proof under rule 9. Signed HTTP interactions (Ed25519, 5-minute window) and a caller-only, ephemeral, catalog-only `/kit`, one Discord guild bound to one hub guild by Worker secrets (Lead rulings 2026-12-06 Q1 to Q4; `docs/discord-kit.md`). No rule here changed.
+- 2026-12-07 (re-pin, rails): re-pinned KG v0.8 @`52a122b` to v0.8 @`64f9637` (D-015 amended 2026-12-03 and 2026-12-04; leftover private-hub lines closed). Appendix link pin moved from `52a122b` to `64f9637`. §4 churn now follows amended D-015 (Fable splits or re-plans at the 3rd review round; the Lead decides review Highs as long as they are fixed before landing), replacing the 2026-12-02 low-input rule. No other rule here changed.
