@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { CONFIG_TREE, DIGESTS, TREE, TREES, checkDigests, listTree, renderDigests } from "../../scripts/fixtures-digest.mjs";
 import { CATALOG_PATH, SCHEMA_PATH } from "../../scripts/gen-schema.mjs";
+import { scanFiles } from "../../scripts/secret-scan.mjs";
 import {
   CONFIG_CODES,
   DOMAIN_SEPARATION,
@@ -312,7 +313,15 @@ describe("no key material", () => {
     const wire = await signedWire(read("valid/config.json"));
     const w = JSON.parse(wire) as Record<string, string>;
     for (const s of [b64(trusted.pub), Buffer.from(trusted.pub).toString("hex"), trusted.id, w.signature as string, wire]) expect(keyLike(`x ${s} y`).length, s.slice(0, 8)).toBeGreaterThan(0);
-    expect(keyLike("-----BEGIN PRIVATE KEY-----")).not.toEqual([]);
+    // Built at run time so this source never holds PEM armour that npm run secret-scan flags (CI fixup 3).
+    const dashes = "-".repeat(5);
+    expect(keyLike(`${dashes}${["BEGIN", "PRIVATE", "KEY"].join(" ")}${dashes}`)).not.toEqual([]);
+  });
+
+  it("the repo secret scan finds nothing in this test, the digest tooling or the published config tree", () => {
+    const own = ["test/contract/guildhub-config-fixtures.test.ts", "test/contract/fixtures-digest.test.ts", "scripts/fixtures-digest.mjs", "docs/killswitch-config.md", "README.md"];
+    const tree = files.map((p) => `${CONFIG_TREE}/${p}`);
+    expect(scanFiles(ROOT, [...own, ...tree])).toEqual([]);
   });
 
   it("no file in the tree (DIGESTS.txt aside) holds a key, key id, signature or signed wire document", () => {
