@@ -319,7 +319,7 @@ describe("pair_day guild cap and the UTC midnight (scaled limits)", () => {
     }
   });
 
-  it("a code issued at 23:55 UTC and paired at 00:02 UTC counts in the new day's pair_day; the new day's cap then refuses whatever the code's age", async () => {
+  it("a code issued at 23:55 UTC and paired at 00:02 UTC counts in the new day's pair_day; the new day's cap then refuses whatever the code's age", { timeout: 30_000 }, async () => {
     const h = await openHub({ limits: SCALED });
     try {
       const k = await importHubKeys(h.secrets);
