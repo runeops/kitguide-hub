@@ -1,0 +1,7 @@
+{
+  "name": "kit",
+  "type": 1,
+  "description": "Show what you share with this guild's Kitguide hub. Only you can see the reply.",
+  "contexts": [0],
+  "integration_types": [0]
+}

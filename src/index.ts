@@ -1,5 +1,8 @@
 // Worker entry (H-01; H-04b mounts the signed /v1 routes (H-05b2 adds the upload, H-05c the consent grant and the heartbeat, H-07a the consent revoke, H-07b the forget routes), H-04c the OAuth start routes, H-04d the OAuth callback, H-06a GET /v1/me, H-06b GET /v1/guild/addons). Router, security
-// headers, JSON error shape. /health and /discord/interactions read no env, secrets or clock. A /v1 route gets its
+// headers, JSON error shape. /health reads no env, secrets or clock. H-12: /discord/interactions reads only
+// DISCORD_PUBLIC_KEY and the one real clock to verify (missing or malformed key: 503 hub_not_configured before the
+// body is read), and only a verified /kit builds the hub dependencies, whose kitBinding (KIT_HUB_GUILD_ID +
+// KIT_DISCORD_GUILD_ID) binds the deployment to one Discord guild and one hub guild (discord/kit/kit.ts). A /v1 route gets its
 // dependencies from `deps.hub()`, built only when one is hit: the members binding (and, H-07a, the forget_log binding
 // when present), the one real clock and the one outbound fetch (src/runtime.ts), the keys and the Discord IdP; a
 // missing binding, key or Discord secret answers
@@ -12,7 +15,8 @@
 // H-08b: hubDeps also carries the raw HUB_UPLOAD_FREEZE env var (a plain var, not a binding or secret) for POST
 // /v1/upload only; a missing or invalid value never fails hubDeps, it freezes uploads (src/killswitch/freeze.ts).
 import { handleInteraction } from "../discord/index.ts";
-import type { SignatureVerifier } from "../discord/verify.ts";
+import { parseKitBinding } from "../discord/kit/kit.ts";
+import { discordVerifier, type SignatureVerifier } from "../discord/verify.ts";
 import { CALLBACK_PATH, discordConfig, HttpDiscordIdP, type DiscordConfig, type DiscordIdP } from "./auth/discord.ts";
 import { CLEAR_STATE_COOKIE } from "./auth/oauth-state.ts";
 import { LIMITS, type Limits } from "./auth/rate-limit.ts";
@@ -39,7 +43,13 @@ import type { Clock } from "./time.ts";
 export type { HubDeps } from "./routes/deps.ts";
 
 export interface Deps {
+  /** A fixed interactions verifier (tests). Takes precedence over interactionVerifier. */
   verifier?: SignatureVerifier;
+  /**
+   * H-12: builds the interactions verifier on first use (the Worker: DISCORD_PUBLIC_KEY on the one real clock); null
+   * when the key is missing or malformed. With neither this nor `verifier`, /discord/interactions answers 503.
+   */
+  interactionVerifier?: () => SignatureVerifier | null;
   /** The /v1 routes' dependencies; called only when one of them is hit. */
   hub?: () => Promise<HubDeps>;
 }
@@ -128,7 +138,10 @@ export async function handle(request: Request, deps: Deps = {}): Promise<Respons
   }
   if (pathname === "/discord/interactions") {
     if (request.method !== "POST") return error(405, "method not allowed", { Allow: "POST" });
-    return handleInteraction(request, deps.verifier);
+    // H-12: fail closed before the body is read or any D1 is touched when no public key is configured.
+    const verifier = deps.verifier ?? deps.interactionVerifier?.() ?? null;
+    if (!verifier) return error(503, "hub_not_configured");
+    return handleInteraction(request, verifier, deps.hub);
   }
   const route = Object.hasOwn(ROUTES, pathname) ? ROUTES[pathname] : undefined;
   if (route) {
@@ -160,7 +173,10 @@ export async function hubDeps(env: WorkerEnv | undefined, clock: Clock, makeIdp:
   const keys = await importHubKeys(env);
   const base = { tenant: new Tenant(env.members, clock), clock, keys, idp: () => makeIdp(discordConfig(env)), limits, uploadFreeze: env.HUB_UPLOAD_FREEZE };
   // H-07a: forget_log is passed through when bound; only a route that appends to it requires it (ConfigError there).
-  return env.forget_log ? { ...base, forgetLog: env.forget_log } : base;
+  const withLog: HubDeps = env.forget_log ? { ...base, forgetLog: env.forget_log } : base;
+  // H-12: the /kit binding only when both secrets are well-formed; never a throw (/kit answers not-available).
+  const kitBinding = parseKitBinding(env.KIT_HUB_GUILD_ID, env.KIT_DISCORD_GUILD_ID);
+  return kitBinding ? { ...withLog, kitBinding } : withLog;
 }
 
 /** The Worker's IdP: the only construction of HttpDiscordIdP, on the one outbound fetch (src/runtime.ts). */
@@ -189,7 +205,8 @@ export async function runScheduled(env: Env | undefined, clock: Clock): Promise<
 
 export default {
   /** The runtime env also holds the plain vars (WorkerEnv; H-08b HUB_UPLOAD_FREEZE), which workerHubDeps reads. */
-  fetch: (request: Request, env?: Env): Promise<Response> => handle(request, { hub: () => workerHubDeps(env) }),
+  fetch: (request: Request, env?: Env): Promise<Response> =>
+    handle(request, { hub: () => workerHubDeps(env), interactionVerifier: () => discordVerifier(env?.DISCORD_PUBLIC_KEY, systemClock) }),
   /** H-07c: the cron (wrangler.jsonc triggers.crons). The controller's cron and time are not read: the clock is. */
   scheduled: async (_controller: unknown, env?: Env): Promise<void> => {
     await runScheduled(env, systemClock);

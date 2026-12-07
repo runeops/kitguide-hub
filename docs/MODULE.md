@@ -45,3 +45,4 @@ Integration branch: `build/integration` (Kitguide Lead, 2026-12-02; KG §3 rule 
 - 2026-12-06 (re-pin, rails): §1 records `runeops/kitguide-hub` as a public repo (Lead ruling 2026-12-06).
 - 2026-12-06 (re-pin, rails): re-pinned KG v0.8 @`84c1a57` to v0.8 @`80ca112` (§6 daily-snapshot contract v4→v5; v4 and v3 are read as history). No rule here changed.
 - 2026-12-06 (H-08b): rule 19 adds the hub-wide env-var upload freeze `HUB_UPLOAD_FREEZE` (Kitguide Lead rulings 2026-12-06: env-var storage, fail closed; option 2).
+- 2026-12-07 (H-12): synthetic `/kit` proof under rule 9. Signed HTTP interactions (Ed25519, 5-minute window) and a caller-only, ephemeral, catalog-only `/kit`, one Discord guild bound to one hub guild by Worker secrets (Lead rulings 2026-12-06 Q1 to Q4; `docs/discord-kit.md`). No rule here changed.
