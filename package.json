@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:gate": "vitest run --config vitest.gate.config.ts",
     "secret-scan": "node scripts/secret-scan.mjs",
     "check-bindings": "node scripts/check-bindings.mjs",
     "check-kitguide-pin": "node scripts/check-kitguide-pin.mjs",
