@@ -1,0 +1,8 @@
+{
+  "format": "guildhub-config",
+  "schema_version": 1,
+  "sequence": 8,
+  "issued_at": "2026-12-06T12:00:00Z",
+  "reader_kill_list": [],
+  "upload_freeze": true
+}

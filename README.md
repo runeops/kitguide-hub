@@ -26,7 +26,7 @@ On `build/integration`; `main` still holds only the initial commit. Nothing is d
 
 Scaffold (H-01): the Worker serves `GET /health` and a fail-closed Discord interactions stub.
 
-Formats (H-02): the `guildhub-share` v1 contract lives in `formats/guildhub/v1/`. It holds the field catalog (only `addons.inventory`), a schema generated from it, synthetic fixtures and digests. The App lane vendors it reader-first; see that folder's README. The pure validator in `src/validate/` refuses unknown fields and kinds, the exchange family, free text and canaries, each with a stable reason code. `POST /v1/upload` runs it (H-05b2).
+Formats (H-02): the `guildhub-share` v1 contract lives in `formats/guildhub/v1/`. It holds the field catalog (only `addons.inventory`), a schema generated from it, synthetic fixtures and digests. The App lane vendors it reader-first; see that folder's README. The pure validator in `src/validate/` refuses unknown fields and kinds, the exchange family, free text and canaries, each with a stable reason code. `POST /v1/upload` runs it (H-05b2). The signed narrowing config (`guildhub-config` v1, H-08a) is published as its own tree, `formats/guildhub-config/v1/` (H-08-docs): a README, hand-written closed schemas, unsigned synthetic fixtures and digests, with no key of any kind; the contract is [docs/killswitch-config.md](docs/killswitch-config.md).
 
 D1 (H-03): the member and `forget_log` D1 schemas as numbered, forward-only migrations, the guild-scoped tenant layer (`src/db/tenant.ts`, the only member-D1 query path), the forget manifest, and an insert-only forget log.
 
@@ -62,10 +62,10 @@ npm run check-bindings      # wrangler.jsonc: D1 members + forget_log only, no i
 npm run check-kitguide-pin  # docs/KITGUIDE.md matches docs/KITGUIDE.pin
 npm run check-tokens        # web/tokens.css matches web/TOKENS.sha256
 npm run check-schema        # formats/guildhub/v1/envelope.schema.json is what catalog.json generates
-npm run check-digests       # formats/guildhub/v1/DIGESTS.txt matches every file in that tree
+npm run check-digests       # formats/guildhub/v1/DIGESTS.txt and formats/guildhub-config/v1/DIGESTS.txt each match every file in their tree
 npm run check-forget-manifest  # every member-D1 table and Discord column is in src/forget/manifest.ts (local D1)
 npm run check-bundle-deps   # the Worker's import graph is relative-only; no runtime dependencies (miniflare stays test-only)
 npm run apply-migrations    # apply migrations/ to fresh in-memory local D1s (miniflare)
 ```
 
-After editing `formats/guildhub/v1/` (catalog, fixtures or README), run `npm run gen-schema` and then `npm run gen-digests`.
+After editing `formats/guildhub/v1/` (catalog, fixtures or README), run `npm run gen-schema` and then `npm run gen-digests`. After editing `formats/guildhub-config/v1/` (schemas, fixtures or README), run `npm run gen-digests` only: that tree's schemas are hand-written, never generated. `npm run gen-digests` rewrites the DIGESTS.txt of both trees, formats/guildhub/v1 and formats/guildhub-config/v1.

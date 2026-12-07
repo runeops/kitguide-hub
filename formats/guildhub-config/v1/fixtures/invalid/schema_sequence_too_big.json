@@ -1,0 +1,12 @@
+{
+  "format": "guildhub-config",
+  "schema_version": 1,
+  "sequence": 9007199254740992,
+  "issued_at": "2026-12-06T12:00:00Z",
+  "min_app_version": "1.4.0",
+  "reader_kill_list": [
+    "addons.inventory",
+    "sample.bag_scanner"
+  ],
+  "upload_freeze": false
+}

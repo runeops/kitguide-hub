@@ -61,9 +61,13 @@ made on the received text, not on the parsed value.
 A reader id is lower-case and dotted, at most 64 characters: two or more segments, each a lower-case letter followed by
 lower-case letters, digits, `_` or `-` (for example `addons.inventory`).
 
-`guildhub-config` is its own format inside the guildhub-* family and is not published under `formats/` (the
-`guildhub-share` catalog and its digests are unchanged). The share validator refuses the wire document as
-`wrong_family` (it has no `format` member) and a bare payload as `unknown_format`.
+`guildhub-config` is its own format inside the guildhub-* family. Its published tree is `formats/guildhub-config/v1/`
+(H-08-docs): a README, hand-written closed JSON Schemas for the payload and the wire document, synthetic unsigned
+fixtures with their expected codes, and `DIGESTS.txt`, pinned by `npm run check-digests`. That tree holds no key, key
+id or signature; tests sign its fixtures at run time (`test/contract/guildhub-config-fixtures.test.ts`). It is a sibling
+of `formats/guildhub/v1/`, not part of it: the `guildhub-share` catalog, its generated schema and its digests are
+unchanged. This page and the verifier stay normative; the tree follows them. The share validator refuses the wire
+document as `wrong_family` (it has no `format` member) and a bare payload as `unknown_format`.
 
 ## Verify contract
 

@@ -1,0 +1,7 @@
+Byte-for-byte copies of two files from this repo's own guildhub-share tree, formats/guildhub/v1
+(copied at build/integration 0ee7cf1, H-08-docs):
+  guildhub-share.json  <- formats/guildhub/v1/fixtures/valid/share.json            (a guildhub-share document)
+  addon-checks.json    <- formats/guildhub/v1/fixtures/refuse-family/addon-checks.json  (an exchange-family document;
+                          itself a byte copy of a kitguide-data example, see that folder's SOURCE.txt)
+Never edit these files. test/contract/guildhub-config-fixtures.test.ts checks they still equal their sources.
+Each must be refused by verifyConfig with wrong_family, both as the wire document and when signed as a payload.

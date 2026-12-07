@@ -1,0 +1,122 @@
+{
+  "description": "Expected verifyConfig result for every fixture (paths relative to fixtures/), with lastSequence 0. valid/ and invalid/ files are payloads: sign the UTF-8 bytes of guildhub-config/v1\\0 followed by the exact file bytes with a throwaway Ed25519 key made at test time, wrap them in a wire document, and verify against that key. refuse-family/ files are refused with the listed code both as the wire document itself and when signed as a payload. No key, key id or signature is committed.",
+  "fixtures": {
+    "valid/config.json": {
+      "ok": true
+    },
+    "valid/config_bounds.json": {
+      "ok": true
+    },
+    "valid/config_no_min_app_version.json": {
+      "ok": true
+    },
+    "invalid/malformed_bad_json.json": {
+      "ok": false,
+      "code": "malformed"
+    },
+    "invalid/malformed_bom.json": {
+      "ok": false,
+      "code": "malformed"
+    },
+    "invalid/malformed_duplicate_key.json": {
+      "ok": false,
+      "code": "malformed"
+    },
+    "invalid/schema_issued_at_not_real.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_issued_at_offset.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_kill_list_duplicate.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_kill_list_too_long.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_kill_list_unsorted.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_min_app_version_leading_zero.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_min_app_version_null.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_min_app_version_two_parts.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_min_app_version_zero.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_missing_field.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_reader_id_one_segment.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_reader_id_too_long.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_reader_id_upper_case.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_schema_version.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_sequence_fraction.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_sequence_string.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_sequence_too_big.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_sequence_zero.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_unknown_field.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/schema_upload_freeze_not_boolean.json": {
+      "ok": false,
+      "code": "schema"
+    },
+    "invalid/wrong_family_no_format.json": {
+      "ok": false,
+      "code": "wrong_family"
+    },
+    "invalid/wrong_family_share_format.json": {
+      "ok": false,
+      "code": "wrong_family"
+    },
+    "refuse-family/addon-checks.json": {
+      "ok": false,
+      "code": "wrong_family"
+    },
+    "refuse-family/guildhub-share.json": {
+      "ok": false,
+      "code": "wrong_family"
+    }
+  }
+}
