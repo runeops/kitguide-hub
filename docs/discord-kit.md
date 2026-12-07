@@ -7,7 +7,7 @@ The hub's Discord bot is HTTP interactions only (KITGUIDE D-025; MODULE rule 9):
 1. Any method but `POST`: `405` (`Allow: POST`). `GET /health` is unchanged and reads no env.
 2. `DISCORD_PUBLIC_KEY` missing or not 64 hex characters: `503 hub_not_configured`, before the body is read and before any D1 access.
 3. `X-Signature-Ed25519` or `X-Signature-Timestamp` missing or empty: `401 {"ok":false,"error":"unauthorized"}`.
-4. The body is read through a 16 KiB cap: larger is `413 body_too_large`, before verification.
+4. The body is read through a 16 KiB cap: larger is `413 body_too_large`, before verification. A declared `Content-Length` over the cap is refused before any byte is read; otherwise the body is streamed and the read stops (the stream is cancelled) at the first chunk past the cap, so a body with no or a lying `Content-Length` is never buffered beyond about 16 KiB.
 5. Signature and timestamp, else the same `401`, before the body is parsed:
    * the signature is 128 hex characters (64 bytes), either case;
    * the timestamp is unix seconds, plain decimal ASCII (no sign, no leading zero, at most 12 digits), within 5 minutes (inclusive) either side of the hub's injected clock;

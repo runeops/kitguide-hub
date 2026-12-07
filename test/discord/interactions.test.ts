@@ -4,7 +4,7 @@
 // /kit, else 501. The hub dependencies are built only for a verified /kit. Everything is synthetic and made at run
 // time: a throwaway key pair, fakeSnowflake ids. The global fetch is stubbed and must stay uncalled; nothing logs.
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { handleInteraction, INTERACTION_BODY_LIMIT } from "../../discord/index.ts";
+import { handleInteraction, INTERACTION_BODY_LIMIT, readCappedBody } from "../../discord/index.ts";
 import { discordVerifier, rejectAll, type SignatureVerifier } from "../../discord/verify.ts";
 import worker, { handle, type Deps } from "../../src/index.ts";
 import type { HubDeps } from "../../src/routes/deps.ts";
@@ -151,6 +151,60 @@ describe("the body cap", () => {
     headers.set("Content-Length", String(INTERACTION_BODY_LIMIT + 1));
     const lying = new Request(INTERACTIONS, { method: "POST", headers, body: '{"type":1}' });
     expect((await handle(lying, deps())).status).toBe(413);
+  });
+
+  // A streamed body with no Content-Length: count the bytes the endpoint pulls from the source. The read must stop
+  // near the cap (one chunk past it at most, plus the stream's small read-ahead), never buffer the whole 1 MiB.
+  const CHUNK = 1024;
+  const SOURCE_BYTES = 1024 * 1024;
+  const streamed = (headers: Headers) => {
+    const state = { pulled: 0, cancelled: false };
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (state.pulled >= SOURCE_BYTES) return c.close();
+        state.pulled += CHUNK;
+        c.enqueue(new Uint8Array(CHUNK).fill(0x20));
+      },
+      cancel() {
+        state.cancelled = true;
+      },
+    }, { highWaterMark: 0 });
+    headers.delete("Content-Length");
+    const req = new Request(INTERACTIONS, { method: "POST", headers, body, duplex: "half" } as RequestInit);
+    expect(req.headers.get("Content-Length")).toBeNull();
+    return { req, state };
+  };
+
+  it("a streamed body with no Content-Length is 413 after reading only about 16 KiB, before the verifier", async () => {
+    const signed = await signedInteraction(app, '{"type":1}', NOW);
+    const { req, state } = streamed(new Headers(signed.headers));
+    const verify = vi.fn(() => Promise.resolve(true));
+    const res = await handle(req, { verifier: { verify }, hub: hubSpy });
+    expect(res.status).toBe(413);
+    expect(await res.text()).toBe('{"ok":false,"error":"body_too_large"}');
+    expect(state.pulled).toBeGreaterThan(INTERACTION_BODY_LIMIT);
+    expect(state.pulled).toBeLessThanOrEqual(INTERACTION_BODY_LIMIT + 4 * CHUNK);
+    expect(state.cancelled).toBe(true);
+    expect(verify).not.toHaveBeenCalled();
+    expect(hubSpy).not.toHaveBeenCalled();
+  });
+
+  it("readCappedBody streams a body under the cap whole (no Content-Length), and an exactly-at-cap one", async () => {
+    const parts = ['{"type":1,', '"pad":"', "y".repeat(100), '"}'];
+    const text = parts.join("");
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const p of parts) c.enqueue(new TextEncoder().encode(p));
+        c.close();
+      },
+    });
+    const req = new Request(INTERACTIONS, { method: "POST", body, duplex: "half" } as RequestInit);
+    expect(new TextDecoder().decode(await readCappedBody(req, INTERACTION_BODY_LIMIT))).toBe(text);
+    const at = new Request(INTERACTIONS, { method: "POST", body: new Uint8Array(64) });
+    expect((await readCappedBody(at, 64)).byteLength).toBe(64);
+    const over = new Request(INTERACTIONS, { method: "POST", body: new Uint8Array(65) });
+    await expect(readCappedBody(over, 64)).rejects.toMatchObject({ status: 413, code: "body_too_large" });
+    expect((await readCappedBody(new Request(INTERACTIONS, { method: "POST" }), 64)).byteLength).toBe(0);
   });
 });
 
