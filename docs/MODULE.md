@@ -1,6 +1,6 @@
 # Hub MODULE.md
 
-> Against `docs/KITGUIDE.md` (KG; vendored v0.8 @`80ca112`, the §6 daily-snapshot v5 pin of the guild-name-scrubbed v0.8 @`84c1a57`), which wins conflicts (D-021). KG's appendix is not vendored; its relative `kitguide/APPENDIX.md` links resolve in `runeops/kitguide-data` (`docs/kitguide/APPENDIX.md` @`fae547a`). **Additive only:** never relaxes KG (D-025 already supersedes former rules 5 and 9). On any other conflict, stop and report. **R1**, **R2**, **R3** = Kitguide Lead rulings of 2026-12-01 23:52 CT, 2026-12-02, and 2026-12-02 2:05 AM CT (under Nathan's delegation).
+> Against `docs/KITGUIDE.md` (KG; vendored v0.8 @`52a122b`, adding D-028 and D-029 to the v5-pinned v0.8 @`80ca112`), which wins conflicts (D-021). KG's appendix is not vendored; its relative `kitguide/APPENDIX.md` links resolve in `runeops/kitguide-data` (`docs/kitguide/APPENDIX.md` @`52a122b`). **Additive only:** never relaxes KG (D-025 already supersedes former rules 5 and 9). On any other conflict, stop and report. **R1**, **R2**, **R3** = Kitguide Lead rulings of 2026-12-01 23:52 CT, 2026-12-02, and 2026-12-02 2:05 AM CT (under Nathan's delegation).
 
 ## 1. Owns
 
@@ -45,3 +45,4 @@ Integration branch: `build/integration` (Kitguide Lead, 2026-12-02; KG §3 rule 
 - 2026-12-06 (re-pin, rails): §1 records `runeops/kitguide-hub` as a public repo (Lead ruling 2026-12-06).
 - 2026-12-06 (re-pin, rails): re-pinned KG v0.8 @`84c1a57` to v0.8 @`80ca112` (§6 daily-snapshot contract v4→v5; v4 and v3 are read as history). No rule here changed.
 - 2026-12-06 (H-08b): rule 19 adds the hub-wide env-var upload freeze `HUB_UPLOAD_FREEZE` (Kitguide Lead rulings 2026-12-06: env-var storage, fail closed; option 2).
+- 2026-12-07 (re-pin, rails; drift check): re-pinned KG v0.8 @`80ca112` to v0.8 @`52a122b` (D-028 stable data-format rule, Coach MCP parked; D-029 one desktop client, no hub web page or browser view). Appendix link pin moved from `fae547a` to `52a122b`. Rule 17 (informational notice plus the OAuth callback, never a data browser) already fits D-029, so no rule here changed.

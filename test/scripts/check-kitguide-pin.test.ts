@@ -38,8 +38,8 @@ const BAD: Array<[string, string, string]> = [
 describe("check-kitguide-pin", () => {
   it("the repo copy matches its pin and the agreed source digest", () => {
     expect(checkPin(DOC, PIN)).toEqual([]);
-    expect(PIN).toContain("sha256=471cd1ca61eb2da58eca65afa2b9e0a3584547049e86eaa3832b6a03ade4ace2");
-    expect(PIN).toContain("sha=80ca1123c033838db9211d881a38ef07ae6dd8ca");
+    expect(PIN).toContain("sha256=69df769af2037f3f7055cc4e47f9f6c0c5231d20cc9ec1172548c04f17a0af9a");
+    expect(PIN).toContain("sha=52a122b86dac4eab0ef052d3cbd40e5f7b841418");
     expect(runScript("check-kitguide-pin.mjs").code).toBe(0);
   });
 
