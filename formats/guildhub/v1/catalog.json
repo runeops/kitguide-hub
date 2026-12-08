@@ -9,7 +9,8 @@
   "vocab": {
     "audience": {
       "hub": "Read by the hub to check and route the upload. Never shown to other members.",
-      "guild": "Shown to members of the uploader's guild who can see this section."
+      "guild": "Shown to members of the uploader's guild who can see this section.",
+      "self": "Shown only to the member it belongs to, on their own reads. Never shown to other members."
     },
     "retention": {
       "request_only": "Used while the upload is checked. Not stored.",
@@ -235,6 +236,101 @@
           "example": "interface_not_recognized",
           "group": "addons.inventory",
           "audience": "guild",
+          "retention": "latest_only_30d"
+        }
+      ]
+    },
+    {
+      "kind": "core.confirmation",
+      "section_version": 1,
+      "consent_group": "core.confirmation",
+      "label": "The member's own confirmation of one published core revision: observed in game, or still pending, read from the in-game exporter's SavedVariables (D-022). Self-only: never shown to other members.",
+      "audience": "self",
+      "retention": "latest_only_30d",
+      "fields": [
+        {
+          "path": "sections[].kind",
+          "type": "string",
+          "const": "core.confirmation",
+          "label": "Section kind: core revision confirmation.",
+          "example": "core.confirmation",
+          "group": "core.confirmation",
+          "audience": "self",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].section_version",
+          "type": "integer",
+          "const": 1,
+          "label": "Version of this section's shape. Any other value is refused.",
+          "example": 1,
+          "group": "core.confirmation",
+          "audience": "self",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].consent_group",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}(\\.[a-z][a-z0-9_]{0,31}){0,3}$",
+          "max_length": 131,
+          "ids": ["core.confirmation"],
+          "label": "The consent the member gave for this section.",
+          "example": "core.confirmation",
+          "group": "core.confirmation",
+          "audience": "self",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].observed_at",
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+          "max_length": 30,
+          "label": "When the app read the exporter's SavedVariables (RFC 3339, UTC, ending in Z).",
+          "example": "2026-12-15T23:09:30Z",
+          "group": "core.confirmation",
+          "audience": "self",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].source",
+          "type": "string",
+          "enum": ["saved_variables"],
+          "label": "Where the values came from: the in-game exporter's SavedVariables, read by the app.",
+          "example": "saved_variables",
+          "group": "core.confirmation",
+          "audience": "self",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].confidence",
+          "type": "string",
+          "enum": ["verified", "likely", "unverified"],
+          "label": "How sure the app is about this section.",
+          "example": "verified",
+          "group": "core.confirmation",
+          "audience": "self",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].core_revision",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999,
+          "label": "The published core revision this result is about (1 is core 1).",
+          "example": 1,
+          "group": "core.confirmation",
+          "audience": "self",
+          "retention": "latest_only_30d"
+        },
+        {
+          "path": "sections[].result",
+          "type": "string",
+          "enum": ["observed", "pending"],
+          "label": "observed only when fresh, supported exporter evidence shows the revision ran in game; otherwise pending.",
+          "example": "observed",
+          "group": "core.confirmation",
+          "audience": "self",
           "retention": "latest_only_30d"
         }
       ]

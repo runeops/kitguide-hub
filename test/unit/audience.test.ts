@@ -1,5 +1,5 @@
 // H-06b: the guild addon matrix's audience rule (src/routes/read.ts audienceVisible, visibleCatalog; MODULE rule 11
-// "audience-limited sections never leave their audience"). Catalog v1 has only "guild" and "hub" audiences, so the
+// "audience-limited sections never leave their audience"). Catalog v1 has only "guild", "hub" and "self" audiences, so the
 // officers rule is pinned here on a test catalog built from v1 at run time (formats/guildhub/v1/catalog.json is not
 // changed): an officers-audience section, an officers-audience field, a hub field and a hidden parent field.
 import { describe, expect, it } from "vitest";
@@ -42,6 +42,11 @@ const row = (kind: string) => ({
   body: JSON.stringify({ kind, section_version: 1, consent_group: kind, observed_at: new Date(T - 60_000).toISOString(), source: "addon_files", confidence: "verified", entries: [ENTRY] }),
 });
 
+const core = {
+  ...row("core.confirmation"),
+  body: JSON.stringify({ kind: "core.confirmation", section_version: 1, consent_group: "core.confirmation", observed_at: new Date(T - 60_000).toISOString(), source: "saved_variables", confidence: "verified", core_revision: 3, result: "observed" }),
+};
+
 describe("audienceVisible", () => {
   it.each<[string, readonly boolean[]]>([
     ["guild", [true, true, true]],
@@ -63,10 +68,11 @@ describe("audienceVisible", () => {
     expect(ROLES.map((r) => audienceVisible("self", r))).toEqual([false, false, false]);
   });
 
-  it("catalog v1 uses only the audiences its vocab names (hub and guild), so its sections are all guild-visible", () => {
+  it("catalog v1 uses exactly the audiences its vocab names (hub, guild, self): addons.inventory is guild, core.confirmation is self", () => {
     const used = new Set([...CATALOG.envelope, ...CATALOG.sections.flatMap((s) => [s, ...s.fields])].map((x) => x.audience));
     expect([...used].sort()).toEqual(Object.keys(CATALOG.vocab.audience).sort());
-    expect(CATALOG.sections.map((s) => [s.kind, s.audience])).toEqual([["addons.inventory", "guild"]]);
+    expect(Object.keys(CATALOG.vocab.audience)).toEqual(["hub", "guild", "self"]);
+    expect(CATALOG.sections.map((s) => [s.kind, s.audience])).toEqual([["addons.inventory", "guild"], ["core.confirmation", "self"]]);
   });
 });
 
@@ -124,6 +130,20 @@ describe("matrixKinds: the matrix's kind list comes from the catalog audience on
       expect([matrixKinds(role), matrixKinds(role, structuredClone(CATALOG))], role).toEqual([["addons.inventory"], ["addons.inventory"]]);
       expect(matrixKinds(role), role).toEqual([...visibleCatalog(CATALOG, role).sections.keys()]);
     }
+  });
+
+  it("R1: a section whose audience is outside the vocab (\"public\") or is \"hub\" is in no role's matrixKinds or visibleCatalog", () => {
+    const odd: Catalog = { ...structuredClone(CATALOG), sections: [sectionLike("addons.public", "public", () => "guild"), sectionLike("addons.hub", "hub", () => "guild")] };
+    for (const role of ROLES) expect([role, matrixKinds(role, odd), [...visibleCatalog(odd, role).sections.keys()]]).toEqual([role, [], []]);
+  });
+
+  it("R2: the real catalog's core.confirmation (audience self) is in no role's matrixKinds or visibleCatalog; FULL_VIEW (own /kit, own GET /v1/me) holds it", () => {
+    for (const role of ROLES) {
+      expect([matrixKinds(role).includes("core.confirmation"), visibleCatalog(CATALOG, role).sections.has("core.confirmation")], role).toEqual([false, false]);
+      expect(serveSection(core, T, visibleCatalog(CATALOG, role)), role).toMatchObject({ audience: null, data: null, unknown_reason: "not_in_catalog" });
+    }
+    expect(FULL_VIEW.sections.get("core.confirmation")?.audience).toBe("self");
+    expect(serveSection(core, T, FULL_VIEW)).toMatchObject({ kind: "core.confirmation", audience: "self", data: { core_revision: 3, result: "observed" } });
   });
 
   it("the matrix read and its query name no section kind and no named kind set", () => {

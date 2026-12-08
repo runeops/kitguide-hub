@@ -88,6 +88,23 @@ const NA_BODY = JSON.stringify({ type: 4, data: { content: NOT_AVAILABLE, flags:
 const observedLine = (p: Person, age: string, band = "fresh") =>
   `addons.inventory: observed (source addon_files, confidence verified, observed ${String(p.observed)}, age ${age}, ${band})`;
 
+const HEAD = "Your Kitguide sharing (only you can see this):";
+const CORE = "core.confirmation";
+const NOTHING_LIVE = "pending (nothing shared live: not shared, sharing turned off, or expired)";
+/** The core line of a caller with no live core.confirmation (F1). */
+const NO_CORE = `core: ${NOTHING_LIVE}`;
+const CORE_OBSERVED_MS = T0 - 90_000;
+
+/** Store a core.confirmation row as an accepted upload leaves it (consent first); `fields` override the stored body. */
+async function storeCore(guildId: string, memberId: string, fields: Record<string, unknown> = {}, sectionVersion = 1): Promise<void> {
+  const ctx = { guildId, memberId };
+  await hub.tenant.query(ctx, "consentGrant", { consent_group: CORE, audience: "self", catalog_version: 1, section_version: sectionVersion, granted_at: hub.now });
+  const body = JSON.stringify({ kind: CORE, section_version: sectionVersion, consent_group: CORE, observed_at: new Date(CORE_OBSERVED_MS).toISOString(), source: "saved_variables", confidence: "verified", core_revision: 7, result: "observed", ...fields });
+  await hub.tenant.query(ctx, "sectionUpsert", { kind: CORE, observed_at: CORE_OBSERVED_MS, expires_at: hub.now + RETENTION_MS, content_hash: await sha256(utf8Bytes(body)), body, consent_group: CORE, catalog_version: 1, section_version: sectionVersion });
+}
+const coreRows = (guildId: string, memberId: string) =>
+  hub.count("SELECT (SELECT count(*) FROM section WHERE guild_id = ?1 AND member_id = ?2 AND kind = 'core.confirmation') + (SELECT count(*) FROM consent WHERE guild_id = ?1 AND member_id = ?2 AND consent_group = 'core.confirmation') AS n", guildId, memberId);
+
 let logSpies: MockInstance[] = [];
 
 beforeAll(async () => {
@@ -166,7 +183,7 @@ describe("/kit: an observed reply", () => {
     expect(Object.keys(r.data).sort()).toEqual(["allowed_mentions", "content", "flags"]);
     expect(r.data.flags).toBe(64);
     expect(r.data.allowed_mentions).toEqual({ parse: [] });
-    expect(r.data.content).toBe(`Your Kitguide sharing (only you can see this):\n${observedLine(p, "1m")}`);
+    expect(r.data.content).toBe(`${HEAD}\n${observedLine(p, "1m")}\n${NO_CORE}`);
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(res.headers.get("Content-Type")).toBe("application/json");
   });
@@ -197,7 +214,7 @@ describe("/kit: an observed reply", () => {
 });
 
 describe("/kit: pending replies", () => {
-  const PENDING = "Your Kitguide sharing (only you can see this):\naddons.inventory: pending (nothing shared live: not shared, sharing turned off, or expired)";
+  const PENDING = `${HEAD}\naddons.inventory: ${NOTHING_LIVE}\n${NO_CORE}`;
 
   it.each(["a never shared", "a revoked", "a expired"])("%s: pending with a reason, no 0 and no old data", async (label) => {
     const p = P(label);
@@ -218,7 +235,7 @@ describe("/kit: pending replies", () => {
     await storeMarkedSection(hub, A, member.memberId, "kit-unreadable-mark");
     await hub.raw("UPDATE section SET body = ? WHERE guild_id = ? AND member_id = ?", '{"kind":"addons.inventory"}', A, member.memberId);
     const r = await reply(await kit({ userId }));
-    expect(r.data.content).toBe("Your Kitguide sharing (only you can see this):\naddons.inventory: pending (unknown: unreadable)");
+    expect(r.data.content).toBe(`${HEAD}\naddons.inventory: pending (unknown: unreadable)\n${NO_CORE}`);
     expect(r.data.content).not.toMatch(/\b0\b|age|observed /);
   });
 
@@ -237,7 +254,7 @@ describe("/kit: pending replies", () => {
     const res = await kit({ userId });
     const s = await surface(res);
     const r = await reply(res);
-    expect(r.data.content).toBe("Your Kitguide sharing (only you can see this):\naddons.inventory: pending (unknown: not_in_catalog)");
+    expect(r.data.content).toBe(`${HEAD}\naddons.inventory: pending (unknown: not_in_catalog)\n${NO_CORE}`);
     expect(s).not.toContain("kit-old-catalog-mark");
     expect(s).not.toContain(new Date(hub.now - 60_000).toISOString());
   });
@@ -308,19 +325,21 @@ describe("/kit: one not-available reply, byte-identical, nothing of any guild", 
     const a = P("a both");
     const b = P("b both");
     expect(a.userId).toBe(b.userId);
+    await storeCore(B, b.member.memberId);
     const r = await reply(await kit(a));
-    expect(r.data.content).toBe(`Your Kitguide sharing (only you can see this):\n${observedLine(a, "1m")}`);
+    expect(r.data.content).toBe(`${HEAD}\n${observedLine(a, "1m")}\n${NO_CORE}`);
     expect(r.data.content).not.toContain(String(b.observed));
     K.bind(B, DG);
     const rb = await reply(await kit(b));
     expect(rb.data.content).toContain(String(b.observed));
     expect(rb.data.content).not.toContain(String(a.observed));
+    expect(rb.data.content.endsWith("\ncore: Core 7 observed (source saved_variables, confidence verified, observed 2027-01-15T07:58:30.000Z, age 1m, fresh)")).toBe(true);
   });
 
   it.each(["a owner", "a officer"])("%s sees only their own section, never another member's", async (label) => {
     const me = P(label);
     const r = await reply(await kit(me));
-    expect(r.data.content).toBe(`Your Kitguide sharing (only you can see this):\n${observedLine(me, "1m")}`);
+    expect(r.data.content).toBe(`${HEAD}\n${observedLine(me, "1m")}\n${NO_CORE}`);
     for (const other of people.values()) if (other !== me && other.observed) expect(r.data.content, other.label).not.toContain(other.observed);
   });
 });
@@ -330,7 +349,7 @@ describe("/kit: freezes and forget", () => {
     K.bind(F, DG);
     const p = P("f member");
     const r = await reply(await kit(p));
-    expect(r.data.content).toBe(`Your Kitguide sharing (only you can see this):\n${observedLine(p, "1m")}`);
+    expect(r.data.content).toBe(`${HEAD}\n${observedLine(p, "1m")}\n${NO_CORE}`);
   });
 
   it("HUB_UPLOAD_FREEZE on, off and missing change nothing about /kit, and /kit changes no flag", async () => {
@@ -347,8 +366,10 @@ describe("/kit: freezes and forget", () => {
   for (const how of ["self-forget", "officer removal"] as const) {
     it(`${how}: the next /kit equals the never-enrolled reply, nothing forgotten appears, the forget verifier finds nothing`, async () => {
       const p = await person(`a ${how}`, A);
+      await storeCore(A, p.member.memberId);
       const before = await reply(await kit(p));
       expect(before.data.content).toContain(String(p.observed));
+      expect(before.data.content).toContain("\ncore: Core 7 observed (");
       const res = how === "self-forget"
         ? await hub.signed(p.member.device, A, "POST", "/v1/me/forget", {})
         : await hub.signed(P("a owner").member.device, A, "POST", "/v1/admin/members/remove", { member_id: p.member.memberId });
@@ -359,8 +380,86 @@ describe("/kit: freezes and forget", () => {
       expect(after.body).toBe(NA_BODY);
       expect(after.body).not.toContain(String(p.observed));
       expect(await verifyMemberForgotten(hub.d1.members, { guildId: A, memberId: p.member.memberId })).toEqual({ ok: true, findings: [] });
+      expect(await coreRows(A, p.member.memberId)).toBe(0);
     });
   }
+});
+
+describe("/kit: the core line (F1, D-022), one line after the other kinds", () => {
+  const stamp = new Date(CORE_OBSERVED_MS).toISOString();
+  const detail = `(source saved_variables, confidence verified, observed ${stamp}, age 1m, fresh)`;
+  /** A fresh linked member of A holding only a core.confirmation row stored with `fields` (and section version `sv`). */
+  async function coreOnly(fields: Record<string, unknown>, sv = 1): Promise<string> {
+    const member = await addMember(hub, A);
+    const userId = fakeSnowflake();
+    await linkLogin(hub, A, member.memberId, userId);
+    await storeCore(A, member.memberId, fields, sv);
+    return (await reply(await kit({ userId }))).data.content;
+  }
+
+  it.each<[string, Record<string, unknown>, number, string]>([
+    ["result observed", {}, 1, `core: Core 7 observed ${detail}`],
+    ["result pending", { result: "pending" }, 1, `core: Core 7 pending ${detail}`],
+    ["revision 9999, confidence likely", { core_revision: 9999, confidence: "likely" }, 1, `core: Core 9999 observed ${detail.replace("verified", "likely")}`],
+    ["a stored copy at another section version", {}, 2, "core: pending (unknown: not_in_catalog)"],
+    ["result missing", { result: undefined }, 1, "core: pending (unknown: unreadable)"],
+    ["result not in the enum", { result: "ran" }, 1, "core: pending (unknown: unreadable)"],
+    ["result in another case", { result: "OBSERVED" }, 1, "core: pending (unknown: unreadable)"],
+    ["result of the wrong type", { result: true }, 1, "core: pending (unknown: unreadable)"],
+    ["revision missing", { core_revision: undefined }, 1, "core: pending (unknown: unreadable)"],
+    ["revision zero", { core_revision: 0 }, 1, "core: pending (unknown: unreadable)"],
+    ["revision as a string", { core_revision: "7" }, 1, "core: pending (unknown: unreadable)"],
+    ["revision 10000, above the catalog maximum", { core_revision: 10000 }, 1, "core: pending (unknown: unreadable)"],
+    ["revision negative", { core_revision: -1 }, 1, "core: pending (unknown: unreadable)"],
+    ["source not in the catalog enum", { source: "addon_files" }, 1, "core: pending (unknown: unreadable)"],
+    ["confidence not in the catalog enum", { confidence: "certain" }, 1, "core: pending (unknown: unreadable)"],
+    ["no observed_at", { observed_at: undefined }, 1, "core: pending (unknown: unreadable)"],
+  ])("%s", async (_n, fields, sv, want) => {
+    expect(await coreOnly(fields, sv)).toBe(`${HEAD}\naddons.inventory: ${NOTHING_LIVE}\n${want}`);
+  });
+
+  it("a stale observed result keeps its word and shows the stale band (Lead 6a: shown, not reinterpreted)", async () => {
+    const member = await addMember(hub, A);
+    const userId = fakeSnowflake();
+    await linkLogin(hub, A, member.memberId, userId);
+    await storeCore(A, member.memberId);
+    await hub.raw("UPDATE section SET received_at = ?, refreshed_at = ?, expires_at = ? WHERE guild_id = ? AND member_id = ?", hub.now - 8 * DAY, hub.now - 8 * DAY, hub.now + DAY, A, member.memberId);
+    expect((await reply(await kit({ userId }))).data.content).toContain(`\ncore: Core 7 observed (source saved_variables, confidence verified, observed ${stamp}, age 1m, stale)`);
+  });
+
+  it("with an addons.inventory section too: the addons line is unchanged and the core line comes last, exactly once", async () => {
+    const p = await person("a core and addons", A);
+    await storeCore(A, p.member.memberId, { result: "pending", core_revision: 2 });
+    const content = (await reply(await kit(p))).data.content;
+    expect(content).toBe(`${HEAD}\n${observedLine(p, "1m")}\ncore: Core 2 pending ${detail}`);
+    expect(content.match(/^core:/gm)).toHaveLength(1);
+    expect(content).not.toContain(CORE);
+  });
+
+  it("R2 (audience self): the owner of the row sees the core line; another member of the same guild never does", async () => {
+    const owner = await addMember(hub, A);
+    const other = await addMember(hub, A);
+    const [ownerId, otherId] = [fakeSnowflake(), fakeSnowflake()];
+    await linkLogin(hub, A, owner.memberId, ownerId);
+    await linkLogin(hub, A, other.memberId, otherId);
+    await storeCore(A, owner.memberId, { core_revision: 4321 });
+    expect((await reply(await kit({ userId: ownerId }))).data.content).toBe(`${HEAD}\naddons.inventory: ${NOTHING_LIVE}\ncore: Core 4321 observed ${detail}`);
+    const seen = (await reply(await kit({ userId: otherId }))).data.content;
+    expect(seen).toBe(`${HEAD}\naddons.inventory: ${NOTHING_LIVE}\n${NO_CORE}`);
+    expect(seen).not.toContain("4321");
+  });
+
+  it("additive (Lead 5a*): the trunk valid/share.json, granted and uploaded through the routes, is stored at catalog_version 1 and served observed", async () => {
+    const p = await person("a trunk share", A, { section: false });
+    const at = new Date(hub.now - 60_000).toISOString();
+    const doc = JSON.parse(readFileSync(join(ROOT, "formats/guildhub/v1/fixtures/valid/share.json"), "utf8")) as { generated_at: string; sections: { observed_at: string }[] };
+    doc.generated_at = at;
+    for (const s of doc.sections) s.observed_at = at;
+    expect((await hub.signed(p.member.device, A, "POST", "/v1/consent/grant", { consent_group: "addons.inventory", catalog_version: 1, section_version: 1 })).status).toBe(200);
+    expect((await hub.signed(p.member.device, A, "POST", "/v1/upload", doc)).status).toBe(200);
+    expect(await hub.count("SELECT count(*) AS n FROM section WHERE guild_id = ? AND member_id = ? AND catalog_version = 1", A, p.member.memberId)).toBe(1);
+    expect((await reply(await kit(p))).data.content).toBe(`${HEAD}\n${observedLine({ ...p, observed: at }, "1m")}\n${NO_CORE}`);
+  });
 });
 
 describe("/kit: reads only, through the three allowlisted statements", () => {

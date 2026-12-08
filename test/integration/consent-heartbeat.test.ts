@@ -88,9 +88,9 @@ describe("mounting and the catalog's consent groups", () => {
     expect(AUDIT_ACTIONS).toContain("consent_grant");
   });
 
-  it("catalog v1 has one consent group, addons.inventory, at section version 1 for audience guild", () => {
+  it("catalog v1 has two consent groups, addons.inventory and core.confirmation, at section version 1, for audiences guild and self", () => {
     expect(CATALOG.catalog_version).toBe(1);
-    expect([...CONSENT_GROUPS]).toEqual([[KIND, { sectionVersion: 1, audience: "guild" }]]);
+    expect([...CONSENT_GROUPS]).toEqual([[KIND, { sectionVersion: 1, audience: "guild" }], ["core.confirmation", { sectionVersion: 1, audience: "self" }]]);
   });
 
   it("consentGroups fails closed on a catalog a consent row cannot hold (two section versions or audiences in one group, or an audience no row holds)", () => {
@@ -120,6 +120,17 @@ describe("POST /v1/consent/grant", () => {
     expect(await hub.count("SELECT count(*) AS n FROM audit WHERE guild_id = ?", g.guildId)).toBe(1);
     const nonces = (await hub.d1.members.prepare("SELECT member_id, action, created_at FROM request_nonce WHERE guild_id = ?").bind(g.guildId).all()).results;
     expect(nonces).toEqual([{ member_id: m.memberId, action: "consent_grant", created_at: hub.now }]);
+  });
+
+  it("core.confirmation: the grant returns and stores the catalog's audience self, beside addons.inventory's guild; a re-grant keeps self", async () => {
+    const g = await seedGuild(hub);
+    const m = await member(g);
+    const core = body({ consent_group: "core.confirmation" });
+    expect(await out(await grant(m, g, core))).toEqual([200, { ok: true, consent_group: "core.confirmation", audience: "self", catalog_version: 1, section_version: 1, granted_at: hub.now }]);
+    expect(await out(await grant(m, g))).toEqual(granted());
+    hub.now += 1;
+    expect((await grant(m, g, core)).status).toBe(200);
+    expect((await consents(g.guildId, m.memberId)).map((c) => [c.consent_group, c.audience, c.revoked_at])).toEqual([[KIND, "guild", null], ["core.confirmation", "self", null]]);
   });
 
   it("grant then upload: with no seeded consent row the upload is refused before the grant and stored after it", async () => {

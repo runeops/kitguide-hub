@@ -232,7 +232,8 @@ describe("every H-02 refusal fires at the route (fixture files sent byte for byt
   const files = ["invalid", "canary", "refuse-family"].flatMap((dir) => readdirSync(join(FIX, dir)).filter((f) => f.endsWith(".json")).map((f) => `${dir}/${f}`));
 
   it("covers every refusal fixture in EXPECTED.json", () => {
-    expect([...files].sort()).toEqual(Object.keys(EXPECTED).filter((k) => k !== "valid/share.json").sort());
+    expect([...files].sort()).toEqual(Object.keys(EXPECTED).filter((k) => !k.startsWith("valid/")).sort());
+    expect(files.filter((f) => f.includes("_core_"))).toHaveLength(4);
     expect(files.filter((f) => f.startsWith("refuse-family/"))).toHaveLength(4);
     expect(files.filter((f) => f.startsWith("canary/")).length).toBeGreaterThan(20);
   });
@@ -315,6 +316,22 @@ describe("consent and throttle (decided inside commitUpload's batch)", () => {
       expect([name, ...(await out(await up(m, g, share())))]).toEqual([name, ...fail(403, "consent_required")]);
       expect([name, await footprint(g.guildId)]).toEqual([name, before]);
     }
+  });
+
+  it("F1 core.confirmation: without its own consent the whole upload (addons.inventory with it) is 403 consent_required, nothing written; with it both are stored", async () => {
+    const g = await seedGuild(hub);
+    const m = await member(g);
+    const doc = JSON.parse(readFileSync(join(FIX, "valid/core_observed.json"), "utf8")) as { generated_at: string; sections: { kind: string; observed_at: string }[] };
+    doc.generated_at = stampAt(hub.now);
+    for (const s of doc.sections) s.observed_at = doc.generated_at;
+    const before = await footprint(g.guildId);
+    expect(await out(await up(m, g, doc))).toEqual(fail(403, "consent_required"));
+    expect(await footprint(g.guildId)).toEqual(before);
+    await hub.tenant.query({ guildId: g.guildId, memberId: m.memberId }, "consentGrant", { consent_group: "core.confirmation", audience: "self", catalog_version: 1, section_version: 1, granted_at: hub.now });
+    const at = hub.now;
+    expect(await out(await up(m, g, doc))).toEqual([200, { ok: true, received_at: at, sections: ["addons.inventory", "core.confirmation"].map((kind) => ({ kind, result: "stored", expires_at: at + RETENTION_MS })) }]);
+    const rows = (await sectionRows(g.guildId, m.memberId)).map((r) => [r.kind, r.consent_group, r.catalog_version, JSON.parse(r.body) as unknown]);
+    expect(rows.sort()).toEqual([["addons.inventory", "addons.inventory", 1, doc.sections[0]], ["core.confirmation", "core.confirmation", 1, doc.sections[1]]]);
   });
 
   it("429 upload_throttled with Retry-After = the seconds left (an integer, >= 1); nothing written; exactly 15 minutes admits", async () => {

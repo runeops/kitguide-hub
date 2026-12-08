@@ -2,7 +2,7 @@
 
 The `guildhub-*` contract. This folder in `runeops/kitguide-hub` is the source of truth (KITGUIDE §6; hub MODULE rules 1-4). Other lanes vendor it: they copy it and never edit it.
 
-A share document carries only the fields listed in `catalog.json`, the published field catalog (the allowlist). v1 has one section kind, `addons.inventory`: the addon matrix, built from addon files only (D-013).
+A share document carries only the fields listed in `catalog.json`, the published field catalog (the allowlist). v1 has two section kinds: `addons.inventory`, the addon matrix, built from addon files only (D-013), and `core.confirmation`, the member's own confirmation of a published core revision (F1, D-022; see below).
 
 ## Files
 
@@ -10,8 +10,8 @@ A share document carries only the fields listed in `catalog.json`, the published
 |---|---|
 | `catalog.json` | The field catalog. Each field has a path, type, bounds/pattern/enum, label, example, group (consent group), audience and retention. Hand-edited. |
 | `envelope.schema.json` | JSON Schema 2020-12, generated from the catalog by `npm run gen-schema` (`additionalProperties: false` on every object). Never hand-edit it; `npm run check-schema` fails if it differs from the catalog. |
-| `fixtures/valid/` | One synthetic document that passes. |
-| `fixtures/invalid/` | One synthetic document per reason code, named `<code>.json`, plus named variants `<code>_<variant>.json` that fail with exactly that code (`pattern_mismatch_digit_family.json`: a family key with no letter). |
+| `fixtures/valid/` | Synthetic documents that pass: `share.json` (addons.inventory only), `core_observed.json` (addons.inventory and core.confirmation), `core_pending.json` (core.confirmation alone). |
+| `fixtures/invalid/` | One synthetic document per reason code, named `<code>.json`, plus named variants `<code>_<variant>.json` that fail with exactly that code (`pattern_mismatch_digit_family.json`: a family key with no letter; `*_core_*.json`: a core result outside its enum or missing, a core revision of 0 or 10000). |
 | `fixtures/canary/` | One document per canary shape (character GUID, other game GUIDs (creature, pet, game object, item, cast, battle pet, vignette), Windows drive path, UNC path, `WTF\Account\` with either slash, BattleTag, email, a run of 11 or more digits in family or version), plus the longer and wider variants each shape must also catch (11+ digit server id, mixed case, glued drive, `//` and `\??\` UNC, any run of slashes, combining marks, 64+ character labels, non-ASCII email). Each one is otherwise valid. |
 | `fixtures/refuse-family/` | Byte copies of the four exchange-family examples from kitguide-data `contract/v1/examples` (see `SOURCE.txt`). Each must be refused with `wrong_family`. |
 | `fixtures/EXPECTED.json` | The exact expected result (`ok`, or the list of `{code, path}`) for every fixture. |
@@ -51,6 +51,17 @@ All fixture data is synthetic: no real names, guild data, account names or Disco
 - `family` is a lowercase key with at least one letter (`^[0-9_-]{0,79}[a-z][a-z0-9_-]{0,79}$`, at most 80 characters). A key of only digits, `_` and `-` is refused as `pattern_mismatch` (or as `canary` if it holds 11 or more digits).
 - `version` is a short token (`^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$`), never the raw TOC text. If the TOC has no usable token, send null and a reason.
 - Bounds: at most 262,144 bytes (UTF-8); 1 to 8 sections, at most one of each kind; at most 500 entries, at most one per family.
+
+### `core.confirmation` (F1)
+
+```json
+{ "kind": "core.confirmation", "section_version": 1, "consent_group": "core.confirmation", "observed_at": "2026-12-15T23:09:30Z",
+  "source": "saved_variables", "confidence": "verified", "core_revision": 1, "result": "observed" }
+```
+
+- `core_revision` is the published core revision the result is about (an integer, 1 to 9999). `result` is `observed` only when fresh, supported exporter evidence shows that revision ran in game; anything else is `pending`. `source` is always `saved_variables` (D-022: data leaves the game only as SavedVariables the App reads). Every field is required. There is no digest, publisher, family, character, account, path or free-text field.
+- Its own consent group, `core.confirmation` (the previewed self-only grant). The section and all its fields have audience `self` in the catalog vocab, and the consent row holds `self` (a consent audience is `guild` or `self`, `src/db/columns.ts` `AUDIENCES`). No guild viewer role sees `self`, so the guild matrix never lists it for any role; only the member's own `GET /v1/me` and `/kit` serve it. Retention `latest_only_30d`, latest-only per kind.
+- The App sends it in its own upload, never combined with `addons.inventory` (the measured rows-written budget assumes one section per upload). A hub without this section refuses the whole document as `unknown_section_kind`, so the App producer turns on only after the hub with F1 is running wherever the App uploads.
 
 ## Reason codes
 
@@ -99,6 +110,6 @@ Store and serve the validator's returned `doc`, re-serialized. Never store the r
 
 ## Versioning
 
-- v1 is immutable once it lands. The one exception is **additive catalog changes**: a new section kind, a new field, or a new enum or id value. Each is made as a paired change (see "Reader first" above), with `catalog_version` bumped, the schema regenerated, fixtures added and `DIGESTS.txt` rewritten.
+- v1 is immutable once it lands. The one exception is **additive catalog changes**: a new section kind, a new field, a new enum or id value, or a new audience value in the vocab (`self`, with `core.confirmation`). Each is made as a paired change (see "Reader first" above), with the schema regenerated, fixtures added and `DIGESTS.txt` rewritten. `DIGESTS.txt` identifies the catalog revision. `catalog_version` stays 1 for an additive section kind or vocab value (F1 `core.confirmation` and audience `self`, Lead rulings 5a, 2026-12-07, and Q1 a, 2026-12-08); a hub that does not know an audience shows it to nobody: stored rows and consents keep version 1 and are still served, and unknown section kinds stay refused, never dropped. Uploads (App → hub) follow reader first: the hub validator lands first, and the App producer turns on only after both have landed.
 - Any other change is breaking: removing or renaming a field, a stricter pattern or bound, a new type or meaning, or a section shape change. A breaking change ships as a new `formats/guildhub/v2/` folder. v1 stays as it is until no reader needs it.
 - After any edit: `npm run gen-schema && npm run gen-digests`, then `npm run check-schema && npm run check-digests && npm test`.

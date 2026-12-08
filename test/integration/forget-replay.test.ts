@@ -285,6 +285,28 @@ describe("restore-then-replay (file snapshot of the member D1; forget_log is not
     expect(await cycle(g, m)).toEqual([["requested", null], ["completed", null]]);
   });
 
+  it("F1: a self-forgotten member's core.confirmation (granted and uploaded through the routes) comes back with a restore and is gone again after replay; the verifier is clean", async () => {
+    const g = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    const core = "core.confirmation";
+    const doc = JSON.parse(readFileSync(join(ROOT, "formats/guildhub/v1/fixtures/valid/core_pending.json"), "utf8")) as { generated_at: string; sections: { observed_at: string }[] };
+    doc.generated_at = new Date(hub.now).toISOString();
+    for (const s of doc.sections) s.observed_at = doc.generated_at;
+    expect((await hub.signed(m.device, g.guildId, "POST", "/v1/consent/grant", { ...grantBody, consent_group: core })).status).toBe(200);
+    expect((await hub.signed(m.device, g.guildId, "POST", "/v1/upload", doc)).status).toBe(200);
+    const file = join(tempDir(), "members.json");
+    await snapshotMembers(hub.d1.members, file);
+    hub.now = T0 + 5 * MIN;
+    expect((await selfForget(g, m)).status).toBe(200);
+    expect([await sectionsOf(g, m, core), await activeConsent(g, m, core)]).toEqual([0, 0]);
+    await restoreMembers(hub.d1.members, file);
+    expect([await sectionsOf(g, m, core), await activeConsent(g, m, core)]).toEqual([1, 1]);
+    hub.now = T0 + 6 * MIN;
+    expect((await replayAll(await deps(), hub.now, CRON)).fullApplied).toBe(1);
+    expect([await sectionsOf(g, m, core), await activeConsent(g, m, core)]).toEqual([0, 0]);
+    expect(await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).toEqual({ ok: true, findings: [] });
+  });
+
   it("group-off: the control brings the group's consent and sections back and fails the verifier; replay turns only that group off again (Lead Q1 (c)): the other group, the member row, devices, Discord ID and linked-role connection stay", async () => {
     const g = await seedGuild(hub);
     const m = await richMember(g);

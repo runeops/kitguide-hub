@@ -132,6 +132,28 @@ describe("GET /v1/guild/addons: the guild's sharers", () => {
     }
   });
 
+  it("R2 self rows: a live, covered core.confirmation (catalog audience self) is in no viewer's matrix (member, officer, owner, nor its owner's is_self row); a core-only member is not listed", async () => {
+    const g = await seedGuild(hub);
+    const officer = await addMember(hub, g.guildId, "officer");
+    const b = await addMember(hub, g.guildId);
+    const coreOnly = await addMember(hub, g.guildId);
+    await storeMarkedSection(hub, g.guildId, b.memberId, "self-only-b-mark");
+    for (const x of [b, coreOnly]) {
+      const ctx = { guildId: g.guildId, memberId: x.memberId };
+      await hub.tenant.query(ctx, "consentGrant", { consent_group: "core.confirmation", audience: "self", catalog_version: 1, section_version: 1, granted_at: hub.now });
+      const body = JSON.stringify({ kind: "core.confirmation", section_version: 1, consent_group: "core.confirmation", observed_at: new Date(hub.now - MIN).toISOString(), source: "saved_variables", confidence: "verified", core_revision: 4, result: "observed" });
+      await hub.tenant.query(ctx, "sectionUpsert", { kind: "core.confirmation", observed_at: hub.now - MIN, expires_at: hub.now + RETENTION_MS, content_hash: crypto.getRandomValues(new Uint8Array(32)), body, consent_group: "core.confirmation", catalog_version: 1, section_version: 1 });
+    }
+    expect(await hub.count("SELECT count(*) AS n FROM section WHERE guild_id = ? AND kind = 'core.confirmation'", g.guildId)).toBe(2);
+    for (const [viewer, role] of [[g.owner, "owner"], [officer, "officer"], [b, "member"], [coreOnly, "member"]] as const) {
+      const body = await read(viewer, g);
+      expect([body.viewer.role, ids(body), body.sharers[0]?.is_self], role).toEqual([role, [b.memberId], viewer === b]);
+      expect(body.sharers[0]?.sections.map((s) => s["kind"])).toEqual([KIND]);
+      expect(JSON.stringify(body)).toContain("self-only-b-mark");
+      expect(JSON.stringify(body)).not.toMatch(/core|revision|result|saved_variables/);
+    }
+  });
+
   it("never lists a non-sharer: no section, revoked consent, expired, pending, suspended or removed members are absent, with no stub", async () => {
     const g = await seedGuild(hub);
     const sharer = await addMember(hub, g.guildId);
@@ -178,15 +200,19 @@ describe("GET /v1/guild/addons: the guild's sharers", () => {
     expect([text.includes("guild-a-mark"), text.includes("guild-b-mark"), text.includes(b.owner.memberId), text.includes(b.guildId), text.includes(a.guildId)]).toEqual([true, false, false, false, false]);
   });
 
-  it("a section of a kind outside the hub catalog is not listed, nor is a member who shares only that", async () => {
+  it("R1: a section of a kind outside the hub catalog (no catalog audience) is not listed for member, officer or owner, nor is a member who shares only that", async () => {
     const g = await seedGuild(hub);
     const m = await addMember(hub, g.guildId);
+    const officer = await addMember(hub, g.guildId, "officer");
+    const plain = await addMember(hub, g.guildId);
     const ctx = { guildId: g.guildId, memberId: m.memberId };
     await hub.tenant.query(ctx, "consentGrant", { consent_group: "addons.other", audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now });
     const body = JSON.stringify({ kind: "addons.other", observed_at: new Date(T0).toISOString(), entries: [{ family: "outside-catalog-mark" }] });
     await hub.tenant.query(ctx, "sectionStore", { kind: "addons.other", observed_at: T0, observed_sub_ns: 0, expires_at: T0 + RETENTION_MS, content_hash: new Uint8Array(32).fill(7), body, consent_group: "addons.other", catalog_version: 1, section_version: 1 });
-    const text = await (await matrix(g.owner, g)).text();
-    expect([text.includes(m.memberId), text.includes("outside-catalog-mark"), JSON.parse(text).sharers]).toEqual([false, false, []]);
+    for (const viewer of [g.owner, officer, plain, m]) {
+      const text = await (await matrix(viewer, g)).text();
+      expect([text.includes(m.memberId), text.includes("outside-catalog-mark"), JSON.parse(text).sharers]).toEqual([false, false, []]);
+    }
   });
 
   it("reads only: five SELECTs, no batch, no write, no request_nonce row; the same bytes again get the same answer", async () => {
@@ -222,18 +248,22 @@ describe("GET /v1/guild/addons: the guild's sharers", () => {
     expect(await out(await matrix(g.owner, g))).toEqual(fail(500, "matrix_too_large"));
   });
 
-  it("500 sharers of addons.inventory and a stored kind outside every view is 200 with 500 sharers; hidden rows never count toward the cap", { timeout: 60_000 }, async () => {
+  it("Lead boundary: 500 sharers of addons.inventory and core.confirmation (audience self) is 200 with 500 sharers and no core.confirmation rows; hidden rows never count toward the cap", { timeout: 60_000 }, async () => {
     const g = await seedGuild(hub);
     const db = hub.d1.members;
     const members = Array.from({ length: 500 }, () => newId());
     const at = hub.now - MIN;
-    const other = JSON.stringify({ kind: "addons.other", observed_at: new Date(at).toISOString(), entries: [{ family: "outside-catalog-mark" }] });
     const stmts = members.flatMap((id) => [
       db.prepare(QUERIES.memberInsert.sql).bind(g.guildId, id, "member", "active", T0, T0),
-      ...([[KIND, JSON.stringify(share(new Date(at).toISOString()).sections[0])], ["addons.other", other]] as const).flatMap(([kind, body]) => [
-        db.prepare(QUERIES.consentGrant.sql).bind(g.guildId, id, kind, "guild", 1, 1, hub.now),
-        db.prepare(QUERIES.sectionUpsert.sql).bind(kind, at, hub.now, hub.now, hub.now + RETENTION_MS, new Uint8Array(32).fill(5), body, g.guildId, id, kind, 1, 1),
-      ]),
+      ...[KIND, "core.confirmation"].flatMap((kind) => {
+        const body = kind === KIND
+          ? JSON.stringify(share(new Date(at).toISOString()).sections[0])
+          : JSON.stringify({ kind, section_version: 1, consent_group: kind, observed_at: new Date(at).toISOString(), source: "saved_variables", confidence: "verified", core_revision: 2, result: "observed" });
+        return [
+          db.prepare(QUERIES.consentGrant.sql).bind(g.guildId, id, kind, kind === KIND ? "guild" : "self", 1, 1, hub.now),
+          db.prepare(QUERIES.sectionUpsert.sql).bind(kind, at, hub.now, hub.now, hub.now + RETENTION_MS, new Uint8Array(32).fill(5), body, g.guildId, id, kind, 1, 1),
+        ];
+      }),
     ]);
     for (let i = 0; i < stmts.length; i += 100) await db.batch(stmts.slice(i, i + 100));
     expect(await hub.count("SELECT count(*) AS n FROM section WHERE guild_id = ?", g.guildId)).toBe(1000);
@@ -243,7 +273,7 @@ describe("GET /v1/guild/addons: the guild's sharers", () => {
     const body = JSON.parse(text) as MatrixBody;
     expect(ids(body)).toEqual(sorted(...members));
     expect(body.sharers.flatMap((s) => s.sections.map((x) => x["kind"])).every((k) => k === KIND)).toBe(true);
-    expect([text.includes("addons.other"), text.includes("outside-catalog-mark")]).toEqual([false, false]);
+    expect(text).not.toMatch(/core|revision|result|saved_variables/);
   });
 
   it("reads the hub clock once per request", async () => {

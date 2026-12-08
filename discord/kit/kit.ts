@@ -11,8 +11,9 @@
 //   4. guildGet: active or frozen (reads survive a freeze, as GET /v1/me); closed or missing is not-available.
 //   5. sectionListMember (member-scoped: expires_at > now AND the consent guard), each row through serveSection.
 // Every refusal answers NOT_AVAILABLE, the same bytes whatever the reason (no existence oracle). The reply prints only
-// served catalog fields (kind, source, confidence, observed_at, age, stale band) or a pending reason: never entries,
-// addon names or versions, ids, hashes or keys. The raw Discord id is only hashed, never stored, logged or returned.
+// served catalog fields (kind, source, confidence, observed_at, age, stale band; for core.confirmation also core_revision
+// and result, on its own core line, F1 / D-022) or a pending reason: never entries, addon names or versions, ids,
+// hashes or keys. The raw Discord id is only hashed, never stored, logged or returned.
 // Statements: guildGet, memberFindByLogin, sectionListMember, SELECTs only; nothing is written. Nothing here logs.
 import { SNOWFLAKE_RE } from "../../src/auth/discord.ts";
 import { lookupHash } from "../../src/crypto/at-rest.ts";
@@ -35,6 +36,9 @@ const HEADER = "Your Kitguide sharing (only you can see this):";
 const NOTHING_LIVE = "pending (nothing shared live: not shared, sharing turned off, or expired)";
 const UNKNOWN_REASONS: ReadonlySet<unknown> = new Set(["not_in_catalog", "unreadable"]);
 const STALE_BANDS: ReadonlySet<unknown> = new Set(["fresh", "aging", "stale"]);
+/** The member's own core revision confirmation (D-022): never a generic kind line, only the one core line. */
+const CORE_KIND = "core.confirmation";
+const CORE_RESULTS: ReadonlySet<unknown> = new Set(["observed", "pending"]);
 /** A served enum value (source, confidence) printed only in catalog-key shape. */
 const TOKEN_RE = /^[a-z][a-z0-9_]{0,31}$/;
 /** A served observed_at printed only as an ISO-8601-shaped stamp. */
@@ -65,10 +69,8 @@ export function formatAge(ms: number): string {
   return `${String(Math.floor(s / 86_400))}d`;
 }
 
-/** Pure: one served section (serveSection's output) as one line; `label` is the catalog kind or a neutral name. */
-function line(label: string, served: Readonly<Record<string, unknown>>): string {
-  const reason = served["unknown_reason"];
-  if (reason !== undefined) return `${label}: pending (unknown: ${UNKNOWN_REASONS.has(reason) ? String(reason) : "unreadable"})`;
+/** Pure: a served section's "(source …, band)" detail, or undefined when its stored copy is unknown or malformed. */
+function detail(served: Readonly<Record<string, unknown>>): string | undefined {
   const source = served["source"];
   const confidence = served["confidence"];
   const observed = served["observed_at"];
@@ -76,18 +78,55 @@ function line(label: string, served: Readonly<Record<string, unknown>>): string 
   const band = served["stale_band"];
   const ok = typeof source === "string" && TOKEN_RE.test(source) && typeof confidence === "string" && TOKEN_RE.test(confidence)
     && typeof observed === "string" && STAMP_RE.test(observed) && typeof age === "number" && Number.isSafeInteger(age) && age >= 0 && STALE_BANDS.has(band);
-  if (!ok) return `${label}: pending (unknown: unreadable)`;
-  return `${label}: observed (source ${source}, confidence ${confidence}, observed ${observed}, age ${formatAge(age)}, ${String(band)})`;
+  return ok ? `(source ${source}, confidence ${confidence}, observed ${observed}, age ${formatAge(age)}, ${String(band)})` : undefined;
 }
 
-/** Pure: the reply content for the caller's served sections at one clock reading. Every catalog kind gets one line. */
+const unknownLine = (label: string, reason: unknown): string => `${label}: pending (unknown: ${UNKNOWN_REASONS.has(reason) ? String(reason) : "unreadable"})`;
+
+/** Pure: one served section (serveSection's output) as one line; `label` is the catalog kind or a neutral name. */
+function line(label: string, served: Readonly<Record<string, unknown>>): string {
+  if (served["unknown_reason"] !== undefined) return unknownLine(label, served["unknown_reason"]);
+  const d = detail(served);
+  return d === undefined ? unknownLine(label, "unreadable") : `${label}: observed ${d}`;
+}
+
+const CORE_NODE = FULL_VIEW.sections.get(CORE_KIND)?.node;
+
+/** Pure: whether a served core.confirmation value fits its catalog leaf (type, enum, minimum, maximum); serveSection checks only the type. */
+function fitsCore(field: string, v: unknown): boolean {
+  const leaf = CORE_NODE?.props.get(field);
+  if (leaf?.node !== "leaf") return false;
+  if (leaf.type === "integer" ? !Number.isSafeInteger(v) : typeof v !== leaf.type) return false;
+  if (leaf.enumValues && !leaf.enumValues.has(v as string)) return false;
+  return (leaf.minimum === undefined || (v as number) >= leaf.minimum) && (leaf.maximum === undefined || (v as number) <= leaf.maximum);
+}
+
+/**
+ * Pure: the D-022 core line for one served core.confirmation section. "Core N observed" only when the stored result
+ * is exactly "observed"; a pending result says pending; a missing or malformed revision or result is unknown.
+ */
+function coreLine(served: Readonly<Record<string, unknown>>): string {
+  if (served["unknown_reason"] !== undefined) return unknownLine("core", served["unknown_reason"]);
+  const data = obj(served["data"]);
+  const revision = data?.["core_revision"];
+  const result = data?.["result"];
+  const d = detail(served);
+  const fits = fitsCore("source", served["source"]) && fitsCore("confidence", served["confidence"]) && fitsCore("core_revision", revision) && fitsCore("result", result);
+  if (!fits || !CORE_RESULTS.has(result) || d === undefined) return unknownLine("core", "unreadable");
+  return `core: Core ${String(revision)} ${String(result)} ${d}`;
+}
+
+/** Pure: the reply content for the caller's served sections at one clock reading. Every catalog kind gets one line; core.confirmation gets the core line, last. */
 export function renderKit(served: readonly Readonly<Record<string, unknown>>[]): string {
   const lines = [HEADER];
-  for (const kind of [...FULL_VIEW.sections.keys()].sort()) {
+  for (const kind of [...FULL_VIEW.sections.keys()].filter((k) => k !== CORE_KIND).sort()) {
     const mine = served.filter((s) => s["kind"] === kind);
     if (mine.length === 0) lines.push(`${kind}: ${NOTHING_LIVE}`);
     for (const s of mine) lines.push(line(kind, s));
   }
+  const core = served.filter((s) => s["kind"] === CORE_KIND);
+  if (core.length === 0) lines.push(`core: ${NOTHING_LIVE}`);
+  for (const s of core) lines.push(coreLine(s));
   // A stored kind outside the hub's catalog: never echoed, only counted as an unknown line.
   for (const s of served) if (typeof s["kind"] !== "string" || !FULL_VIEW.sections.has(s["kind"])) lines.push(line("another section", { ...s, unknown_reason: "not_in_catalog" }));
   return lines.join("\n");

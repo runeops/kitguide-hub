@@ -71,8 +71,8 @@ export interface ColumnSpec {
 
 /** Contact kinds a member opts in to, each separately, with a one-step stop (D-025). */
 export const CONTACT_KINDS = ["board", "linked_role", "dm_weekly_recap", "dm_raid_ready"] as const;
-/** Who may see a consented section (formats/guildhub/v1 catalog vocab, less the request-only "hub"). */
-export const AUDIENCES = ["guild"] as const;
+/** Who may see a consented section (formats/guildhub/v1 catalog vocab, less the request-only "hub"); "self" is the member only. */
+export const AUDIENCES = ["guild", "self"] as const;
 /**
  * What a tombstone blocks. refused_request (H-04b): a second refusal audit for the same signed request.
  * budget_lockout (H-04d fixup 2): a second start_budget_exhausted audit for the same guild, budget and UTC day.

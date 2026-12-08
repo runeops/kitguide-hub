@@ -36,8 +36,9 @@ describe("catalog ↔ schema", () => {
     expect(generate(catalogText)).toBe(schemaText);
   });
 
-  it("v1 publishes exactly one section kind, addons.inventory (D-013)", () => {
-    expect(CATALOG.sections.map((s) => s.kind)).toEqual(["addons.inventory"]);
+  it("v1 publishes exactly two section kinds, addons.inventory (D-013) and core.confirmation (F1, D-022), at catalog_version 1", () => {
+    expect(CATALOG.sections.map((s) => s.kind)).toEqual(["addons.inventory", "core.confirmation"]);
+    expect(CATALOG.catalog_version).toBe(1);
     expect(CATALOG.format).toBe("guildhub-share");
     expect(CATALOG.schema_version).toBe(1);
     expect(CATALOG.max_bytes).toBe(262_144);
@@ -47,7 +48,8 @@ describe("catalog ↔ schema", () => {
     const fields = [...CATALOG.envelope, ...CATALOG.sections.flatMap((s) => s.fields)];
     for (const f of fields) {
       for (const k of ["path", "type", "label", "example", "group", "audience", "retention"] as const) expect(f[k], `${f.path}.${k}`).toBeDefined();
-      const bounded = f.type === "boolean" || f.const !== undefined || f.enum !== undefined || (f.pattern !== undefined && f.max_length !== undefined) || f.max_items !== undefined;
+      const bounded = f.type === "boolean" || f.const !== undefined || f.enum !== undefined || (f.pattern !== undefined && f.max_length !== undefined) || f.max_items !== undefined
+        || (f.type === "integer" && f.minimum !== undefined && f.maximum !== undefined);
       expect(bounded, f.path).toBe(true);
     }
   });
@@ -100,14 +102,23 @@ describe("fixtures", () => {
     else expect(got).toEqual({ ok: false, reasons: want?.reasons });
   });
 
-  it("one valid fixture; it passes", () => {
-    expect(fixtureFiles("valid")).toEqual(["share.json"]);
-    expect(EXPECTED["valid/share.json"]).toEqual({ ok: true });
+  it("three valid fixtures (addons only, addons with core observed, core pending alone); each passes", () => {
+    expect(fixtureFiles("valid")).toEqual(["core_observed.json", "core_pending.json", "share.json"]);
+    for (const f of fixtureFiles("valid")) expect(EXPECTED[`valid/${f}`], f).toEqual({ ok: true });
+    expect(validateShare(read("valid/core_observed.json"))).toMatchObject({ ok: true, doc: { sections: [{ kind: "addons.inventory" }, { kind: "core.confirmation", core_revision: 1, result: "observed" }] } });
+  });
+
+  it("additive (Lead 5a*): the trunk addons-only fixture still passes; an unknown kind is still refused whole, never dropped, even next to core.confirmation", () => {
+    expect(validateShare(read("valid/share.json")).ok).toBe(true);
+    expect(validateShare(read("invalid/unknown_section_kind.json"))).toEqual({ ok: false, reasons: [{ code: "unknown_section_kind", path: "/sections/0/kind" }] });
+    const doc = JSON.parse(read("valid/core_pending.json").toString("utf8")) as { sections: Record<string, unknown>[] };
+    doc.sections.push({ ...doc.sections[0], kind: "core.manifest", consent_group: "core.manifest" });
+    expect(validateShare(JSON.stringify(doc))).toEqual({ ok: false, reasons: [{ code: "unknown_section_kind", path: "/sections/1/kind" }] });
   });
 
   it("there is one invalid fixture per reason code, and each fails with exactly that code", () => {
     // <code>.json for every code, plus named variants <code>_<variant>.json that also fail with exactly that code.
-    const variants = ["pattern_mismatch_digit_family.json"];
+    const variants = ["enum_mismatch_core_result.json", "missing_field_core_result.json", "out_of_range_core_revision_max.json", "out_of_range_core_revision_zero.json", "pattern_mismatch_digit_family.json"];
     expect(fixtureFiles("invalid")).toEqual([...REASON_CODES.map((c) => `${c}.json`), ...variants].sort());
     for (const code of REASON_CODES) {
       const want = EXPECTED[`invalid/${code}.json`];

@@ -60,6 +60,9 @@
         "oneOf": [
           {
             "$ref": "#/$defs/section.addons.inventory"
+          },
+          {
+            "$ref": "#/$defs/section.core.confirmation"
           }
         ]
       }
@@ -272,6 +275,103 @@
               }
             ]
           }
+        }
+      }
+    },
+    "section.core.confirmation": {
+      "description": "Section core.confirmation v1. The member's own confirmation of one published core revision: observed in game, or still pending, read from the in-game exporter's SavedVariables (D-022). Self-only: never shown to other members.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "section_version",
+        "consent_group",
+        "observed_at",
+        "source",
+        "confidence",
+        "core_revision",
+        "result"
+      ],
+      "properties": {
+        "kind": {
+          "description": "Section kind: core revision confirmation.",
+          "type": "string",
+          "const": "core.confirmation",
+          "examples": [
+            "core.confirmation"
+          ]
+        },
+        "section_version": {
+          "description": "Version of this section's shape. Any other value is refused.",
+          "type": "integer",
+          "const": 1,
+          "examples": [
+            1
+          ]
+        },
+        "consent_group": {
+          "description": "The consent the member gave for this section.",
+          "type": "string",
+          "enum": [
+            "core.confirmation"
+          ],
+          "maxLength": 131,
+          "pattern": "^[a-z][a-z0-9_]{0,31}(\\.[a-z][a-z0-9_]{0,31}){0,3}$",
+          "examples": [
+            "core.confirmation"
+          ]
+        },
+        "observed_at": {
+          "description": "When the app read the exporter's SavedVariables (RFC 3339, UTC, ending in Z).",
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 30,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+          "examples": [
+            "2026-12-15T23:09:30Z"
+          ]
+        },
+        "source": {
+          "description": "Where the values came from: the in-game exporter's SavedVariables, read by the app.",
+          "type": "string",
+          "enum": [
+            "saved_variables"
+          ],
+          "examples": [
+            "saved_variables"
+          ]
+        },
+        "confidence": {
+          "description": "How sure the app is about this section.",
+          "type": "string",
+          "enum": [
+            "verified",
+            "likely",
+            "unverified"
+          ],
+          "examples": [
+            "verified"
+          ]
+        },
+        "core_revision": {
+          "description": "The published core revision this result is about (1 is core 1).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999,
+          "examples": [
+            1
+          ]
+        },
+        "result": {
+          "description": "observed only when fresh, supported exporter evidence shows the revision ran in game; otherwise pending.",
+          "type": "string",
+          "enum": [
+            "observed",
+            "pending"
+          ],
+          "examples": [
+            "observed"
+          ]
         }
       }
     }
