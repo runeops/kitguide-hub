@@ -15,7 +15,9 @@
 // H-08b: hubDeps also carries the raw HUB_UPLOAD_FREEZE env var (a plain var, not a binding or secret) for POST
 // /v1/upload only; a missing or invalid value never fails hubDeps, it freezes uploads (src/killswitch/freeze.ts).
 // H-09: GET and HEAD /consent/, /oauth-callback/ and /tokens.css serve the static pages and tokens (src/web.ts), like
-// /health reading no env, secret or clock, before any /v1 lookup. GET /v1/oauth/callback still answers JSON only.
+// /health reading no env, secret or clock, before any /v1 lookup. GET /v1/oauth/callback answers JSON, or for a GET
+// whose Accept prefers text/html the server-rendered page, errors included (src/callback-page.ts; Kitguide Lead ruling
+// 2026-12-08 14:24 (Q3a)); every other response stays JSON.
 import { handleInteraction } from "../discord/index.ts";
 import { parseKitBinding } from "../discord/kit/kit.ts";
 import { discordVerifier, type SignatureVerifier } from "../discord/verify.ts";
@@ -25,7 +27,8 @@ import { LIMITS, type Limits } from "./auth/rate-limit.ts";
 import { ConfigError, importHubKeys } from "./crypto/at-rest.ts";
 import { Tenant } from "./db/tenant.ts";
 import type { Env, WorkerEnv } from "./env.ts";
-import { error, failClosed, json } from "./http.ts";
+import { error, failClosed, failure, json } from "./http.ts";
+import { callbackErrorPage, prefersHtml } from "./callback-page.ts";
 import { approveMember, createInvite } from "./routes/admin.ts";
 import { grantConsent, revokeConsent } from "./routes/consent.ts";
 import type { HubDeps, HubRoute } from "./routes/deps.ts";
@@ -124,14 +127,20 @@ export const SIGNED_READ_ROUTES: Readonly<Record<string, readonly [string, HubRo
 
 const ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = { ...SIGNED_ROUTES, ...START_ROUTES, ...CALLBACK_ROUTES, ...PAIR_ROUTES, ...SIGNED_READ_ROUTES };
 
-async function runHubRoute(request: Request, route: HubRoute, deps: Deps): Promise<Response> {
+async function runHubRoute(request: Request, route: HubRoute, deps: Deps, fail: (e: unknown) => Response = failClosed): Promise<Response> {
   try {
     if (!deps.hub) throw new ConfigError("no hub dependencies");
     return await route(request, await deps.hub());
   } catch (e) {
-    return failClosed(e);
+    return fail(e);
   }
 }
+
+/** The callback's browser mode: the same status, code and headers as failClosed, as a fixed-message page. */
+const errorPage = (e: unknown): Response => {
+  const f = failure(e);
+  return callbackErrorPage(f.status, f.code, f.headers);
+};
 
 export async function handle(request: Request, deps: Deps = {}): Promise<Response> {
   const { pathname } = new URL(request.url);
@@ -152,8 +161,10 @@ export async function handle(request: Request, deps: Deps = {}): Promise<Respons
   const route = Object.hasOwn(ROUTES, pathname) ? ROUTES[pathname] : undefined;
   if (route) {
     const [method, handler] = route;
-    const res = request.method !== method ? error(405, "method not allowed", { Allow: method }) : await runHubRoute(request, handler, deps);
-    if (Object.hasOwn(CALLBACK_ROUTES, pathname)) res.headers.set("Set-Cookie", CLEAR_STATE_COOKIE);
+    const isCallback = Object.hasOwn(CALLBACK_ROUTES, pathname);
+    const fail = isCallback && request.method === "GET" && prefersHtml(request) ? errorPage : failClosed;
+    const res = request.method !== method ? error(405, "method not allowed", { Allow: method }) : await runHubRoute(request, handler, deps, fail);
+    if (isCallback) res.headers.set("Set-Cookie", CLEAR_STATE_COOKIE);
     return res;
   }
   return error(404, "not found");

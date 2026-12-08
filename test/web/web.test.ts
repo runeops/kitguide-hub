@@ -34,7 +34,8 @@ describe("web", () => {
     expect(visible(html)).not.toMatch(/when you log in/i);
   });
 
-  // H-09 OAuth callback landing page (G1-SLICES H-09): served by src/web.ts at /oauth-callback/ (test/web/serve.test.ts); GET /v1/oauth/callback stays JSON.
+  // H-09 OAuth callback landing page (G1-SLICES H-09): served by src/web.ts at /oauth-callback/ (test/web/serve.test.ts). GET /v1/oauth/callback
+  // answers JSON, or with Accept text/html the paired.html or error.html template below (hub-h-callback-wire; src/callback-page.ts).
   it("OAuth callback page: consent skeleton, script-free, return to the app, no guild or member records", () => {
     const html = read("oauth-callback/index.html");
     expect(html).not.toMatch(/<script|<style|\sstyle\s*=|<form|<iframe|(https?:)?\/\/|\?/i);
@@ -48,6 +49,16 @@ describe("web", () => {
     const text = visible(html);
     for (const s of ["Discord sign-in", "return to the Kitguide app", "no guild or member records"]) expect(text).toContain(s);
     expect(text).not.toMatch(/pairing|member_id|placeholder|status|\d{17,20}/i);
+  });
+
+  // hub-h-callback-wire (Kitguide Lead ruling 2026-12-08 14:24 (Q3a)): the browser-mode templates of GET /v1/oauth/callback.
+  it.each([["oauth-callback/paired.html", ["pairing_code", "ttl_minutes"]], ["oauth-callback/error.html", ["message", "error_code"]]])("%s: script-free, meta CSP, disclaimer, /tokens.css once, its placeholders only", (f, names) => {
+    const html = read(f);
+    expect(html).not.toMatch(/<script|<style|\sstyle\s*=|\son\w+\s*=|javascript:|<form|<iframe|<img|<object|<embed|<base|(https?:)?\/\//i);
+    expect([/^<!doctype html>\s*<html lang="en">/.test(html), html.match(/<link\b[^>]*>/g), [...html.matchAll(/\{\{([^}]*)\}\}/g)].map((m) => m[1])]).toEqual([true, ['<link rel="stylesheet" href="/tokens.css">'], names]);
+    expect(html).toContain(`<meta http-equiv="Content-Security-Policy" content="default-src 'self'">`);
+    expect(html).toContain("<p>Kitguide, a companion for World of Warcraft: Forever&reg;. Kitguide is not affiliated with or endorsed by Blizzard Entertainment, Inc.</p>");
+    expect(html.replace(/\{\{\w+\}\}/g, "")).not.toMatch(/[{}]/);
   });
 
   // Lead ruling 2a: fact-level parity between docs/privacy-note.md and the H-09 page. Kept verbatim with the

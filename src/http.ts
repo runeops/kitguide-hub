@@ -33,13 +33,19 @@ export class HttpError extends Error {
   }
 }
 
+/** The HttpError a thrown value stands for: itself; a ConfigError 503 hub_not_configured; anything else 500 internal_error. */
+export function failure(e: unknown): HttpError {
+  if (e instanceof HttpError) return e;
+  return e instanceof ConfigError ? new HttpError(503, "hub_not_configured") : new HttpError(500, "internal_error");
+}
+
 /**
  * Fail closed: an HttpError answers its own status and code; a missing binding or key (ConfigError) answers
  * 503 hub_not_configured; anything else 500 internal_error. Never the error's message or a value.
  */
 export function failClosed(e: unknown): Response {
-  if (e instanceof HttpError) return error(e.status, e.code, e.headers);
-  return e instanceof ConfigError ? error(503, "hub_not_configured") : error(500, "internal_error");
+  const f = failure(e);
+  return error(f.status, f.code, f.headers);
 }
 
 /** The raw body, refused (413 body_too_large) above `limit` bytes. */

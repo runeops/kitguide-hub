@@ -1,7 +1,8 @@
 // OAuth callback (H-04d). GET /v1/oauth/callback?code&state, the redirect Discord sends the member's browser to
 // after an enroll or login start (src/routes/enroll.ts). Contract: docs/device-auth.md "OAuth callback"; design:
-// docs/adr/0002-signed-writes.md "H-04d". This route answers JSON only. The static landing page is served at
-// GET and HEAD /oauth-callback/ (src/web.ts); Discord still redirects here, and wiring the two is a later slice.
+// docs/adr/0002-signed-writes.md "H-04d". This route answers JSON, or for a browser that asks for text/html (Accept) a
+// server-rendered page with the pairing code (src/callback-page.ts; Kitguide Lead ruling 2026-12-08 14:24 (Q3a)); the
+// static page at GET and HEAD /oauth-callback/ (src/web.ts) is separate.
 //
 // Flow (W1: at most one state-changing batch, every authorizing predicate enforced inside it):
 //   1. The Discord secrets first (hub.idp(): 503 before any read or write).
@@ -23,7 +24,7 @@
 //      hash, the linked_role contact opt-in and two audit rows. Without it the tokens are dropped here and no
 //      Discord ID is stored, only the keyed login hash.
 //      The pre-reads (guild, member by login hash, invite) only choose the error code.
-//   5. 200 {ok, member_id, pairing_code, status}, Cache-Control: no-store. src/index.ts clears the state cookie on
+//   5. 200 {ok, member_id, pairing_code, status} (or the page), Cache-Control: no-store. src/index.ts clears the state cookie on
 //      every response of this path, success or not.
 // Nothing here logs. The Discord ID, tokens, code, state, cookie and pairing code never appear in an error, and the
 // pairing code appears only in its owner's success response.
@@ -31,6 +32,7 @@ import { SCOPES, SNOWFLAKE_RE, type DiscordIdP, type DiscordTokens, type ScopeSe
 import { newPairingCode, normalisePairingCode, PAIRING_TTL_MS } from "../auth/invite.ts";
 import { BROWSER_RE, STATE_COOKIE, STATE_RE } from "../auth/oauth-state.ts";
 import { dayEnd } from "../auth/rate-limit.ts";
+import { pairingPage, prefersHtml } from "../callback-page.ts";
 import { encryptAtRest, lookupHash } from "../crypto/at-rest.ts";
 import { newHubId } from "../crypto/encoding.ts";
 import { SCOPE_SETS } from "../db/columns.ts";
@@ -107,6 +109,7 @@ export async function oauthCallback(request: Request, hub: HubDeps): Promise<Res
   // Enroll: the pairing guard needs the member row, so it follows the member writes. Login: the guard goes first.
   const loginDay: Call[] = [["memberLoginCount", {}], ["memberLoginRoll", { login_day_n: 1, login_day_end: dayEnd(now) }]];
   await commitCallback(hub, { guildId, memberId }, taken.inviteId !== null ? [...calls, ...link, pairing] : [pairing, ...link, ...loginDay], now);
+  if (prefersHtml(request)) return pairingPage(pairingCode);
   return json({ ok: true, member_id: memberId, pairing_code: pairingCode, status: memberStatus });
 }
 

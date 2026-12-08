@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assert, describe, expect, it } from "vitest";
-import worker, { handle } from "../../src/index.ts";
+import worker, { CALLBACK_ROUTES, handle, PAIR_ROUTES, SIGNED_READ_ROUTES, SIGNED_ROUTES, START_ROUTES } from "../../src/index.ts";
 import { ROOT } from "../helpers.ts";
 
 // H-09 serving: the Worker serves the consent page, the OAuth callback landing page and tokens.css (src/web.ts).
@@ -79,5 +79,23 @@ describe("H-09 static pages", () => {
     const body = await res.text();
     expect(body).not.toMatch(/<html|<!doctype/i);
     expect(JSON.parse(body)).toMatchObject({ ok: false });
+  });
+});
+
+// hub-h-callback-wire (Kitguide Lead ruling 2026-12-08 14:24 (Q3a); MODULE rule 8): the only markup is the three static
+// paths above and GET /v1/oauth/callback with Accept text/html (src/callback-page.ts); everything else answers JSON.
+describe("no other route serves markup", () => {
+  const ROUTE_PATHS = [SIGNED_ROUTES, START_ROUTES, CALLBACK_ROUTES, PAIR_ROUTES, SIGNED_READ_ROUTES].flatMap((t) => Object.keys(t));
+  const UNKNOWN = ["/", "/v1", "/v1/", "/v1/oauth/callback/", "/v1/oauth/Callback", "/v1/oauth", "/v1/unknown", "/health/", "/index.html"];
+  const PATHS = [...ROUTE_PATHS, "/health", "/discord/interactions", ...UNKNOWN, ...NEAR_MISSES, ...PAGES.map(([p]) => p)];
+  const CALLBACK_PAGE = { ...HTML, "cache-control": "no-store", "set-cookie": expect.stringMatching(/^__Host-kg_oauth=; Max-Age=0/) as unknown };
+  it.each(PATHS.flatMap((p) => ["GET", "POST", "HEAD", "PUT"].map((m) => [m, p])))("%s %s with Accept text/html", async (method, path) => {
+    const res = await handle(new Request(url(path), { method, headers: { Accept: "text/html" } }));
+    const page = PAGES.find(([p]) => p === path);
+    const headers = Object.fromEntries(res.headers);
+    if (page && (method === "GET" || method === "HEAD")) return expect([res.status, headers]).toEqual([200, page[2]]);
+    if (path === "/v1/oauth/callback" && method === "GET") return expect([res.status, headers, /^<!doctype html>[\s\S]*<code>hub_not_configured<\/code>/.test(await res.text())]).toEqual([503, CALLBACK_PAGE, true]);
+    expect([headers["content-type"], res.headers.has("Content-Security-Policy")]).toEqual(["application/json", false]);
+    expect(JSON.parse(await res.text())).toMatchObject({ ok: expect.any(Boolean) as unknown });
   });
 });
