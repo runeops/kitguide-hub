@@ -34,7 +34,7 @@ describe("web", () => {
     expect(visible(html)).not.toMatch(/when you log in/i);
   });
 
-  // H-09 OAuth callback landing page (G1-SLICES H-09): static, not served yet; GET /v1/oauth/callback stays JSON.
+  // H-09 OAuth callback landing page (G1-SLICES H-09): served by src/web.ts at /oauth-callback/ (test/web/serve.test.ts); GET /v1/oauth/callback stays JSON.
   it("OAuth callback page: consent skeleton, script-free, return to the app, no guild or member records", () => {
     const html = read("oauth-callback/index.html");
     expect(html).not.toMatch(/<script|<style|\sstyle\s*=|<form|<iframe|(https?:)?\/\/|\?/i);

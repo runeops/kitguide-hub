@@ -4,12 +4,16 @@
 // environments do not inherit bindings, so every declared env must itself declare both D1s. Fail closed.
 // H-07c: the top level may also hold `triggers`, whose only key is `crons`: an array of at most MAX_CRONS (5, the
 // Workers Free limit) cron strings of five fields (the scheduled purge and replay). A trigger is not a binding.
+// H-09: the top level (never an env) may also hold `rules`, module rules that bundle static text only: each a Text rule
+// (keys type, globs, fallthrough) whose globs are **/*.css, **/*.html or **/*.txt. A rule is not a binding.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse, printParseErrorCode, visit } from "jsonc-parser";
 
-const TOP_KEYS = ["name", "main", "compatibility_date", "d1_databases", "env", "triggers"];
+const TOP_KEYS = ["name", "main", "compatibility_date", "d1_databases", "env", "triggers", "rules"];
 const TRIGGER_KEYS = ["crons"];
+const RULE_KEYS = ["type", "globs", "fallthrough"];
+const TEXT_GLOB = /^\*\*\/\*\.(css|html|txt)$/;
 export const MAX_CRONS = 5;
 /** Five space-separated fields of digits, `*`, `/`, `,` and `-` (no names, no seconds field, no `@` shorthand). */
 const CRON_RE = /^[0-9*/,-]+( [0-9*/,-]+){4}$/;
@@ -92,6 +96,21 @@ function checkTriggers(t, path, out) {
   if (new Set(crons).size !== crons.length) out.push(`${path}.crons: duplicate cron`);
 }
 
+/** H-09: `rules` holds Text rules for static text globs only. @param {unknown} rules @param {string} path @param {string[]} out */
+function checkRules(rules, path, out) {
+  if (!Array.isArray(rules)) return void out.push(`${path}: must be an array`);
+  rules.forEach((r, i) => {
+    if (!isObject(r)) return void out.push(`${path}[${i}]: must be an object`);
+    for (const k of Object.keys(r)) if (!RULE_KEYS.includes(k)) out.push(`${path}[${i}].${k}: key not allowed`);
+    if (r.type !== "Text") out.push(`${path}[${i}].type: only Text`);
+    if (Object.hasOwn(r, "fallthrough") && typeof r.fallthrough !== "boolean") out.push(`${path}[${i}].fallthrough: must be a boolean`);
+    if (!Array.isArray(r.globs) || !r.globs.length) return void out.push(`${path}[${i}].globs: must be a non-empty array`);
+    r.globs.forEach((g, j) => {
+      if (typeof g !== "string" || !TEXT_GLOB.test(g)) out.push(`${path}[${i}].globs[${j}]: only **/*.css, **/*.html or **/*.txt`);
+    });
+  });
+}
+
 /** @param {Record<string, unknown>} scope @param {string} path @param {string[]} allowed @param {string[]} out */
 function checkScope(scope, path, allowed, out) {
   for (const k of Object.keys(scope)) {
@@ -117,6 +136,7 @@ export function checkBindings(text) {
   findIds(config, "$", out);
   checkScope(config, "$", TOP_KEYS, out);
   if (Object.hasOwn(config, "triggers")) checkTriggers(config.triggers, "$.triggers", out);
+  if (Object.hasOwn(config, "rules")) checkRules(config.rules, "$.rules", out);
   if (Object.hasOwn(config, "env")) {
     if (!isObject(config.env)) out.push("$.env: must be an object");
     else {

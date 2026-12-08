@@ -35,6 +35,25 @@ describe("check-bindings", () => {
     expect(checkBindings(JSON.stringify({ ...base(), triggers: { crons: [] } }))).toEqual([]);
   });
 
+  it("H-09: the repo config's one rules entry bundles .css as Text; only Text css/html/txt rules pass", () => {
+    const text = readFileSync(join(ROOT, "wrangler.jsonc"), "utf8");
+    expect(text).toContain(`"rules": [{ "type": "Text", "globs": ["**/*.css"], "fallthrough": true }]`);
+    const rule = { type: "Text", globs: ["**/*.css", "**/*.html"], fallthrough: true };
+    expect(checkBindings(JSON.stringify({ ...base(), rules: [rule, { type: "Text", globs: ["**/*.txt"] }] }))).toEqual([]);
+    for (const [bad, finding] of [
+      [{ ...rule, type: "ESModule" }, "$.rules[0].type: only Text"],
+      [{ ...rule, type: "Data" }, "$.rules[0].type: only Text"],
+      [{ ...rule, globs: ["**/*.js"] }, "$.rules[0].globs[0]: only"],
+      [{ ...rule, globs: [] }, "$.rules[0].globs: must be a non-empty array"],
+      [{ ...rule, extra: 1 }, "$.rules[0].extra: key not allowed"],
+    ] as const) {
+      expect(checkBindings(JSON.stringify({ ...base(), rules: [bad] }))).toContainEqual(expect.stringContaining(finding));
+    }
+    expect(checkBindings(JSON.stringify({ ...base(), rules: {} }))).toContainEqual(expect.stringContaining("$.rules: must be an array"));
+    const env = { ...base(), env: { production: { d1_databases: D1, rules: [rule] } } };
+    expect(checkBindings(JSON.stringify(env))).toContainEqual(expect.stringContaining("$.env.production.rules: key not allowed"));
+  });
+
   it("passes a minimal good config, a narrowing env override, several full envs, and an empty env map", () => {
     expect(checkBindings(JSON.stringify(base()))).toEqual([]);
     expect(checkBindings(JSON.stringify({ ...base(), env: { staging: { name: "s", d1_databases: D1 } } }))).toEqual([]);

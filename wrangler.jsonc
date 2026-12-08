@@ -10,5 +10,7 @@
     { "binding": "members", "database_name": "kitguide-hub-members" },
     { "binding": "forget_log", "database_name": "kitguide-hub-forget-log" }
   ],
-  "triggers": { "crons": ["*/15 * * * *"] }
+  "triggers": { "crons": ["*/15 * * * *"] },
+  // H-09: bundles web/tokens.css as a Text module (src/web.ts; .html is a built-in Text rule). Not a binding.
+  "rules": [{ "type": "Text", "globs": ["**/*.css"], "fallthrough": true }]
 }

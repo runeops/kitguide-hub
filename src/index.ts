@@ -14,6 +14,8 @@
 // after a replay (counts only in the error, never an id or a value).
 // H-08b: hubDeps also carries the raw HUB_UPLOAD_FREEZE env var (a plain var, not a binding or secret) for POST
 // /v1/upload only; a missing or invalid value never fails hubDeps, it freezes uploads (src/killswitch/freeze.ts).
+// H-09: GET and HEAD /consent/, /oauth-callback/ and /tokens.css serve the static pages and tokens (src/web.ts), like
+// /health reading no env, secret or clock, before any /v1 lookup. GET /v1/oauth/callback still answers JSON only.
 import { handleInteraction } from "../discord/index.ts";
 import { parseKitBinding } from "../discord/kit/kit.ts";
 import { discordVerifier, type SignatureVerifier } from "../discord/verify.ts";
@@ -39,6 +41,7 @@ import { uploadShare } from "./routes/upload.ts";
 import { scheduledTick, type TickResult } from "./forget/purge.ts";
 import { outboundFetch, systemClock } from "./runtime.ts";
 import type { Clock } from "./time.ts";
+import { serveStatic } from "./web.ts";
 
 export type { HubDeps } from "./routes/deps.ts";
 
@@ -143,6 +146,9 @@ export async function handle(request: Request, deps: Deps = {}): Promise<Respons
     if (!verifier) return error(503, "hub_not_configured");
     return handleInteraction(request, verifier, deps.hub);
   }
+  // H-09: the static pages read nothing and sit outside /v1.
+  const page = serveStatic(request, pathname);
+  if (page) return page;
   const route = Object.hasOwn(ROUTES, pathname) ? ROUTES[pathname] : undefined;
   if (route) {
     const [method, handler] = route;
