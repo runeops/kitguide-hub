@@ -270,6 +270,14 @@ describe("budget rows", () => {
       expect(n).toBeLessThanOrEqual(ADDON_READS[k].max);
       guildAddons[k] = { rows_read: ADDON_READS[k].max, rows_written: guildAddons[k].rows_written };
     }
+    // hub-h-matrix-kinds re-measure: the committed snapshot at base ac723c9 (one kind-less sectionMatrixGuild read).
+    const ADDON_READS_BEFORE = { five_sharers: 22, none_sharing: 10 } as const;
+    const addonRemeasure = {
+      case: "hub-h-matrix-kinds re-measure (rows_read, recorded maximum): before = base ac723c9, one kind-less sectionMatrixGuild read; after = one bound sectionMatrixGuild per matrix kind (catalog v1: addons.inventory)",
+      before: ADDON_READS_BEFORE,
+      after: { five_sharers: guildAddons.five_sharers.rows_read, none_sharing: guildAddons.none_sharing.rows_read },
+    };
+    expect(addonRemeasure.after).toEqual({ five_sharers: 22, none_sharing: 11 });
     const uploads = await measureUploads();
     const consentHeartbeat = await measureConsentAndHeartbeatRoutes();
     const consentRevoke = await measureConsentRevoke();
@@ -286,7 +294,7 @@ describe("budget rows", () => {
       device_pairs: pairs,
       device_me: deviceMe,
       me: meRead,
-      guild_addons: guildAddons,
+      guild_addons: { ...guildAddons, matrix_kinds_remeasure: addonRemeasure },
       uploads,
       consent_and_heartbeat: consentHeartbeat,
       consent_revoke: consentRevoke,

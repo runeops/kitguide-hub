@@ -737,6 +737,17 @@
     "revoked": {
       "rows_read": 1,
       "rows_written": 0
+    },
+    "matrix_kinds_remeasure": {
+      "case": "hub-h-matrix-kinds re-measure (rows_read, recorded maximum): before = base ac723c9, one kind-less sectionMatrixGuild read; after = one bound sectionMatrixGuild per matrix kind (catalog v1: addons.inventory)",
+      "before": {
+        "five_sharers": 22,
+        "none_sharing": 10
+      },
+      "after": {
+        "five_sharers": 22,
+        "none_sharing": 11
+      }
     }
   },
   "uploads": {
