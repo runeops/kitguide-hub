@@ -90,6 +90,17 @@ function line(label: string, served: Readonly<Record<string, unknown>>): string 
   return d === undefined ? unknownLine(label, "unreadable") : `${label}: observed ${d}`;
 }
 
+const CORE_NODE = FULL_VIEW.sections.get(CORE_KIND)?.node;
+
+/** Pure: whether a served core.confirmation value fits its catalog leaf (type, enum, minimum, maximum); serveSection checks only the type. */
+function fitsCore(field: string, v: unknown): boolean {
+  const leaf = CORE_NODE?.props.get(field);
+  if (leaf?.node !== "leaf") return false;
+  if (leaf.type === "integer" ? !Number.isSafeInteger(v) : typeof v !== leaf.type) return false;
+  if (leaf.enumValues && !leaf.enumValues.has(v as string)) return false;
+  return (leaf.minimum === undefined || (v as number) >= leaf.minimum) && (leaf.maximum === undefined || (v as number) <= leaf.maximum);
+}
+
 /**
  * Pure: the D-022 core line for one served core.confirmation section. "Core N observed" only when the stored result
  * is exactly "observed"; a pending result says pending; a missing or malformed revision or result is unknown.
@@ -100,7 +111,8 @@ function coreLine(served: Readonly<Record<string, unknown>>): string {
   const revision = data?.["core_revision"];
   const result = data?.["result"];
   const d = detail(served);
-  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 || !CORE_RESULTS.has(result) || d === undefined) return unknownLine("core", "unreadable");
+  const fits = fitsCore("source", served["source"]) && fitsCore("confidence", served["confidence"]) && fitsCore("core_revision", revision) && fitsCore("result", result);
+  if (!fits || !CORE_RESULTS.has(result) || d === undefined) return unknownLine("core", "unreadable");
   return `core: Core ${String(revision)} ${String(result)} ${d}`;
 }
 

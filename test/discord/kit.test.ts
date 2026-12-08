@@ -409,6 +409,10 @@ describe("/kit: the core line (F1, D-022), one line after the other kinds", () =
     ["revision missing", { core_revision: undefined }, 1, "core: pending (unknown: unreadable)"],
     ["revision zero", { core_revision: 0 }, 1, "core: pending (unknown: unreadable)"],
     ["revision as a string", { core_revision: "7" }, 1, "core: pending (unknown: unreadable)"],
+    ["revision 10000, above the catalog maximum", { core_revision: 10000 }, 1, "core: pending (unknown: unreadable)"],
+    ["revision negative", { core_revision: -1 }, 1, "core: pending (unknown: unreadable)"],
+    ["source not in the catalog enum", { source: "addon_files" }, 1, "core: pending (unknown: unreadable)"],
+    ["confidence not in the catalog enum", { confidence: "certain" }, 1, "core: pending (unknown: unreadable)"],
     ["no observed_at", { observed_at: undefined }, 1, "core: pending (unknown: unreadable)"],
   ])("%s", async (_n, fields, sv, want) => {
     expect(await coreOnly(fields, sv)).toBe(`${HEAD}\naddons.inventory: ${NOTHING_LIVE}\n${want}`);
