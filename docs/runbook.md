@@ -114,34 +114,42 @@ Every later deploy restates the var (`--var HUB_UPLOAD_FREEZE:off`, or `:on` to 
 |---|---|
 | Bad Worker code or a bad var | Roll back the Worker: `npx wrangler@4.171.1 rollback <version-id> --config wrangler.deploy.jsonc` (the version id is optional; without it, the previous version). It brings back that version's code and vars, so check `HUB_UPLOAD_FREEZE` afterwards. It touches no database. |
 | Bad schema (a migration) | Forward-only: fix forward with a new numbered migration. Never edit or drop an applied one. A Worker rollback does not undo a migration. |
-| Bad data in the member D1 | Time Travel, member D1 only (sections 9 and 10). Never `forget_log`. |
+| Bad data in the member D1 | Time Travel, member D1 only, after closing the hub (section 10). Never `forget_log`. |
 
 ## 9. Time Travel disclosure
 
 - D1 keeps a 7-day Time Travel window on the Free plan: for 7 days, a database can be restored to an earlier point in time.
 - A restore brings back everything forgotten since the restore point. Kitguide cannot erase backups; it can only replay the forgets (`docs/privacy-note.md`, "Backups").
-- Find a restore point, then restore, member D1 only:
+- Time Travel is for the member D1 only, and only in the order of section 10: close the hub first, then restore.
 
-  ```sh
-  npx wrangler@4.171.1 d1 time-travel info members --timestamp <rfc3339-time> --config wrangler.deploy.jsonc
-  npx wrangler@4.171.1 d1 time-travel restore members --timestamp <rfc3339-time> --config wrangler.deploy.jsonc
-  ```
-
-  (`--bookmark <bookmark>` instead of `--timestamp` restores to a bookmark the info command printed.)
-
-## 10. Never restore forget_log; after any member-D1 restore
+## 10. Never restore forget_log; restoring the member D1
 
 NEVER restore `forget_log`. It is append-only and is the record that lets forgets be applied again (`docs/restore-policy.md`).
 
-After ANY member-D1 restore, in this order:
-
-1. **Close the hub first.** Closed means no request reaches the Worker, and requests in flight have finished. A guild status of `closed` is not enough (`docs/restore-policy.md` step 3), and `HUB_UPLOAD_FREEZE` freezes uploads only. The mechanism for closing the hub is unverified here: it is a line item of the H-11 rehearsal.
-2. **Restore** the member D1 (section 9).
-3. **Replay forgets** from `forget_log`: restore-replay (`restoreReplay` in `src/forget/replay.ts`, with the hub stated closed).
-4. **Run the verifier**: restore-replay verifies each forget it applies, then runs the reopen check (`reopenCheck`).
-5. **Reopen only when `canReopen` is true**: every forget applied and verified. Otherwise run restore-replay again.
-
 There is no operator entry point for restore-replay today: no route, script or scheduled variant reaches `restoreReplay` or `reopenCheck` (`docs/restore-policy.md`). H-10 does not add one, and this runbook gives no command for it. Until a later slice adds one, steps 3 to 5 cannot be run, so a restore cannot be finished: stop and ask before starting one. The H-11 restore drill is blocked until then.
+
+A member-D1 restore runs in this order, and never in another:
+
+### Step 1: close the hub, before any restore
+
+No restore may start while requests can reach the Worker: a restore brings forgotten rows back, and an open hub would serve them. Closed means no request reaches the Worker, and requests in flight have finished (drained). A guild status of `closed` is not enough (`docs/restore-policy.md` step 3), and `HUB_UPLOAD_FREEZE` freezes uploads only. The mechanism for closing the hub is unverified here, unverified until the H-11 rehearsal: it is a line item of that rehearsal.
+
+### Step 2: restore the member D1
+
+Only once step 1 holds. Find a restore point, then restore, member D1 only:
+
+```sh
+npx wrangler@4.171.1 d1 time-travel info members --timestamp <rfc3339-time> --config wrangler.deploy.jsonc
+npx wrangler@4.171.1 d1 time-travel restore members --timestamp <rfc3339-time> --config wrangler.deploy.jsonc
+```
+
+(`--bookmark <bookmark>` instead of `--timestamp` restores to a bookmark the info command printed.)
+
+### Steps 3 to 5: replay forgets, run the verifier, reopen
+
+3. **Replay forgets** from `forget_log`, with the hub still closed: restore-replay (`restoreReplay` in `src/forget/replay.ts`, with the hub stated closed).
+4. **Run the verifier**: restore-replay verifies each forget it applies, then runs the reopen check (`reopenCheck`).
+5. **Reopen only when `canReopen` is true**: every forget applied and verified. Otherwise keep the hub closed and run restore-replay again.
 
 ## 11. If forget_log itself is damaged
 

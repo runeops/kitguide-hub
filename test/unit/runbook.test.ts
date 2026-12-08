@@ -26,6 +26,7 @@ describe("docs/runbook.md (H-10b)", () => {
     for (const sub of ["deploy --dry-run --outdir <bundle-dir>", "login", "d1 create", "d1 migrations apply members --remote", "d1 migrations apply forget_log --remote", "d1 migrations list",
       "secret put", "deploy --config wrangler.deploy.jsonc --var HUB_UPLOAD_FREEZE:on", "rollback", "d1 time-travel info members", "d1 time-travel restore members"]) expect([sub, runs.some((c) => c.startsWith(`${WRANGLER} ${sub}`))]).toEqual([sub, true]);
     expect(runs.filter((c) => / forget_log| kitguide-hub-forget-log/.test(c) && /time-travel|export/.test(c))).toEqual([]);
+    expect([lines.findIndex((l) => /^#{2,4} .*close the hub/i.test(l)), lines.findIndex((l) => /time-travel|wrangler\S* .*restore/i.test(l))]).toSatisfy(([close, restore]: [number, number]) => close > -1 && close < restore); // review-1
   });
 
   it.each<[string, RegExp]>([
