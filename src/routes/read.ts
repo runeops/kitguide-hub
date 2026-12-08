@@ -1,5 +1,5 @@
-// GET /v1/guild/addons (H-06b): the guild addon matrix. The live, covered catalog sections (catalog v1:
-// addons.inventory) of the active members of the signer's guild who share them, cut to what the viewer's role may see.
+// GET /v1/guild/addons (H-06b): the guild addon matrix. The live, covered catalog sections (one bound read per matrix
+// kind) of the active members of the signer's guild who share them, cut to what the viewer's role may see.
 // Contract: docs/device-auth.md "Guild addon matrix (H-06b)"; tests: test/integration/guild-addons.test.ts (with the
 // cross-tenant harness test/helpers-isolation.ts), test/unit/audience.test.ts and test/unit/read-matrix.test.ts.
 //
@@ -15,8 +15,8 @@
 //   3. guildGet: a closed guild is 403 guild_closed. A frozen guild still serves (freeze refuses writes, not this read).
 //   4. memberGet: no member row (removed) is 401 auth_invalid; pending is 403 member_pending; suspended is 403
 //      member_suspended. Active members, officers and owners read on.
-//   5. memberListStatus (the guild's active members) and sectionMatrixGuild (the guild's live, covered sections:
-//      expires_at > now AND CONSENT_GUARD), both guild-scoped to the verified signer's guild, each at most MATRIX_LIMIT.
+//   5. memberListStatus (the guild's active members) and sectionMatrixGuild per kind in matrixKinds(role) (live, covered:
+//      expires_at > now AND CONSENT_GUARD), all guild-scoped to the verified signer's guild, each at most MATRIX_LIMIT.
 //      Hitting the cap is 500 matrix_too_large, never a truncated list that might omit a live sharer.
 //
 // Who is listed: a sharer is an active member of the signer's guild with at least one live, covered section of a kind
@@ -78,7 +78,15 @@ const VIEWS: Readonly<Record<ViewerRole, CatalogView>> = {
 };
 
 /**
- * Rows per guild-scoped read (memberListStatus, sectionMatrixGuild): the tenant layer's MAX_LIMIT. G1 has one section
+ * The section kinds a viewer with `role` may see in the matrix, from `catalog` through audienceVisible only: each is
+ * one bound sectionMatrixGuild read. The hub catalog uses its compiled VIEWS.
+ */
+export function matrixKinds(role: ViewerRole, catalog: Catalog = CATALOG): readonly string[] {
+  return [...(catalog === CATALOG ? VIEWS[role] : visibleCatalog(catalog, role)).sections.keys()];
+}
+
+/**
+ * Rows per guild-scoped read (memberListStatus, sectionMatrixGuild): the tenant layer's MAX_LIMIT. G1 has one matrix
  * kind and a guild of about 24 members (a few dozen at most), so neither read comes near it. There is no pagination:
  * requireComplete refuses a result that hits the cap, so a 200 is always a complete matrix.
  */
@@ -112,7 +120,8 @@ export async function readGuildAddons(request: Request, hub: HubDeps): Promise<R
 
   const view = VIEWS[role];
   const active = new Set(requireComplete((await at.tenant.query(guild, "memberListStatus", { status: "active", limit: MATRIX_LIMIT })).rows).map((r) => r["member_id"]));
-  const rows = requireComplete((await at.tenant.query(guild, "sectionMatrixGuild", { limit: MATRIX_LIMIT })).rows);
+  const rows: Record<string, unknown>[] = [];
+  for (const kind of matrixKinds(role)) rows.push(...requireComplete((await at.tenant.query(guild, "sectionMatrixGuild", { kind, limit: MATRIX_LIMIT })).rows));
   const byMember = new Map<string, Record<string, unknown>[]>();
   for (const r of rows) {
     const id = r["member_id"];

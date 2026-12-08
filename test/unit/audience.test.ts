@@ -5,8 +5,11 @@
 import { describe, expect, it } from "vitest";
 import { RETENTION_MS } from "../../src/db/columns.ts";
 import { FULL_VIEW, serveSection } from "../../src/routes/me.ts";
-import { AUDIENCE_ROLES, audienceVisible, visibleCatalog, type ViewerRole } from "../../src/routes/read.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { AUDIENCE_ROLES, audienceVisible, matrixKinds, visibleCatalog, type ViewerRole } from "../../src/routes/read.ts";
 import { CATALOG, type Catalog, type CatalogField, type CatalogSection } from "../../src/validate/catalog.ts";
+import { ROOT } from "../helpers.ts";
 
 const ROLES: readonly ViewerRole[] = ["member", "officer", "owner"];
 const T = 1_800_000_000_000;
@@ -44,6 +47,7 @@ describe("audienceVisible", () => {
     ["guild", [true, true, true]],
     ["officers", [false, true, true]],
     ["hub", [false, false, false]],
+    ["self", [false, false, false]],
     ["public", [false, false, false]],
     ["", [false, false, false]],
     ["__proto__", [false, false, false]],
@@ -53,9 +57,10 @@ describe("audienceVisible", () => {
     expect(ROLES.map((r) => audienceVisible(audience, r))).toEqual(want);
   });
 
-  it("names only guild and officers; hub is never shown to other members", () => {
+  it("names only guild and officers; hub and self are never shown to other members", () => {
     expect(Object.keys(AUDIENCE_ROLES).sort()).toEqual(["guild", "officers"]);
     expect(Object.hasOwn(AUDIENCE_ROLES, "hub")).toBe(false);
+    expect(ROLES.map((r) => audienceVisible("self", r))).toEqual([false, false, false]);
   });
 
   it("catalog v1 uses only the audiences its vocab names (hub and guild), so its sections are all guild-visible", () => {
@@ -97,5 +102,35 @@ describe("visibleCatalog", () => {
   it("catalog v1 serves every role exactly what GET /v1/me serves the member (all guild fields)", () => {
     const r = row("addons.inventory");
     for (const role of ROLES) expect(serveSection(r, T, visibleCatalog(CATALOG, role))).toEqual(serveSection(r, T, FULL_VIEW));
+  });
+});
+
+describe("matrixKinds: the matrix's kind list comes from the catalog audience only", () => {
+  const withInventory = (audience: string): Catalog => ({
+    ...structuredClone(CATALOG),
+    sections: [sectionLike("addons.inventory", audience, () => "guild"), sectionLike("core.confirmation", "guild", () => "guild"), sectionLike("addons.officer_view", "officers", () => "officers")],
+  });
+
+  it.each(["self", "hub", "unknown", ""])("a section's name never decides: core.confirmation (guild) is listed, addons.inventory (%j) is not", (audience) => {
+    expect(ROLES.map((r) => [r, matrixKinds(r, withInventory(audience))])).toEqual([
+      ["member", ["core.confirmation"]],
+      ["officer", ["core.confirmation", "addons.officer_view"]],
+      ["owner", ["core.confirmation", "addons.officer_view"]],
+    ]);
+  });
+
+  it("the real catalog gives addons.inventory to every role, the same list the route's default reads", () => {
+    for (const role of ROLES) {
+      expect([matrixKinds(role), matrixKinds(role, structuredClone(CATALOG))], role).toEqual([["addons.inventory"], ["addons.inventory"]]);
+      expect(matrixKinds(role), role).toEqual([...visibleCatalog(CATALOG, role).sections.keys()]);
+    }
+  });
+
+  it("the matrix read and its query name no section kind and no named kind set", () => {
+    const kinds = [...CATALOG.sections.map((s) => s.kind), "core.confirmation", "addons.other"];
+    for (const f of ["src/routes/read.ts", "src/db/queries.ts"]) {
+      const src = readFileSync(join(ROOT, f), "utf8");
+      expect([f, kinds.filter((k) => src.includes(k)), /SELF_ONLY|(?<!TOMBSTONE)_KINDS\b/.test(src)]).toEqual([f, [], false]);
+    }
   });
 });

@@ -329,7 +329,7 @@
       "rows_written": 0
     },
     "members.sectionMatrixGuild": {
-      "case": "matrix: the guild's live, covered sections, every kind",
+      "case": "matrix: the guild's live, covered sections of one bound kind (addons.inventory)",
       "rows_read": 11,
       "rows_written": 0
     },
@@ -721,13 +721,13 @@
     }
   },
   "guild_addons": {
-    "case": "one signed GET: deviceFind + guildGet + memberGet + memberListStatus + sectionMatrixGuild (a pending or suspended viewer stops after memberGet, 403; a revoked device after deviceFind, 401). No write (no request_nonce row, no reservation). Grows with the guild: one row per member and one per live, covered section (MATRIX_LIMIT 1000 each; hitting the cap is 500 matrix_too_large, not a truncated 200)",
+    "case": "one signed GET: deviceFind + guildGet + memberGet + memberListStatus + one sectionMatrixGuild per matrix kind (catalog v1: addons.inventory) (a pending or suspended viewer stops after memberGet, 403; a revoked device after deviceFind, 401). No write (no request_nonce row, no reservation). Grows with the guild: one row per member and one per live, covered section (MATRIX_LIMIT 1000 each; hitting the cap is 500 matrix_too_large, not a truncated 200)",
     "five_sharers": {
       "rows_read": 22,
       "rows_written": 0
     },
     "none_sharing": {
-      "rows_read": 10,
+      "rows_read": 11,
       "rows_written": 0
     },
     "pending": {

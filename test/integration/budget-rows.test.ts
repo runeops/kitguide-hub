@@ -194,7 +194,7 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     // H-06b (appended): GET /v1/me's Discord-linked count (member 0, linked above) and the guild addon matrix's reads.
     ["memberDiscordLinked", "me: a 0/1 count of the member's stored Discord ID (linked)", M, {}],
     ["memberListStatus", "matrix: the guild's active members (reads each member row of guild 0, the 5 seeded and those earlier cases added)", G, { status: "active", limit: 1000 }],
-    ["sectionMatrixGuild", "matrix: the guild's live, covered sections, every kind", G, { limit: 1000 }],
+    ["sectionMatrixGuild", "matrix: the guild's live, covered sections of one bound kind (addons.inventory)", G, { kind: "addons.inventory", limit: 1000 }],
     // H-07b (appended; no deterministic bytes drawn, so every later measurement keeps its keys): the full-member forget's
     // deletes, in memberForgetCalls' order. Member 4's seeded rows (1 section, 1 consent, 2 contact opt-ins, 1 device, the
     // member row) and a pairing code set up just before its case; the invites and audit rows of member 0 (the seeded
@@ -261,8 +261,9 @@ describe("budget rows", () => {
     const meRead = await measureMe();
     const guildAddons = await measureGuildAddons();
     // memberListStatus rows_read on in-memory D1 varies by one (a PK scan of the guild's member rows plus an
-    // occasional extra index page). The snapshot records the observed maximum, the figure H-10 should use.
-    const ADDON_READS = { five_sharers: { min: 21, max: 22 }, none_sharing: { min: 9, max: 10 } } as const;
+    // occasional extra index page). The snapshot records the observed maximum, the figure H-10 should use. The bound-kind
+    // sectionMatrixGuild reads 1 index row even when nobody shares (none_sharing 9-10 -> 10-11; five_sharers stays 21-22).
+    const ADDON_READS = { five_sharers: { min: 21, max: 22 }, none_sharing: { min: 10, max: 11 } } as const;
     for (const k of ["five_sharers", "none_sharing"] as const) {
       const n = guildAddons[k].rows_read;
       expect(n).toBeGreaterThanOrEqual(ADDON_READS[k].min);
@@ -1020,7 +1021,7 @@ async function measureGuildAddons() {
       return sum(rec.log);
     };
     return {
-      case: "one signed GET: deviceFind + guildGet + memberGet + memberListStatus + sectionMatrixGuild (a pending or suspended viewer stops after memberGet, 403; a revoked device after deviceFind, 401). No write (no request_nonce row, no reservation). Grows with the guild: one row per member and one per live, covered section (MATRIX_LIMIT 1000 each; hitting the cap is 500 matrix_too_large, not a truncated 200)",
+      case: "one signed GET: deviceFind + guildGet + memberGet + memberListStatus + one sectionMatrixGuild per matrix kind (catalog v1: addons.inventory) (a pending or suspended viewer stops after memberGet, 403; a revoked device after deviceFind, 401). No write (no request_nonce row, no reservation). Grows with the guild: one row per member and one per live, covered section (MATRIX_LIMIT 1000 each; hitting the cap is 500 matrix_too_large, not a truncated 200)",
       five_sharers: await once(sharing.owner.device, sharing.guildId, 200),
       none_sharing: await once(quiet.owner.device, quiet.guildId, 200),
       pending: await once(pending.device, sharing.guildId, 403),
