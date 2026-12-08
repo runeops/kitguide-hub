@@ -102,6 +102,7 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 - **Discord data (D-025):** by default the hub keeps only a keyed hash of the Discord user id, to recognise the member's next Discord login. Only when the start asked for `linked_roles: true` does it store the Discord id and the role-connection token, both encrypted, and record the `linked_role` opt-in (stoppable in one step).
 - **Scopes:** Discord must grant exactly the scopes asked for, or the callback is `502 discord_scope_mismatch` and nothing is stored.
 - **Guild:** a frozen or closed guild refuses both enroll and login (`403 guild_frozen` / `403 guild_closed`), also when it changed while the callback was in flight.
+- **Login limit (H-10a):** at most 6 callback logins per member per UTC day. The seventh is `429 {"ok":false,"error":"login_throttled"}` with `Retry-After` = the seconds until 00:00 UTC (at least 1); it writes nothing and shows no pairing code. Per member (another member's logins are not affected); an enroll is not counted; a refusal before the write (bad state, suspended member, frozen or closed guild) is not counted.
 
 ## Device pairing (H-04e)
 

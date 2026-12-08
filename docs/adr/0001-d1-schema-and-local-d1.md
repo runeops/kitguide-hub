@@ -141,6 +141,8 @@ Triggers of member migration 0008 (H-07b; the first real run of the replacement 
 
 Member migration 0009 (H-07c, review 1 High 1) adds no trigger: only the tenant table `replay_cursor` (guild_id is its primary key; in the forget manifest as `no_member_data`), with `CREATE TABLE IF NOT EXISTS`, so it re-applies as a no-op. Its new column class `hash_position` (INTEGER 0..65535, two bytes of a keyed hash) has one `checkValue` case in `src/db/tenant.ts`; the statement dialect is unchanged.
 
+Member migration 0010 (H-10a, the per-member login throttle) adds two columns to `member`, `login_day_end` and `login_day_n`, both `NOT NULL DEFAULT 0`, with the named CHECK `kg_login_member` (`login_day_n <= 6`); no trigger, no table, no policy row. Member data that dies with the member row. `login_day_n` is a `count` column, moved only by `memberLoginCount`'s counter step or bound as 1 by `memberLoginRoll`; the statement dialect is unchanged.
+
 The two triggers of migration 0002 (`consent_update_drops_uncovered_sections`, `consent_delete_drops_sections`) predate this rule. They are not gated, and they hold no policy that a later slice needs to change.
 
 **Replacing trigger X v1 with v2,** in one new forward migration, in this order:

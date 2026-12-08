@@ -174,6 +174,10 @@ export const COLUMNS = {
       discord_login_hmac: { class: "discord_hmac", nullable: true },
       /** H-05b1: end of the member's current 15-minute upload/heartbeat slot (member migration 0007); 0 = never taken, free. */
       upload_slot_end: time(),
+      /** H-10a (member migration 0010): the 00:00 UTC that ends the member's counted login day; 0 = none yet. */
+      login_day_end: time(),
+      /** H-10a (member migration 0010): callback logins in that day, at most 6 (CHECK kg_login_member). */
+      login_day_n: { class: "count", nullable: false },
     },
     device: {
       guild_id: id(),

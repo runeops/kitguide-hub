@@ -14,7 +14,9 @@
 //      enroll (state bound to an invite): [memberEnroll (pending, keyed login hash only), inviteRedeem, invite_redeem
 //        audit (aborts unless the invite is now redeemed by this new member), member_enroll audit, (linked roles),
 //        pairingPut (aborts unless the guild is active and the member pending or active)];
-//      login (no invite): [pairingPut (same guard), (linked roles)].
+//      login (no invite): [pairingPut (same guard), (linked roles), memberLoginCount, memberLoginRoll].
+//      H-10a (member migration 0010): at most 6 callback logins per member per UTC day; a seventh fails kg_login_member:
+//      429 login_throttled, Retry-After to 00:00 UTC, nothing written. Enroll is not counted.
 //      Linked roles (scope set identify_linked_roles chosen at the start, D-025: enabling a Discord feature): the
 //      raw Discord ID and the role-connection token, each AES-GCM encrypted for this row and column, the ID's lookup
 //      hash, the linked_role contact opt-in and two audit rows. Without it the tokens are dropped here and no
@@ -27,11 +29,13 @@
 import { SCOPES, SNOWFLAKE_RE, type DiscordIdP, type DiscordTokens, type ScopeSet } from "../auth/discord.ts";
 import { newPairingCode, normalisePairingCode, PAIRING_TTL_MS } from "../auth/invite.ts";
 import { BROWSER_RE, STATE_COOKIE, STATE_RE } from "../auth/oauth-state.ts";
+import { dayEnd } from "../auth/rate-limit.ts";
 import { encryptAtRest, lookupHash } from "../crypto/at-rest.ts";
 import { newHubId } from "../crypto/encoding.ts";
 import { SCOPE_SETS } from "../db/columns.ts";
 import type { Call, TenantContext } from "../db/tenant.ts";
 import { cookieValue, HttpError, json } from "../http.ts";
+import { fixedClock } from "../time.ts";
 import type { HubDeps } from "./deps.ts";
 
 /** An OAuth authorization code as Discord sends it (printable ASCII; Discord's are about 30 characters). */
@@ -100,7 +104,8 @@ export async function oauthCallback(request: Request, hub: HubDeps): Promise<Res
   const pairing: Call = ["pairingPut", { code_hash: await lookupHash(hub.keys, "pairing-code", normalisePairingCode(pairingCode) ?? ""), expires_at: now + PAIRING_TTL_MS }];
   const link = taken.scopeSet === "identify_linked_roles" ? await linkCalls(hub, guildId, memberId, discordId, tokens, now) : [];
   // Enroll: the pairing guard needs the member row, so it follows the member writes. Login: the guard goes first.
-  await commitCallback(hub, { guildId, memberId }, taken.inviteId !== null ? [...calls, ...link, pairing] : [pairing, ...link]);
+  const loginDay: Call[] = [["memberLoginCount", {}], ["memberLoginRoll", { login_day_n: 1, login_day_end: dayEnd(now) }]];
+  await commitCallback(hub, { guildId, memberId }, taken.inviteId !== null ? [...calls, ...link, pairing] : [pairing, ...link, ...loginDay], now);
   return json({ ok: true, member_id: memberId, pairing_code: pairingCode, status: memberStatus });
 }
 
@@ -185,23 +190,31 @@ const TOKEN = /\bkg_(?:redeem|pairing)_[a-z_]+\b/;
 /** One Discord account, one membership per guild: the login hash (0005) or the opt-in lookup hash (0001). */
 const ENROLLED = /\bUNIQUE constraint failed: member\.guild_id, member\.(?:discord_login_hmac|discord_id_hmac)\b/;
 
+/** H-10a: member migration 0010's named CHECK, failed by a seventh callback login in a member's UTC day. */
+const LOGIN_DAY = /\bkg_login_member\b/;
+const LOGIN_DAY_CALLS: readonly string[] = ["memberLoginCount", "memberLoginRoll"];
+
 /** Pure: the HttpError a D1 abort from the callback batch stands for, or null for any other error (→ 500). */
-export function callbackAbort(e: unknown): HttpError | null {
+export function callbackAbort(e: unknown, now?: number): HttpError | null {
   const text = e instanceof Error ? `${e.message}\n${e.cause instanceof Error ? e.cause.message : ""}` : "";
   if (ENROLLED.test(text)) return new HttpError(409, "already_enrolled");
+  if (LOGIN_DAY.test(text)) return new HttpError(429, "login_throttled", now === undefined ? {} : { "Retry-After": String(Math.max(1, Math.ceil((dayEnd(now) - now) / 1000))) });
   const token = TOKEN.exec(text)?.[0];
   const hit = token !== undefined && Object.hasOwn(ABORTS, token) ? ABORTS[token] : undefined;
   return hit ? new HttpError(hit[0], hit[1]) : null;
 }
 
 /** The callback's one state-changing batch. An abort anywhere rolls all of it back. */
-async function commitCallback(hub: HubDeps, ctx: TenantContext, calls: readonly Call[]): Promise<void> {
+async function commitCallback(hub: HubDeps, ctx: TenantContext, calls: readonly Call[], now: number): Promise<void> {
   let results;
   try {
-    results = await hub.tenant.batch(ctx, calls);
+    results = await hub.tenant.withClock(fixedClock(now)).batch(ctx, calls);
   } catch (e) {
-    throw callbackAbort(e) ?? e;
+    throw callbackAbort(e, now) ?? e;
   }
-  // Every statement writes one row (the guards abort otherwise); anything else is a 500, and no pairing code is shown.
-  if (results.length !== calls.length || results.some((r) => r.changes < 1)) throw new Error("oauth callback: a write changed nothing");
+  // Every statement writes one row (the guards abort otherwise), the login day's two exactly one between them;
+  // anything else is a 500, and no pairing code is shown.
+  const isDay = (i: number) => LOGIN_DAY_CALLS.includes(calls[i]?.[0] ?? "");
+  const day = results.filter((_, i) => isDay(i)).map((r) => r.changes).join();
+  if (results.length !== calls.length || !["", "0,1", "1,0"].includes(day) || results.some((r, i) => !isDay(i) && r.changes < 1)) throw new Error("oauth callback: a write changed nothing");
 }

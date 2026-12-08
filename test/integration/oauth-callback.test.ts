@@ -13,6 +13,7 @@
 // The no-leak checks for these paths are in test/integration/no-leak.test.ts.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { normalisePairingCode, PAIRING_TTL_MS } from "../../src/auth/invite.ts";
+import { dayEnd } from "../../src/auth/rate-limit.ts";
 import { CLEAR_STATE_COOKIE, OAUTH_STATE_TTL_MS } from "../../src/auth/oauth-state.ts";
 import { AtRestError, decryptAtRest, importHubKeys, lookupHash, type HubKeys } from "../../src/crypto/at-rest.ts";
 import { QUERIES } from "../../src/db/queries.ts";
@@ -471,8 +472,8 @@ describe("W1 at run time: a state take, then one guarded write batch; only SELEC
   it.each<[string, boolean, boolean, string[]]>([
     ["enroll", true, false, [...ENROLL, QUERIES.pairingPut.sql]],
     ["enroll with linked roles", true, true, [...ENROLL, ...LINK, QUERIES.pairingPut.sql]],
-    ["login", false, false, [QUERIES.pairingPut.sql]],
-    ["login with linked roles", false, true, [QUERIES.pairingPut.sql, ...LINK]],
+    ["login", false, false, [QUERIES.pairingPut.sql, QUERIES.memberLoginCount.sql, QUERIES.memberLoginRoll.sql]],
+    ["login with linked roles", false, true, [QUERIES.pairingPut.sql, ...LINK, QUERIES.memberLoginCount.sql, QUERIES.memberLoginRoll.sql]],
   ])("%s", async (_what, isEnroll, linkedRoles, batch) => {
     const g = await seedGuild(hub);
     const discordId = fakeSnowflake();
@@ -499,6 +500,7 @@ describe("W1 at run time: a state take, then one guarded write batch; only SELEC
     expect(callbackAbort(new Error("UNIQUE constraint failed: pairing.guild_id, pairing.code_hash"))).toBeNull();
     expect(callbackAbort(new Error("kg_oauth_invite"))).toBeNull();
     expect(callbackAbort("kg_redeem_invite")).toBeNull();
+    expect([callbackAbort(new Error("CHECK constraint failed: kg_login_member"), T0)].map((h) => [h?.status, h?.code, h?.headers["Retry-After"]])).toEqual([[429, "login_throttled", String(Math.ceil((dayEnd(T0) - T0) / 1000))]]);
   });
 });
 

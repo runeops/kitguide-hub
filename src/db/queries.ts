@@ -36,8 +36,8 @@
 // use take (state hash, browser hash and expiry in its WHERE; callers require changes = 1), the named W1 exception
 // before the Discord call. Then one batch: enroll [memberEnroll, inviteRedeem, auditInsert (invite_redeem: member
 // migration 0005's guard), auditInsert, (memberLinkDiscord, contactOptIn, auditInsert x2), pairingPut (guarded)];
-// login [pairingPut (guarded), (memberLinkDiscord, contactOptIn, auditInsert x2)]. These trims and oauthStateTake
-// are the only DELETEs besides requestNonceTrim before H-07 (the invite slot's release is an UPDATE).
+// login [pairingPut (guarded), (memberLinkDiscord, contactOptIn, auditInsert x2), memberLoginCount, memberLoginRoll
+// (H-10a)]. These trims and oauthStateTake are the only DELETEs besides requestNonceTrim before H-07 (the invite slot's release is an UPDATE).
 // attemptCountTrim's and oauthStateTrim's WHERE is a range on a primary-key or index prefix ending in expires_at, so
 // each reads only the expired rows it deletes (oauth_state's index is member migration 0005's).
 // H-04d fixup 2 (Kitguide Lead ruling 2026-12-03 4:37 PM CT): the oauth bucket also has a UTC-day budget, counted
@@ -211,6 +211,18 @@ export const QUERIES = {
     scope: "member",
     sql: "UPDATE member SET upload_slot_end = ?, updated_at = ? WHERE guild_id = ? AND member_id = ?",
     binds: ["upload_slot_end", "now", "guild_id", "member_id"],
+  },
+  /** H-10a login day, first: +1 in the member's live UTC day; past 6, 0010's CHECK kg_login_member aborts the batch. */
+  memberLoginCount: {
+    scope: "member",
+    sql: "UPDATE member SET login_day_n = login_day_n + 1 WHERE guild_id = ? AND member_id = ? AND login_day_end > ?",
+    binds: ["guild_id", "member_id", "now"],
+  },
+  /** H-10a, second: an ended day (0 included) restarts at 1, ending at the next 00:00 UTC; exactly one of the two changes the row. */
+  memberLoginRoll: {
+    scope: "member",
+    sql: "UPDATE member SET login_day_n = ?, login_day_end = ? WHERE guild_id = ? AND member_id = ? AND login_day_end <= ?",
+    binds: ["login_day_n", "login_day_end", "guild_id", "member_id", "now"],
   },
   /** H-03; no route uses it (uploads take the slot with memberUploadSlot). member migration 0007's throttle applies to it too. */
   memberMarkUpload: {

@@ -724,6 +724,7 @@ describe("member migration 0007", () => {
     rmSync(join(dir, "0007_upload.sql"));
     rmSync(join(dir, "0008_forget_guard_v2.sql")); // H-07b: later migrations go too (numbered with no gaps)
     rmSync(join(dir, "0009_replay_cursor.sql")); // H-07c
+    rmSync(join(dir, "0010_login_throttle.sql")); // H-10a
     const d1 = await localD1s(false);
     try {
       expect(await applyMigrations(d1.members as never, dir)).toHaveLength(6);
@@ -734,12 +735,13 @@ describe("member migration 0007", () => {
       await run("INSERT INTO member (guild_id, member_id, role, status, last_upload_at, created_at, updated_at) VALUES (?, ?, 'member', 'active', ?, ?, ?)", g, mm, T0, T0, T0);
       await run("INSERT INTO device (guild_id, member_id, device_id, key_alg, public_key, created_at) VALUES (?, ?, ?, 'ed25519', ?, ?)", g, mm, newId(), new Uint8Array(32), T0);
       await run("INSERT INTO section (guild_id, member_id, kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, content_hash, body) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, '{}')", g, mm, KIND, KIND, T0, T0, T0, T0 + 1000, new Uint8Array(32));
-      expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual(["0007_upload.sql", "0008_forget_guard_v2.sql", "0009_replay_cursor.sql"]);
+      expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual(["0007_upload.sql", "0008_forget_guard_v2.sql", "0009_replay_cursor.sql", "0010_login_throttle.sql"]);
       const one = async (sql: string) => (await d1.members.prepare(sql).all()).results;
       expect(await one("SELECT observed_at, observed_sub_ns FROM section")).toEqual([{ observed_at: T0, observed_sub_ns: 0 }]);
       // A member carried forward from 0006 has never taken a slot: 0, which is free (review round 1; never NULL).
       expect(await one("SELECT last_upload_at, upload_slot_end FROM member")).toEqual([{ last_upload_at: T0, upload_slot_end: 0 }]);
       expect(await sqlError(d1.members, "UPDATE member SET upload_slot_end = NULL")).toMatch(/NOT NULL/);
+      expect(await one("SELECT login_day_end, login_day_n FROM member")).toEqual([{ login_day_end: 0, login_day_n: 0 }]); // H-10a: 0010, no counted day
       expect(await one("SELECT upload_ts FROM device")).toEqual([{ upload_ts: null }]);
       expect(await one("SELECT count(*) AS n FROM upload_claim")).toEqual([{ n: 0 }]);
     } finally {

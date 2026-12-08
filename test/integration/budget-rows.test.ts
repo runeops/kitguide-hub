@@ -224,6 +224,10 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     ["replayCursorPut", "replay cursor: a tick deferred mid-guild stores where it stopped (new row)", G, { resume_at: 4660 }],
     ["replayCursorGet", "replay cursor: read on every guild visit (the row just stored)", G, {}],
     ["replayCursorClear", "replay cursor: the guild's pass finished (the row just stored)", G, {}],
+    // H-10a (appended; no deterministic bytes drawn): the callback login's day counter (member migration 0010), on a
+    // member given a live day, then on one given an ended day, each set up just before its case.
+    ["memberLoginCount", "login day: one more login in the member's live UTC day (n 1 -> 2)", M, {}, () => d1.members.prepare("UPDATE member SET login_day_n = 1, login_day_end = ? WHERE guild_id = ? AND member_id = ?").bind(dayEnd(T0), g.guildId, M.memberId).run()],
+    ["memberLoginRoll", "login day: an ended day restarts at 1 with the next 00:00 UTC", M1, { login_day_n: 1, login_day_end: dayEnd(T0 + 100) }, () => d1.members.prepare("UPDATE member SET login_day_n = 6, login_day_end = ? WHERE guild_id = ? AND member_id = ?").bind(T0, g.guildId, M1.memberId).run()],
   ];
 }
 

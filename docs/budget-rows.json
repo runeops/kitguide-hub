@@ -433,6 +433,16 @@
       "rows_read": 1,
       "rows_written": 1
     },
+    "members.memberLoginCount": {
+      "case": "login day: one more login in the member's live UTC day (n 1 -> 2)",
+      "rows_read": 1,
+      "rows_written": 1
+    },
+    "members.memberLoginRoll": {
+      "case": "login day: an ended day restarts at 1 with the next 00:00 UTC",
+      "rows_read": 1,
+      "rows_written": 1
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,
@@ -628,12 +638,12 @@
         "rows_written": 1
       },
       "write_batch": {
-        "rows_read": 5,
-        "rows_written": 2
+        "rows_read": 7,
+        "rows_written": 3
       },
       "request": {
-        "rows_read": 9,
-        "rows_written": 3
+        "rows_read": 11,
+        "rows_written": 4
       }
     },
     "login_linked_roles": {
@@ -646,12 +656,12 @@
         "rows_written": 1
       },
       "write_batch": {
-        "rows_read": 6,
-        "rows_written": 10
+        "rows_read": 8,
+        "rows_written": 11
       },
       "request": {
-        "rows_read": 10,
-        "rows_written": 11
+        "rows_read": 12,
+        "rows_written": 12
       }
     }
   },

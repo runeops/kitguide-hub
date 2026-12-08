@@ -128,7 +128,7 @@ describe("counter steps", () => {
 
   it("the declared counter statements are the only ones with a step, each on attempt_counter.n", () => {
     const stepped = entries.map(([n, s]) => [n, describeStatement(s.sql)] as const).filter(([, sh]) => !Array.isArray(sh) && sh.steps.length > 0);
-    expect(stepped.map(([n, sh]) => [n, Array.isArray(sh) ? [] : sh.steps])).toEqual([["attemptCount", ["n"]], ["attemptUncount", ["n"]]]);
+    expect(stepped.map(([n, sh]) => [n, Array.isArray(sh) ? [] : sh.steps])).toEqual([["memberLoginCount", ["login_day_n"]], ["attemptCount", ["n"]], ["attemptUncount", ["n"]]]);
   });
 
   it("accepts c = c + 1 and c = c - 1 as a whole SET assignment, in an UPDATE or an upsert", () => {
