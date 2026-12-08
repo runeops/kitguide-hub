@@ -92,7 +92,7 @@ Unsigned JSON routes. The member's **browser** sends the start, receives the coo
 
 ## OAuth callback (H-04d)
 
-Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&state=…` with the `__Host-kg_oauth` cookie its start set. Source: `src/routes/oauth-callback.ts`; design: `docs/adr/0002-signed-writes.md`, "H-04d". JSON only for now (H-09 adds a landing page).
+Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&state=…` with the `__Host-kg_oauth` cookie its start set. Source: `src/routes/oauth-callback.ts`; design: `docs/adr/0002-signed-writes.md`, "H-04d". This route answers JSON only. The static OAuth callback landing page (`web/oauth-callback/index.html`) is served separately at `GET` and `HEAD` `/oauth-callback/` (`src/web.ts`); Discord still redirects the browser to `GET /v1/oauth/callback`, and wiring the two together is a later slice.
 
 - **Success:** `200 {"ok":true,"member_id","pairing_code","status"}` with `Cache-Control: no-store`. `status` is `pending` after an enroll (an officer approves later) and the member's status (`pending` or `active`) after a login. Every response on this path, success or error, clears the cookie (`Set-Cookie: __Host-kg_oauth=; Max-Age=0; …`).
 - **State:** accepted once, only with the cookie from the same start, within 10 minutes of the start. A state without its cookie (a forwarded link) or with another browser's is `400 oauth_state_invalid` and is not used up; the right browser can still finish. Once a state is accepted it is used up whatever happens next (Discord refusal, scope mismatch, any error): start again.

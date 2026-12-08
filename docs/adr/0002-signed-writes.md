@@ -45,7 +45,7 @@ H-04's second review found two defects of one class. The device, member and role
 ## H-04d: OAuth callback, and the limiter per-client first
 
 - Status: accepted for H-04d (2026-12-03), under KITGUIDE @`58a92e2` (§6 Discord ID rule, D-025), RULINGS-2026-12-02 #1, MODULE rules 5, 9, 10, 12, 13 and 14, and the Kitguide Lead rulings of 2026-12-03 2:20 PM CT (#1 logins and enroll starts stay refused in a frozen guild; #2 per-client limits first, guild caps a ~10x-peak backstop; #3 503 until all three Discord secrets are set). Scope: member migration 0005, `src/routes/oauth-callback.ts`, `src/auth/{rate-limit,invite}.ts`, the cookie reader in `src/http.ts`, the router line in `src/index.ts`. Contract: `docs/device-auth.md`, "OAuth callback". Triggers: ADR 0001, Consequences.
-- **Route.** `GET /v1/oauth/callback?code&state`, the redirect Discord sends the member's browser to. It answers JSON `200 {"ok":true,"member_id","pairing_code","status"}` with `Cache-Control: no-store`; H-09 renders a page later. Every response on the path, errors, 405, 500 and 503 included, clears `__Host-kg_oauth` (the router sets it, so no exit path can skip it).
+- **Route.** `GET /v1/oauth/callback?code&state`, the redirect Discord sends the member's browser to. It answers JSON `200 {"ok":true,"member_id","pairing_code","status"}` with `Cache-Control: no-store`; this route stays JSON only. The static landing page is served separately at `GET` and `HEAD` `/oauth-callback/` (`src/web.ts`); Discord still redirects the browser here, and wiring the two is a later slice. Every response on the path, errors, 405, 500 and 503 included, clears `__Host-kg_oauth` (the router sets it, so no exit path can skip it).
 - **W1 for the callback.** Two batches. (1) The state take, the named W1 exception before the Discord call: a pre-read of the live row whose `state_hash` and `browser_hash` match this state and this cookie, then a batch of one `DELETE` with the same predicates and `expires_at > now` that must change exactly one row. A state without its cookie, with another browser's cookie, expired or already taken is `400 oauth_state_invalid` and takes nothing; a forwarded link alone therefore creates nothing and cannot burn the member's state. Two callbacks racing on one state: one delete changes the row. Once taken the state is gone whatever follows (fail closed). (2) One write batch, after Discord answered:
   - *enroll* `[memberEnroll, inviteRedeem, auditInsert(invite_redeem), auditInsert(member_enroll), (linked roles: memberLinkDiscord, contactOptIn, auditInsert(discord_link), auditInsert(contact_opt_in)), pairingPut]`;
   - *login* `[pairingPut, (linked roles: the same four)]`.
@@ -150,7 +150,7 @@ H-04's second review found two defects of one class. The device, member and role
 
 ## Not here
 
-- The callback's HTML landing page (H-09).
+- The callback's HTML landing page (H-09). *(Landed: added by hub-h-09-callback and served at `GET` and `HEAD` `/oauth-callback/` by hub-h-09-serve, `src/web.ts`. `GET /v1/oauth/callback` still answers JSON only; wiring the two is a later slice.)*
 - The unfreeze route (H-08). *(The forget routes landed in H-07b.)*
 - Restore-then-replay and the expiry purge (H-07c).
 - Consent revoke (H-07). *(The consent grant and the heartbeat route landed in H-05c; the revoke in H-07a.)*

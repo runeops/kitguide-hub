@@ -1,6 +1,7 @@
 // OAuth callback (H-04d). GET /v1/oauth/callback?code&state, the redirect Discord sends the member's browser to
 // after an enroll or login start (src/routes/enroll.ts). Contract: docs/device-auth.md "OAuth callback"; design:
-// docs/adr/0002-signed-writes.md "H-04d". H-09 renders a landing page later; this route answers JSON only.
+// docs/adr/0002-signed-writes.md "H-04d". This route answers JSON only. The static landing page is served at
+// GET and HEAD /oauth-callback/ (src/web.ts); Discord still redirects here, and wiring the two is a later slice.
 //
 // Flow (W1: at most one state-changing batch, every authorizing predicate enforced inside it):
 //   1. The Discord secrets first (hub.idp(): 503 before any read or write).
