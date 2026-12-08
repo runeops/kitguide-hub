@@ -40,8 +40,10 @@ One guild of 24 members for one UTC day. Row costs are the measured requests at 
 | /kit calls per member: memberFindByLogin | 10 | `statements/members.memberFindByLogin` | 1 | 0 |
 | /kit calls per member: sectionListMember | 10 | `statements/members.sectionListMember` | 3 | 0 |
 | Forget events per day (hub-wide) | 2 | `statements/forget_log.appendForgetEvent` | 2 | 3 |
-| Cron ticks per day (every 15 minutes) | 96 | each tick's purge batch (`src/forget/purge.ts`), every statement at the most rows any purge statement reads | | |
+| Cron ticks per day (every 15 minutes) | 96 | 8 purge statements (`src/forget/purge.ts` purgeCalls), each at the most any reads: `statements/members.tombstoneExpire` | 80 | 0 |
 | Callback logins per member at the throttle cap (ceiling only) | 6 | `oauth_callbacks/login_linked_roles/request` | 12 | 12 |
+
+Per-member rows count 24 times, hub-wide rows (forget events, cron ticks) once, and the ceiling-only row not at all: summed so, the table gives section 3's normal-day 128,476 rows read and 22,446 rows written (case e checks it). A cron tick's 0 rows written is the test's model of a day with nothing expired: each row a purge deletes is one row written, the same rows its expiry would cost at any other time (`src/forget/purge.ts` header), and it is not priced here.
 
 Requests: one per event, two per app open (`GET /v1/me` and `GET /v1/guild/addons`) and per login (start and callback), plus one per forget event and per cron tick.
 

@@ -134,25 +134,24 @@ describe("budget guard (Free tier: D1 Free and Workers Free only)", () => {
   });
 });
 
-// H-10b case e (doc parity), appended: cases a to d stay as they are. Case a's numbers come from normalDay(); case b logs its inline
-// ceiling, which this wrapper (installed at collection, before any case runs) keeps, so e reads b's own result, not a second copy.
-const LOGGED: string[] = [];
-const consoleLog = console.log;
+// H-10b case e (doc parity), appended: cases a to d stay as they are. Case a's numbers come from normalDay(); case b logs its inline ceiling, which this wrapper (installed at collection, before any case runs) keeps, so e reads b's own result, not a second copy.
+const [LOGGED, consoleLog]: [string[], typeof console.log] = [[], console.log];
 console.log = (...args: unknown[]) => { LOGGED.push(args.map(String).join(" ")); consoleLog(...args); };
 const n = (x: number) => x.toLocaleString("en-US");
 const [PRICING, D1_LIMITS, WORKERS_LIMITS] = ["https://developers.cloudflare.com/d1/platform/pricing/", "https://developers.cloudflare.com/d1/platform/limits/", "https://developers.cloudflare.com/workers/platform/limits/"];
 /** [limit, Free plan, source]: each a row of the doc's limits table. */
 const FREE_LIMITS = [["D1 rows read", `${n(D1_FREE_ROWS_READ)} (5 million) per day`, PRICING], ["D1 rows written", `${n(D1_FREE_ROWS_WRITTEN)} per day`, PRICING], ["D1 total storage", "5 GB", PRICING],
   ["D1 databases", "10 databases", PRICING], ["D1 database size", "500 MB per database", D1_LIMITS], ["D1 Time Travel", "7 days", D1_LIMITS], ["D1 queries", "50 queries per Worker invocation (a batch counts as one)", D1_LIMITS],
-  ["Workers requests", `${n(WORKERS_FREE_REQUESTS)} per day`, WORKERS_LIMITS], ["Workers CPU time", "10 ms per HTTP request and per cron trigger", WORKERS_LIMITS], ["Workers memory", "128 MB", WORKERS_LIMITS],
-  ["Workers subrequests", "50 subrequests per request", WORKERS_LIMITS], ["Workers cron triggers", "5 cron triggers per account", WORKERS_LIMITS]];
-/** [assumption, count, row-cost cell, cost]: each a row of the doc's assumptions table; a count-only row has no cost. */
-const ASSUMED: [string, number, string?, Rows?][] = [["Members (one guild, one UTC day)", MEMBERS], ["Cron ticks per day (every 15 minutes)", CRON_TICKS], ["Callback logins per member at the throttle cap (ceiling only)", LOGIN_CAP],
+  ["Workers requests", `${n(WORKERS_FREE_REQUESTS)} per day`, WORKERS_LIMITS], ["Workers CPU time", "10 ms per HTTP request and per cron trigger", WORKERS_LIMITS], ["Workers memory", "128 MB", WORKERS_LIMITS], ["Workers subrequests", "50 subrequests per request", WORKERS_LIMITS], ["Workers cron triggers", "5 cron triggers per account", WORKERS_LIMITS]];
+/** [assumption, count, row-cost cell, cost]: each a row of the doc's assumptions table; a count-only row has no cost. A cron tick is case a's: the purge batch, each statement at the most any reads, no rows written. */
+const PURGE_MAX = purgeCalls().map(([s]) => `statements/members.${s}`).reduce((a, b) => (rows(b).rows_read > rows(a).rows_read ? b : a));
+const ASSUMED: [string, number, string?, Rows?][] = [["Members (one guild, one UTC day)", MEMBERS], ["Callback logins per member at the throttle cap (ceiling only)", LOGIN_CAP],
   ...([["Upload slots per member", SLOTS, UPLOAD], ["Used-slot heartbeats per member", SLOTS, "consent_and_heartbeat/heartbeat/paths/used_slot/request"], ["App opens per member: my sharing", OPENS, "me/one_section"],
     ["Logins per member: start", LOGINS, "oauth_starts/login_start/request"], ["Logins per member: linked-role callback", LOGINS, LOGIN_CALLBACK], ["New-PC pairings per member", PAIRINGS, "device_pairs/replace_device/request"],
     ["Consent grants per member", CONSENT_GRANTS, "consent_and_heartbeat/consent_grant/paths/first_grant/request"], ["Forget events per day (hub-wide)", FORGET_EVENTS, "statements/forget_log.appendForgetEvent"],
     ...KIT_STATEMENTS.map((s) => [`/kit calls per member: ${s}`, KIT_CALLS, `statements/members.${s}`])] as [string, number, string][]).map(([a, c, p]): [string, number, string, Rows] => [a, c, `\`${p}\``, rows(p)]),
-  ["App opens per member: guild matrix", OPENS, "`guild_addons/none_sharing` and `guild_addons/five_sharers`, priced for 24 sharers", addons()]];
+  ["App opens per member: guild matrix", OPENS, "`guild_addons/none_sharing` and `guild_addons/five_sharers`, priced for 24 sharers", addons()],
+  ["Cron ticks per day (every 15 minutes)", CRON_TICKS, `${PURGE_STATEMENTS} purge statements (\`src/forget/purge.ts\` purgeCalls), each at the most any reads: \`${PURGE_MAX}\``, { rows_read: PURGE_STATEMENTS * rows(PURGE_MAX).rows_read, rows_written: 0 }]];
 
 describe("docs/budget.md (H-10b)", () => {
   it("e: carries the Free limits, sources, fetch date, thresholds, assumptions and the results cases a to c computed", () => {
@@ -166,6 +165,7 @@ describe("docs/budget.md (H-10b)", () => {
       expect(b, "case e reads case b's logged ceiling: run the whole file").not.toBeNull();
       const [ceiling = NaN, attack = NaN, combined = NaN] = (b ?? []).slice(1).map(Number);
       const [d, fact] = [normalDay(), MEMBERS * SLOTS * rows(UPLOAD).rows_written]; // case c pins this product at 20,736
+      expect(ASSUMED.reduce((t, [a, c, , cost]) => { const k = cost && !a.includes("(ceiling only)") ? c * (a.includes("per member") ? MEMBERS : 1) : 0; return { read: t.read + k * (cost?.rows_read ?? 0), written: t.written + k * (cost?.rows_written ?? 0) }; }, { read: 0, written: 0 }), "the assumptions table reproduces case a's day totals").toEqual({ read: d.read, written: d.written });
       for (const [label, x, of, threshold] of [["Rows read, normal day", d.read, D1_FREE_ROWS_READ, `< ${READS_MAX_PCT}%`], ["Rows written, normal day", d.written, D1_FREE_ROWS_WRITTEN, `< ${WRITES_MAX_PCT}%`],
         ["Requests, normal day", d.requests, WORKERS_FREE_REQUESTS, `< ${REQUESTS_MAX_PCT}%`], ["Rows written, member-activity ceiling", ceiling, D1_FREE_ROWS_WRITTEN, `< ${WRITES_MAX_PCT}%`],
         ["Rows written, 3-guild attack day (H-04 bound)", attack, D1_FREE_ROWS_WRITTEN, "<= 50%"], ["Rows written, ceiling plus attack day", combined, D1_FREE_ROWS_WRITTEN, `<= ${COMBINED_MAX_PCT}%`],
