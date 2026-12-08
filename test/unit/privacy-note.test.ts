@@ -27,7 +27,7 @@ describe("docs/privacy-note.md", () => {
     // H-07c review 1 Medium 2: the forget log's retention, stated beside the 30-day marker.
     ["the forget log keeps keyed hashes of the guild and member, never raw ids", "the append-only forget log keeps keyed hashes of your guild and of you (never your raw IDs or your Discord ID)"],
     ["the forget log has no expiry, so forgets can be replayed after a restore", "with no expiry, so the forget can be applied again after a restore"],
-    // The /kit line (Lead kit-proof ruling Q4; rulings 1a and 5b). Citations, trunk 32e0b17 (oauth-callback.ts: hub-h-callback-wire):
+    // The /kit line (Lead kit-proof ruling Q4; rulings 1a and 5b). Citations, trunk 32e0b17; oauth-callback.ts: trunk 88bb2c6 + hub-h-callback-wire:
     // hash-only lookup: discord/kit/kit.ts:114-115, src/db/queries.ts:128-131, src/db/columns.ts:173; test/discord/kit.test.ts:2-3.
     // stored at enroll, a later login only looks it up: src/routes/oauth-callback.ts:88-94 and :99-104,
     //   migrations/members/0005_oauth_callback.sql:17-20; raw ID only for linked roles: oauth-callback.ts:163-179.

@@ -96,7 +96,7 @@ describe("a. browser success: the page with the one-time code, nothing else", ()
 });
 
 describe("b. any other Accept keeps the trunk JSON, byte for byte", () => {
-  it.each(["application/json", "*/*", "application/json, text/html", undefined])("Accept %j: enroll and login JSON with the trunk headers; errors the trunk JSON error", async (accept) => {
+  it.each(["application/json", "*/*", "application/json, text/html", "text/html; q =0, application/json;q=0.5", undefined])("Accept %j: enroll and login JSON with the trunk headers; errors the trunk JSON error", async (accept) => {
     const g = await seedGuild(hub);
     const e = await startEnroll(g);
     for (const r of [await send(reqOf(e), accept), await send(reqOf(await startLogin(g, e.discordId)), accept)]) {

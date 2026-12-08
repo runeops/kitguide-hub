@@ -15,7 +15,7 @@ const HEADERS = {
   "Cache-Control": "no-store",
 } as const;
 
-/** A q value: 0 to 1 with at most three decimals. Anything else counts as q=0. */
+/** A q value: 0 to 1 with at most three decimals. Any other q parameter (`q`, `q =0`, `q= 1`, `q=abc`) counts as q=0. */
 const Q_RE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
 
 /** The highest q the Accept header gives media range `type` by name (case-insensitive), or 0 when it is not named. */
@@ -24,8 +24,8 @@ function quality(accept: string, type: string): number {
   for (const part of accept.split(",")) {
     const [range, ...params] = part.split(";").map((s) => s.trim().toLowerCase());
     if (range !== type) continue;
-    const q = params.find((p) => p.startsWith("q="))?.slice(2);
-    best = Math.max(best, q === undefined ? 1 : Q_RE.test(q) ? Number(q) : 0);
+    const q = params.map((p) => p.split("=")).find(([name]) => name?.trim() === "q");
+    best = Math.max(best, q === undefined ? 1 : q.length === 2 && Q_RE.test(q[1] ?? "") ? Number(q[1]) : 0);
   }
   return best;
 }
