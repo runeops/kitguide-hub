@@ -34,6 +34,22 @@ describe("web", () => {
     expect(visible(html)).not.toMatch(/when you log in/i);
   });
 
+  // H-09 OAuth callback landing page (G1-SLICES H-09): static, not served yet; GET /v1/oauth/callback stays JSON.
+  it("OAuth callback page: consent skeleton, script-free, return to the app, no guild or member records", () => {
+    const html = read("oauth-callback/index.html");
+    expect(html).not.toMatch(/<script|<style|\sstyle\s*=|<form|<iframe|(https?:)?\/\/|\?/i);
+    expect(html).toMatch(/^<!doctype html>\s*<html lang="en">/);
+    expect(html).toContain('<meta charset="utf-8">');
+    expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
+    expect(html).toContain(`<meta http-equiv="Content-Security-Policy" content="default-src 'self'">`);
+    expect(html).toContain('<link rel="stylesheet" href="../tokens.css">');
+    expect(html).toContain("<h1>Kitguide hub</h1>");
+    expect(html).toContain("<p>Kitguide, a companion for World of Warcraft: Forever&reg;. Kitguide is not affiliated with or endorsed by Blizzard Entertainment, Inc.</p>");
+    const text = visible(html);
+    for (const s of ["Discord sign-in", "return to the Kitguide app", "no guild or member records"]) expect(text).toContain(s);
+    expect(text).not.toMatch(/pairing|member_id|placeholder|status|\d{17,20}/i);
+  });
+
   // Lead ruling 2a: fact-level parity between docs/privacy-note.md and the H-09 page. Kept verbatim with the
   // docs/privacy-note.md rows of test/unit/privacy-note.test.ts, the /kit rows included (their citations live there).
   it.each([

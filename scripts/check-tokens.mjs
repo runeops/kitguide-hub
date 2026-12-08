@@ -2,7 +2,7 @@
 // tokens.css digest check (H-01 addon, Amendment 1 #14). web/TOKENS.sha256 holds exactly one line,
 // "<64 lowercase hex>  web/tokens.css" (sha256sum format), the sha256 of web/tokens.css.
 // Fails if the digest file is missing or malformed, or the copy does not match it.
-// Re-vendoring the real Addonwell tokens.css (H-09) updates both files together.
+// Re-vendoring the front-door design tokens (runeops/kitguide design/dist-tokens/tokens.css @ 7d47f4d) updates both files together.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
