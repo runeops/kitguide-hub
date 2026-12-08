@@ -755,7 +755,7 @@
     }
   },
   "uploads": {
-    "case": "one member, one section (catalog v1 has one kind), through commitUpload / commitHeartbeat (commitUpload is mounted by POST /v1/upload, measured end to end in `route`; the heartbeat is mounted by H-05c's POST /v1/heartbeat, measured end to end in consent_and_heartbeat). batch: the one signedBatch [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim] (H-05b2 fixup 2: the device mark, a declared replay statement, precedes the guard; heartbeat: [guard, memberHeartbeatSlot, trim]); steady state trims the previous write's nonce row. Refusals: the aborted batch writes nothing and D1 reports no meta for it (0/0); follow_up is the throttle's slot read or a freeze's refusal audit",
+    "case": "one member, one section (catalog v1 has two section kinds, addons.inventory and core.confirmation; the measured upload holds one), through commitUpload / commitHeartbeat (commitUpload is mounted by POST /v1/upload, measured end to end in `route`; the heartbeat is mounted by H-05c's POST /v1/heartbeat, measured end to end in consent_and_heartbeat). batch: the one signedBatch [deviceUploadMark, guard, uploadClaim, sectionStore, memberUploadSlot, uploadClaimClear, sectionReceipt, trim] (H-05b2 fixup 2: the device mark, a declared replay statement, precedes the guard; heartbeat: [guard, memberHeartbeatSlot, trim]); steady state trims the previous write's nonce row. Refusals: the aborted batch writes nothing and D1 reports no meta for it (0/0); follow_up is the throttle's slot read or a freeze's refusal audit",
     "paths": {
       "first_upload": {
         "batch": {
@@ -1158,7 +1158,7 @@
       }
     },
     "rows_written_ceiling": {
-      "note": "H-05b2 (re-plan §2; ruling R3): at most 10 rows written per upload request on every upload path, measured end to end through POST /v1/upload (pre-reads, the replay probe, the batch and any follow-up), asserted by budget-rows.test.ts; target 8. Catalog v1 has one section kind, so an upload holds one section; each further kind would add its claim's delete (0-1) and insert (2-3).",
+      "note": "H-05b2 (re-plan §2; ruling R3): at most 10 rows written per upload request on every upload path, measured end to end through POST /v1/upload (pre-reads, the replay probe, the batch and any follow-up), asserted by budget-rows.test.ts; target 8. Catalog v1 has two section kinds (addons.inventory and core.confirmation), and the measured upload holds one section; each further section in an upload would add its claim's delete (0-1) and insert (2-3).",
       "ceiling": 10,
       "target": 8,
       "measured_worst": {
@@ -1211,7 +1211,7 @@
     }
   },
   "consent_and_heartbeat": {
-    "case": "POST /v1/consent/grant and POST /v1/heartbeat end to end (H-05c): one member, catalog v1's one consent group. request = every statement the request ran: the signed pre-read (device), the replay probe when a body refusal is found before the batch ([guard, tombstone, tombstone]: never commits, 0/0), the one batch (grant: [guard, consentGrant, auditInsert, trim]; heartbeat: H-05b1's commitHeartbeat [guard, memberHeartbeatSlot, trim]), and any follow-up (a freeze's audit). batches counts D1 batches, aborted ones included.",
+    "case": "POST /v1/consent/grant and POST /v1/heartbeat end to end (H-05c): one member, one consent group (catalog v1 has two, addons.inventory and core.confirmation). request = every statement the request ran: the signed pre-read (device), the replay probe when a body refusal is found before the batch ([guard, tombstone, tombstone]: never commits, 0/0), the one batch (grant: [guard, consentGrant, auditInsert, trim]; heartbeat: H-05b1's commitHeartbeat [guard, memberHeartbeatSlot, trim]), and any follow-up (a freeze's audit). batches counts D1 batches, aborted ones included.",
     "consent_grant": {
       "paths": {
         "first_grant": {
@@ -1331,7 +1331,7 @@
     "note": "H-05c adds no day cap and no limiter bucket: attack_day (49,299) and the 701-write headroom are unchanged. A heartbeat shares the member's 15-minute slot with uploads (ruling R4), so it adds no writing request: at most 96 slots per member per day, and a used-slot heartbeat writes 0 rows; its free-slot path writes what uploads.paths.heartbeat_free_slot writes (the route adds only the signed pre-read). A consent grant is member activity behind a device key, priced here for H-10: one guarded batch per accepted grant, with no hub-side rate bound of its own (like the officer routes); a frozen guild's refused grants are audited once per distinct request (no per-window marker, which is for uploads and heartbeats)."
   },
   "consent_revoke": {
-    "case": "POST /v1/consent/revoke end to end (H-07a, Kitguide Lead option B): one member with one live, covered section (catalog v1's one consent group). request = every members-D1 statement the request ran: the signed pre-read (device), the consent pre-read (consentList), the replay probe ([guard, tombstone, tombstone]: never commits, 0/0; on every path that gets past the body, the accepted one included), the one batch [guard, consentRevoke (member migration 0002's trigger deletes the group's section in the same statement), auditInsert, trim], and any follow-up (a freeze's audit). forget_log = the forget_log D1's statements: the SELECT-only group lookup (keyed hashes plus the catalog key) on the accepted and already-revoked paths, the requested append before the batch and the completed append after it commits (accepted path only; an already-revoked group whose cycle has no completed appends one, a heal not measured here: the rows of forget_log.appendForgetEvent). batches counts members-D1 batches, aborted ones included.",
+    "case": "POST /v1/consent/revoke end to end (H-07a, Kitguide Lead option B): one member with one live, covered section (one of catalog v1's two consent groups, addons.inventory and core.confirmation). request = every members-D1 statement the request ran: the signed pre-read (device), the consent pre-read (consentList), the replay probe ([guard, tombstone, tombstone]: never commits, 0/0; on every path that gets past the body, the accepted one included), the one batch [guard, consentRevoke (member migration 0002's trigger deletes the group's section in the same statement), auditInsert, trim], and any follow-up (a freeze's audit). forget_log = the forget_log D1's statements: the SELECT-only group lookup (keyed hashes plus the catalog key) on the accepted and already-revoked paths, the requested append before the batch and the completed append after it commits (accepted path only; an already-revoked group whose cycle has no completed appends one, a heal not measured here: the rows of forget_log.appendForgetEvent). batches counts members-D1 batches, aborted ones included.",
     "paths": {
       "first_revoke": {
         "status": 200,
