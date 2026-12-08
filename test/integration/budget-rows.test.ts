@@ -194,7 +194,7 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     // H-06b (appended): GET /v1/me's Discord-linked count (member 0, linked above) and the guild addon matrix's reads.
     ["memberDiscordLinked", "me: a 0/1 count of the member's stored Discord ID (linked)", M, {}],
     ["memberListStatus", "matrix: the guild's active members (reads each member row of guild 0, the 5 seeded and those earlier cases added)", G, { status: "active", limit: 1000 }],
-    ["sectionMatrixGuild", "matrix: the guild's live, covered sections, every kind", G, { limit: 1000 }],
+    ["sectionMatrixGuild", "matrix: the guild's live, covered sections of one bound kind (addons.inventory)", G, { kind: "addons.inventory", limit: 1000 }],
     // H-07b (appended; no deterministic bytes drawn, so every later measurement keeps its keys): the full-member forget's
     // deletes, in memberForgetCalls' order. Member 4's seeded rows (1 section, 1 consent, 2 contact opt-ins, 1 device, the
     // member row) and a pairing code set up just before its case; the invites and audit rows of member 0 (the seeded
@@ -261,9 +261,10 @@ describe("budget rows", () => {
     const meRead = await measureMe();
     const guildAddons = await measureGuildAddons();
     // memberListStatus rows_read on in-memory D1 varies by one (a PK scan of the guild's member rows plus an
-    // occasional extra index page). The snapshot records the observed maximum, the figure H-10 should use.
-    const ADDON_READS = { five_sharers: { min: 21, max: 22 }, none_sharing: { min: 9, max: 10 } } as const;
-    for (const k of ["five_sharers", "none_sharing"] as const) {
+    // occasional extra index page). The snapshot records the observed maximum, the figure H-10 should use. F1: the
+    // bound-kind sectionMatrixGuild probe reads 1 index row even when the guild shares nothing (none_sharing 9-10 -> 10-11).
+    const ADDON_READS = { five_sharers: { min: 21, max: 22 }, five_sharers_with_core: { min: 20, max: 21 }, none_sharing: { min: 10, max: 11 } } as const;
+    for (const k of ["five_sharers", "five_sharers_with_core", "none_sharing"] as const) {
       const n = guildAddons[k].rows_read;
       expect(n).toBeGreaterThanOrEqual(ADDON_READS[k].min);
       expect(n).toBeLessThanOrEqual(ADDON_READS[k].max);
@@ -1001,11 +1002,13 @@ async function measureGuildAddons() {
   const hub = await openHub();
   try {
     // Fixed bytes, not bytes(): later measurements keep their place in the deterministic sequence.
-    const body = (at: number) => JSON.stringify({ kind: "addons.inventory", section_version: 1, consent_group: "addons.inventory", observed_at: new Date(at).toISOString(), source: "addon_files", confidence: "verified", entries: [] });
-    const store = async (guildId: string, memberId: string) => {
+    const body = (at: number, kind: string) => JSON.stringify(kind === "addons.inventory"
+      ? { kind, section_version: 1, consent_group: kind, observed_at: new Date(at).toISOString(), source: "addon_files", confidence: "verified", entries: [] }
+      : { kind, section_version: 1, consent_group: kind, observed_at: new Date(at).toISOString(), source: "saved_variables", confidence: "verified", core_revision: 1, result: "observed" });
+    const store = async (guildId: string, memberId: string, kind = "addons.inventory", at: Hub = hub) => {
       const ctx = { guildId, memberId };
-      await hub.tenant.query(ctx, "consentGrant", { consent_group: "addons.inventory", audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now });
-      await hub.tenant.query(ctx, "sectionStore", { kind: "addons.inventory", observed_at: hub.now, observed_sub_ns: 0, expires_at: hub.now + RETENTION_MS, content_hash: new Uint8Array(32).fill(9), body: body(hub.now), consent_group: "addons.inventory", catalog_version: 1, section_version: 1 });
+      await at.tenant.query(ctx, "consentGrant", { consent_group: kind, audience: "guild", catalog_version: 1, section_version: 1, granted_at: at.now });
+      await at.tenant.query(ctx, "sectionStore", { kind, observed_at: at.now, observed_sub_ns: 0, expires_at: at.now + RETENTION_MS, content_hash: new Uint8Array(32).fill(9), body: body(at.now, kind), consent_group: kind, catalog_version: 1, section_version: 1 });
     };
     const sharing = await seedGuild(hub);
     for (let i = 0; i < 5; i++) await store(sharing.guildId, (await addMember(hub, sharing.guildId)).memberId);
@@ -1014,14 +1017,36 @@ async function measureGuildAddons() {
     const pending = await addMember(hub, sharing.guildId, "member", "pending");
     const revoked = await addMember(hub, sharing.guildId);
     await hub.raw("UPDATE device SET revoked_at = ? WHERE guild_id = ? AND device_id = ?", hub.now, sharing.guildId, revoked.device.deviceId);
-    const once = async (d: TestDevice, guildId: string, status: number) => {
-      const rec = recordingD1(hub.d1.members);
-      expect((await hub.call(await hub.sign(d, guildId, "GET", "/v1/guild/addons"), rec.db)).status).toBe(status);
+    const once = async (d: TestDevice, guildId: string, status: number, matrixReads?: number[], at: Hub = hub) => {
+      const rec = recordingD1(at.d1.members);
+      expect((await at.call(await at.sign(d, guildId, "GET", "/v1/guild/addons"), rec.db)).status).toBe(status);
+      matrixReads?.push(...rec.log.filter((r) => r.sql === QUERIES.sectionMatrixGuild.sql).map((r) => r.meta?.rows_read ?? -1));
       return sum(rec.log);
     };
+    // F1 review 1, in a hub of its own (the other cases keep their index layout): the five sharers also share
+    // core.confirmation. The matrix reads only addons.inventory: the 5 core rows are never read (unfiltered, they
+    // added 10: 5 rows and 5 consent lookups); at most 1 more, the index range's end probe landing on the next kind.
+    const plain: number[] = [];
+    const five_sharers = await once(sharing.owner.device, sharing.guildId, 200, plain);
+    const coreHub = await openHub();
+    const coreReads: number[] = [];
+    let five_sharers_with_core: ReturnType<typeof sum>;
+    try {
+      const withCore = await seedGuild(coreHub);
+      for (let i = 0; i < 5; i++) {
+        const memberId = (await addMember(coreHub, withCore.guildId)).memberId;
+        for (const kind of ["addons.inventory", "core.confirmation"]) await store(withCore.guildId, memberId, kind, coreHub);
+      }
+      five_sharers_with_core = await once(withCore.owner.device, withCore.guildId, 200, coreReads, coreHub);
+    } finally {
+      await coreHub.dispose();
+    }
+    expect([coreReads.length, plain.length]).toEqual([1, 1]);
+    expect((coreReads[0] ?? 99) - (plain[0] ?? 0)).toBeLessThanOrEqual(1);
     return {
-      case: "one signed GET: deviceFind + guildGet + memberGet + memberListStatus + sectionMatrixGuild (a pending or suspended viewer stops after memberGet, 403; a revoked device after deviceFind, 401). No write (no request_nonce row, no reservation). Grows with the guild: one row per member and one per live, covered section (MATRIX_LIMIT 1000 each; hitting the cap is 500 matrix_too_large, not a truncated 200)",
-      five_sharers: await once(sharing.owner.device, sharing.guildId, 200),
+      case: "one signed GET: deviceFind + guildGet + memberGet + memberListStatus + one sectionMatrixGuild per matrix kind (catalog v1: addons.inventory only; a self-only kind such as core.confirmation is never read) (a pending or suspended viewer stops after memberGet, 403; a revoked device after deviceFind, 401). No write (no request_nonce row, no reservation). Grows with the guild: one row per member and one per live, covered section (MATRIX_LIMIT 1000 each; hitting the cap is 500 matrix_too_large, not a truncated 200)",
+      five_sharers,
+      five_sharers_with_core,
       none_sharing: await once(quiet.owner.device, quiet.guildId, 200),
       pending: await once(pending.device, sharing.guildId, 403),
       revoked: await once(revoked.device, sharing.guildId, 401),

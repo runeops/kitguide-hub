@@ -244,6 +244,34 @@ describe("GET /v1/guild/addons: the guild's sharers", () => {
     expect(await out(await matrix(g.owner, g))).toEqual(fail(500, "matrix_too_large"));
   });
 
+  it("F1 review 1: 500 sharers of addons.inventory and core.confirmation is 200 with 500 sharers; hidden core rows never count toward the cap", { timeout: 60_000 }, async () => {
+    const g = await seedGuild(hub);
+    const db = hub.d1.members;
+    const members = Array.from({ length: 500 }, () => newId());
+    const at = hub.now - MIN;
+    const stmts = members.flatMap((id) => [
+      db.prepare(QUERIES.memberInsert.sql).bind(g.guildId, id, "member", "active", T0, T0),
+      ...[KIND, "core.confirmation"].flatMap((kind) => {
+        const body = kind === KIND
+          ? JSON.stringify(share(new Date(at).toISOString()).sections[0])
+          : JSON.stringify({ kind, section_version: 1, consent_group: kind, observed_at: new Date(at).toISOString(), source: "saved_variables", confidence: "verified", core_revision: 2, result: "observed" });
+        return [
+          db.prepare(QUERIES.consentGrant.sql).bind(g.guildId, id, kind, "guild", 1, 1, hub.now),
+          db.prepare(QUERIES.sectionUpsert.sql).bind(kind, at, hub.now, hub.now, hub.now + RETENTION_MS, new Uint8Array(32).fill(5), body, g.guildId, id, kind, 1, 1),
+        ];
+      }),
+    ]);
+    for (let i = 0; i < stmts.length; i += 100) await db.batch(stmts.slice(i, i + 100));
+    expect(await hub.count("SELECT count(*) AS n FROM section WHERE guild_id = ?", g.guildId)).toBe(1000);
+    const res = await matrix(g.owner, g);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    const body = JSON.parse(text) as MatrixBody;
+    expect(ids(body)).toEqual(sorted(...members));
+    expect(body.sharers.flatMap((s) => s.sections.map((x) => x["kind"])).every((k) => k === KIND)).toBe(true);
+    expect(text).not.toMatch(/core|revision|result|saved_variables/);
+  });
+
   it("reads the hub clock once per request", async () => {
     const g = await seedGuild(hub);
     await storeMarkedSection(hub, g.guildId, g.owner.memberId, "one-clock-mark");

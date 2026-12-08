@@ -50,7 +50,7 @@ The content has a header line, then one line per catalog section kind except `co
 | no live section | `core: pending (nothing shared live: not shared, sharing turned off, or expired)` |
 | stored copy unknown, or a revision or result missing or outside the catalog | `core: pending (unknown: <reason>)` (`not_in_catalog` or `unreadable`) |
 
-"Core N observed" appears only when the stored `result` is exactly `observed` (zero false matches). The stale band is shown, never reinterpreted: a stale `observed` stays observed with its band. The section is self-only: `GET /v1/guild/addons` drops it for every role (`SELF_ONLY_KINDS` in `src/routes/read.ts`), and any later board, role or DM code must not list it either.
+"Core N observed" appears only when the stored `result` is exactly `observed` (zero false matches). The stale band is shown, never reinterpreted: a stale `observed` stays observed with its band. The section is self-only: `GET /v1/guild/addons` never reads it for any role (its `sectionMatrixGuild` read binds each kind the role may see, `matrixKinds` in `src/routes/read.ts`, never a `SELF_ONLY_KINDS` kind, so hidden rows never count toward the 1,000-row cap), and any later board, role or DM code must not list it either.
 
 It never shows entries, addon names or versions, raw SavedVariables, settings, notes, paths, account ids, BattleTags, emails, game GUIDs, member ids, guild ids (hub or Discord), hashes or keys. It shows no "N of M", no coverage count, and no other member. Officers and owners see only their own sections here.
 

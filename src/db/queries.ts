@@ -368,15 +368,15 @@ export const QUERIES = {
     binds: ["guild_id", "kind", "now", "limit"],
   },
   /**
-   * H-06b GET /v1/guild/addons: every live, covered section of the guild, every kind, at most `limit` (MATRIX_LIMIT
-   * in src/routes/read.ts). Guild-scoped (the verified signer's guild only); CONSENT_GUARD is the last conjunct as on
-   * every read. The route keeps only active members' rows and the kinds the viewer's role may see, and fails closed
-   * (500 matrix_too_large) if this read hits the cap.
+   * H-06b GET /v1/guild/addons: the guild's live, covered sections of one bound `kind`, at most `limit` (MATRIX_LIMIT
+   * in src/routes/read.ts), once per kind in read.ts matrixKinds, so a self-only kind is never read nor counted. Guild-
+   * scoped (the verified signer's guild only); CONSENT_GUARD is the last conjunct as on every read. The route keeps
+   * only active members' rows and fails closed (500 matrix_too_large) if a read hits the cap.
    */
   sectionMatrixGuild: {
     scope: "guild",
-    sql: `SELECT member_id, kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, body FROM section WHERE guild_id = ? AND expires_at > ? AND ${CONSENT_GUARD} LIMIT ?`,
-    binds: ["guild_id", "now", "limit"],
+    sql: `SELECT member_id, kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, body FROM section WHERE guild_id = ? AND kind = ? AND expires_at > ? AND ${CONSENT_GUARD} LIMIT ?`,
+    binds: ["guild_id", "kind", "now", "limit"],
   },
 
   tombstonePut: {
