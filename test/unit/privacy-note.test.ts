@@ -48,15 +48,15 @@ describe("docs/privacy-note.md", () => {
     ["each Discord contact kind is its own opt-in", "Each Discord contact kind (board posts, linked roles, each kind of DM) is a separate opt-in"],
     ["your shared rows are kept for 30 days", "Your shared rows are kept for 30 days after"],
     ["any sharing group can be turned off at any time", "Turn a sharing group off at any time: that group's data is deleted at once."],
-    // core.confirmation (Lead Q4 a, 2026-12-08). Citations, trunk 30f457d: shares catalog.json:244-247, formats/guildhub/v1/README.md:62; allowlist catalog.json description, docs/device-auth.md:171;
+    // core.confirmation (Lead Q4 a, 2026-12-08). Citations, trunk 30f457d: shares catalog.json:244-247, :289 observed_at, :299 source (exporter's SavedVariables, read by the app), :309 confidence, formats/guildhub/v1/README.md:62; allowlist catalog.json description, docs/device-auth.md:171;
     // self, own reads: test/integration/me.test.ts:185, test/discord/kit.test.ts:439, test/unit/audience.test.ts:140; never the matrix: src/routes/read.ts:43-51, test/integration/guild-addons.test.ts:135, :251;
-    // own group, refused whole: test/integration/upload.test.ts:321, consent-heartbeat.test.ts:91, :125; off/forget: migrations/members/0002_consent_drops_sections.sql:12-24, test/integration/forget-replay.test.ts:288.
-    ["core.confirmation shares only the revision and its result", "It records only the published core revision number and whether that revision was observed in game or is still pending"],
-    ["core.confirmation holds only catalog fields", "only the fields in the published field catalog for it: no character, account, path, digest, publisher or free text"],
-    ["core.confirmation is for you only, on your own reads", "for you only (catalog audience `self`). Only you see it, on your own reads: your own GET /v1/me and your own Discord /kit."],
-    ["core.confirmation is never in the guild matrix or a guild view", "it never appears in the guild addon matrix or any guild view, for any role, not even in your own row"],
+    // own group, refused whole: test/integration/upload.test.ts:321, consent-heartbeat.test.ts:91, :125; off/forget: migrations/members/0002_consent_drops_sections.sql:12-24, test/integration/forget-replay.test.ts:288. Each row pins whole sentences, so dropping any clause fails.
+    ["core.confirmation is its own group and shares only the revision, its result, source (exporter's saved data), confidence and observed time", "A core revision confirmation (core.confirmation) is its own sharing group. It records only the published core revision number and whether that revision was observed in game or is still pending, with where it came from (the app reads it from the in-game exporter's saved data), how sure the app is and when it was observed."],
+    ["core.confirmation holds only catalog fields", "It holds only the fields in the published field catalog for it: no character, account, path, digest, publisher or free text."],
+    ["core.confirmation is for you only, on your own reads", "Your core revision confirmation is for you only (catalog audience `self`). Only you see it, on your own reads: your own GET /v1/me and your own Discord /kit."],
+    ["core.confirmation is never seen by other members, the guild matrix or a guild view", "Other members never see it, and it never appears in the guild addon matrix or any guild view, for any role, not even in your own row."],
     ["core.confirmation is its own group; an upload without it is refused whole", "Without your consent for that group, an upload that carries it is refused whole and nothing is written."],
-    ["core.confirmation: group off and forget delete it", 'turning its sharing group off deletes it at once, and "Leave and forget me" deletes it'],
+    ["core.confirmation: group off and forget delete it", 'This includes your core revision confirmation: turning its sharing group off deletes it at once, and "Leave and forget me" deletes it with the rest of your data.'],
   ])("states %s", (_fact, text) => {
     expect(note).toContain(text);
   });
