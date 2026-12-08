@@ -88,9 +88,9 @@ describe("mounting and the catalog's consent groups", () => {
     expect(AUDIT_ACTIONS).toContain("consent_grant");
   });
 
-  it("catalog v1 has one consent group, addons.inventory, at section version 1 for audience guild", () => {
+  it("catalog v1 has two consent groups, addons.inventory and core.confirmation, each at section version 1 for audience guild", () => {
     expect(CATALOG.catalog_version).toBe(1);
-    expect([...CONSENT_GROUPS]).toEqual([[KIND, { sectionVersion: 1, audience: "guild" }]]);
+    expect([...CONSENT_GROUPS]).toEqual([[KIND, { sectionVersion: 1, audience: "guild" }], ["core.confirmation", { sectionVersion: 1, audience: "guild" }]]);
   });
 
   it("consentGroups fails closed on a catalog a consent row cannot hold (two section versions or audiences in one group, or an audience no row holds)", () => {

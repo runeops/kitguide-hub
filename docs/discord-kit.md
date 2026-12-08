@@ -33,11 +33,24 @@ Every reply is ephemeral and content only: `{"type":4,"data":{"content":…,"fla
 
 An `active` member of the bound hub guild, while that guild is `active` or `frozen`. A frozen guild still serves, as `GET /v1/me` does. `HUB_UPLOAD_FREEZE` never affects `/kit`.
 
-The content has a header line and then one line per catalog section kind:
+The content has a header line, then one line per catalog section kind except `core.confirmation`, then the core line (below):
 
 * **observed**: the caller's own live, covered section through `serveSection` (consent guard and expiry as in `GET /v1/me`). It shows `source`, `confidence`, `observed_at`, the age (from `age_ms`, as the largest whole unit) and the stale band (`fresh`, `aging`, `stale`).
 * **pending (nothing shared live: not shared, sharing turned off, or expired)**: there is no live section of that kind. The hub cannot tell these three apart on this path, and an old value is never shown.
 * **pending (unknown: `<reason>`)**: `serveSection` marked the stored copy unknown (`not_in_catalog`, `unreadable`). It never shows `0` and never an old value.
+
+### The core line (F1, D-022)
+
+`core.confirmation` (the member's own confirmation of a published core revision; `formats/guildhub/v1/README.md`) never gets a generic kind line. One line, after the other kind lines, prints `core_revision` (`<N>`) and `result` from the served section's `data`:
+
+| Case | Line |
+|---|---|
+| live section, result `observed` | `core: Core <N> observed (source saved_variables, confidence <c>, observed <stamp>, age <age>, <band>)` |
+| live section, result `pending` | `core: Core <N> pending (source saved_variables, confidence <c>, observed <stamp>, age <age>, <band>)` |
+| no live section | `core: pending (nothing shared live: not shared, sharing turned off, or expired)` |
+| stored copy unknown, or a revision or result missing or outside the catalog | `core: pending (unknown: <reason>)` (`not_in_catalog` or `unreadable`) |
+
+"Core N observed" appears only when the stored `result` is exactly `observed` (zero false matches). The stale band is shown, never reinterpreted: a stale `observed` stays observed with its band. The section is self-only: `GET /v1/guild/addons` drops it for every role (`SELF_ONLY_KINDS` in `src/routes/read.ts`), and any later board, role or DM code must not list it either.
 
 It never shows entries, addon names or versions, raw SavedVariables, settings, notes, paths, account ids, BattleTags, emails, game GUIDs, member ids, guild ids (hub or Discord), hashes or keys. It shows no "N of M", no coverage count, and no other member. Officers and owners see only their own sections here.
 
@@ -66,7 +79,7 @@ The following are not part of H-12:
 * multi-guild binding, a route to set the binding, and any migration or new query;
 * command registration, any real Discord call, and the Nathan-run application setup;
 * throttling this route (H-10);
-* the D-022 core-revision next-step text (follow-on F1, paired with the App);
+* the D-022 core-revision next-step text: done in F1 (the core line above); the App's paired Today card is the App's slice;
 * D-027;
 * coverage counts.
 

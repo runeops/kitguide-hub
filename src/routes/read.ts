@@ -1,5 +1,6 @@
 // GET /v1/guild/addons (H-06b): the guild addon matrix. The live, covered catalog sections (catalog v1:
-// addons.inventory) of the active members of the signer's guild who share them, cut to what the viewer's role may see.
+// addons.inventory; never a SELF_ONLY_KINDS section) of the active members of the signer's guild who share them, cut
+// to what the viewer's role may see.
 // Contract: docs/device-auth.md "Guild addon matrix (H-06b)"; tests: test/integration/guild-addons.test.ts (with the
 // cross-tenant harness test/helpers-isolation.ts), test/unit/audience.test.ts and test/unit/read-matrix.test.ts.
 //
@@ -24,7 +25,8 @@
 // sections the viewer may not see) is not listed at all: no stub, no "not sharing" flag, no count (D-026).
 // Who sees what (audienceVisible): a catalog audience "guild" is seen by members, officers and owners; "officers" by
 // officers and owners only; "hub" and any audience the hub does not know by nobody. The rule applies to a whole
-// section and to each of its fields (a hidden field takes its sub-fields with it).
+// section and to each of its fields (a hidden field takes its sub-fields with it). A self-only kind (F1:
+// core.confirmation, D-022) is in no role's view, the viewer's own row included; only GET /v1/me and /kit serve it.
 // A sharer is named by their hub member_id (opaque, per guild) and nothing else: never a guild id, device id, key,
 // code, hash or Discord ID. Values go out through the catalog only (serveSection, as in GET /v1/me). Nothing here logs.
 import { requireSigner, type SignerDeps } from "../auth/device-key.ts";
@@ -50,15 +52,19 @@ export function audienceVisible(audience: string, role: ViewerRole): boolean {
   return Object.hasOwn(AUDIENCE_ROLES, audience) && (AUDIENCE_ROLES[audience] ?? []).includes(role);
 }
 
+/** Section kinds only their own member may see (D-022 "one self-only Hub interaction"): never in the matrix. */
+export const SELF_ONLY_KINDS: ReadonlySet<string> = new Set(["core.confirmation"]);
+
 /**
  * Pure: the part of `catalog` a viewer with `role` may see in other members' shares: each section whose audience is
- * visible, holding only its visible fields. A field under a hidden field (`a` hides `a[].b`) is hidden with it. A
- * section whose own kind or observed_at field is hidden cannot be read and is served as `unreadable`.
+ * visible and whose kind is not self-only, holding only its visible fields. A field under a hidden field (`a` hides
+ * `a[].b`) is hidden with it. A section whose own kind or observed_at field is hidden cannot be read and is served as
+ * `unreadable`.
  */
 export function visibleCatalog(catalog: Catalog, role: ViewerRole): CatalogView {
   const sections = new Map<string, ServedSectionDef>();
   for (const s of catalog.sections) {
-    if (!audienceVisible(s.audience, role)) continue;
+    if (SELF_ONLY_KINDS.has(s.kind) || !audienceVisible(s.audience, role)) continue;
     const hidden: string[] = [];
     const fields = s.fields.filter((f) => {
       const show = audienceVisible(f.audience, role) && !hidden.some((h) => f.path.startsWith(`${h}[].`) || f.path.startsWith(`${h}.`));
@@ -78,9 +84,9 @@ const VIEWS: Readonly<Record<ViewerRole, CatalogView>> = {
 };
 
 /**
- * Rows per guild-scoped read (memberListStatus, sectionMatrixGuild): the tenant layer's MAX_LIMIT. G1 has one section
- * kind and a guild of about 24 members (a few dozen at most), so neither read comes near it. There is no pagination:
- * requireComplete refuses a result that hits the cap, so a 200 is always a complete matrix.
+ * Rows per guild-scoped read (memberListStatus, sectionMatrixGuild): the tenant layer's MAX_LIMIT. G1 has two section
+ * kinds (one guild-visible) and a guild of about 24 members (a few dozen at most), so neither read comes near it. There
+ * is no pagination: requireComplete refuses a result that hits the cap, so a 200 is always a complete matrix.
  */
 export const MATRIX_LIMIT = 1000;
 

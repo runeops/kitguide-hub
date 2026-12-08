@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { RETENTION_MS } from "../../src/db/columns.ts";
 import { FULL_VIEW, serveSection } from "../../src/routes/me.ts";
-import { AUDIENCE_ROLES, audienceVisible, visibleCatalog, type ViewerRole } from "../../src/routes/read.ts";
+import { AUDIENCE_ROLES, audienceVisible, SELF_ONLY_KINDS, visibleCatalog, type ViewerRole } from "../../src/routes/read.ts";
 import { CATALOG, type Catalog, type CatalogField, type CatalogSection } from "../../src/validate/catalog.ts";
 
 const ROLES: readonly ViewerRole[] = ["member", "officer", "owner"];
@@ -58,10 +58,10 @@ describe("audienceVisible", () => {
     expect(Object.hasOwn(AUDIENCE_ROLES, "hub")).toBe(false);
   });
 
-  it("catalog v1 uses only the audiences its vocab names (hub and guild), so its sections are all guild-visible", () => {
+  it("catalog v1 uses only the audiences its vocab names (hub and guild); both its sections carry audience guild (consent rows hold only guild)", () => {
     const used = new Set([...CATALOG.envelope, ...CATALOG.sections.flatMap((s) => [s, ...s.fields])].map((x) => x.audience));
     expect([...used].sort()).toEqual(Object.keys(CATALOG.vocab.audience).sort());
-    expect(CATALOG.sections.map((s) => [s.kind, s.audience])).toEqual([["addons.inventory", "guild"]]);
+    expect(CATALOG.sections.map((s) => [s.kind, s.audience])).toEqual([["addons.inventory", "guild"], ["core.confirmation", "guild"]]);
   });
 });
 
@@ -92,6 +92,15 @@ describe("visibleCatalog", () => {
     const s = serveSection(row("addons.officer_view"), T, visibleCatalog(TEST_CATALOG, "member"));
     expect(s).toMatchObject({ audience: null, data: null, unknown_reason: "not_in_catalog" });
     expect(JSON.stringify(s)).not.toContain("audience-mark");
+  });
+
+  it("F1 self-only (Lead 2a*): core.confirmation is in no role's view; every other kind keeps its audience rule", () => {
+    expect(SELF_ONLY_KINDS).toEqual(new Set(["core.confirmation"]));
+    for (const role of ROLES) {
+      expect([...visibleCatalog(CATALOG, role).sections.keys()], role).toEqual(["addons.inventory"]);
+      expect(visibleCatalog(TEST_CATALOG, role).sections.has("addons.inventory"), role).toBe(true);
+    }
+    expect([...FULL_VIEW.sections.keys()]).toEqual(["addons.inventory", "core.confirmation"]);
   });
 
   it("catalog v1 serves every role exactly what GET /v1/me serves the member (all guild fields)", () => {

@@ -20,12 +20,27 @@ describe("catalog compile", () => {
     expect(ENVELOPE.props.get("sections")).toMatchObject({ node: "array", min: 1, max: 8, item: "section" });
   });
 
-  it("v1 has one section kind, addons.inventory v1, with source, observed_at and confidence required", () => {
-    expect([...SECTIONS.keys()]).toEqual(["addons.inventory"]);
+  it("v1 has two section kinds, addons.inventory v1 and core.confirmation v1, with source, observed_at and confidence required", () => {
+    expect([...SECTIONS.keys()]).toEqual(["addons.inventory", "core.confirmation"]);
     expect(inventory?.version).toBe(1);
     for (const k of ["kind", "section_version", "consent_group", "observed_at", "source", "confidence", "entries"]) {
       expect(inventory?.node.required, k).toContain(k);
     }
+  });
+
+  it("core.confirmation (F1): every field required; core_revision an integer 1..9999; result observed or pending; source saved_variables; no other field", () => {
+    const core = SECTIONS.get("core.confirmation");
+    const leaf = (k: string) => core?.node.props.get(k) as LeafNode;
+    expect(core?.version).toBe(1);
+    expect([...(core?.node.props.keys() ?? [])]).toEqual(["kind", "section_version", "consent_group", "observed_at", "source", "confidence", "core_revision", "result"]);
+    expect(core?.node.required).toEqual([...(core?.node.props.keys() ?? [])]);
+    expect(leaf("core_revision")).toMatchObject({ type: "integer", nullable: false, minimum: 1, maximum: 9999 });
+    expect(leaf("result").enumValues).toEqual(new Set(["observed", "pending"]));
+    expect(leaf("source").enumValues).toEqual(new Set(["saved_variables"]));
+    expect(leaf("confidence").enumValues).toEqual(new Set(["verified", "likely", "unverified"]));
+    const section = CATALOG.sections.find((s) => s.kind === "core.confirmation");
+    expect([section?.consent_group, section?.audience, section?.retention]).toEqual(["core.confirmation", "guild", "latest_only_30d"]);
+    expect(section?.fields.find((f) => f.path === "sections[].consent_group")?.ids).toEqual(["core.confirmation"]);
   });
 
   it("entries: at most 500, one per family; reason fields present only when their value is null", () => {

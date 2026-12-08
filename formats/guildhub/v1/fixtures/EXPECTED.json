@@ -4,6 +4,12 @@
     "valid/share.json": {
       "ok": true
     },
+    "valid/core_observed.json": {
+      "ok": true
+    },
+    "valid/core_pending.json": {
+      "ok": true
+    },
     "invalid/bad_json.json": {
       "ok": false,
       "reasons": [
@@ -49,6 +55,15 @@
         }
       ]
     },
+    "invalid/enum_mismatch_core_result.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "enum_mismatch",
+          "path": "/sections/0/result"
+        }
+      ]
+    },
     "invalid/free_text.json": {
       "ok": false,
       "reasons": [
@@ -76,12 +91,39 @@
         }
       ]
     },
+    "invalid/missing_field_core_result.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "missing_field",
+          "path": "/sections/0/result"
+        }
+      ]
+    },
     "invalid/out_of_range.json": {
       "ok": false,
       "reasons": [
         {
           "code": "out_of_range",
           "path": "/sections"
+        }
+      ]
+    },
+    "invalid/out_of_range_core_revision_max.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "out_of_range",
+          "path": "/sections/0/core_revision"
+        }
+      ]
+    },
+    "invalid/out_of_range_core_revision_zero.json": {
+      "ok": false,
+      "reasons": [
+        {
+          "code": "out_of_range",
+          "path": "/sections/0/core_revision"
         }
       ]
     },

@@ -132,6 +132,28 @@ describe("GET /v1/guild/addons: the guild's sharers", () => {
     }
   });
 
+  it("F1 self-only (Lead 2a*): a live, covered core.confirmation is in no viewer's matrix (member, officer, owner, nor its owner's is_self row); a core-only member is not listed", async () => {
+    const g = await seedGuild(hub);
+    const officer = await addMember(hub, g.guildId, "officer");
+    const b = await addMember(hub, g.guildId);
+    const coreOnly = await addMember(hub, g.guildId);
+    await storeMarkedSection(hub, g.guildId, b.memberId, "self-only-b-mark");
+    for (const x of [b, coreOnly]) {
+      const ctx = { guildId: g.guildId, memberId: x.memberId };
+      await hub.tenant.query(ctx, "consentGrant", { consent_group: "core.confirmation", audience: "guild", catalog_version: 1, section_version: 1, granted_at: hub.now });
+      const body = JSON.stringify({ kind: "core.confirmation", section_version: 1, consent_group: "core.confirmation", observed_at: new Date(hub.now - MIN).toISOString(), source: "saved_variables", confidence: "verified", core_revision: 4, result: "observed" });
+      await hub.tenant.query(ctx, "sectionUpsert", { kind: "core.confirmation", observed_at: hub.now - MIN, expires_at: hub.now + RETENTION_MS, content_hash: crypto.getRandomValues(new Uint8Array(32)), body, consent_group: "core.confirmation", catalog_version: 1, section_version: 1 });
+    }
+    expect(await hub.count("SELECT count(*) AS n FROM section WHERE guild_id = ? AND kind = 'core.confirmation'", g.guildId)).toBe(2);
+    for (const [viewer, role] of [[g.owner, "owner"], [officer, "officer"], [b, "member"], [coreOnly, "member"]] as const) {
+      const body = await read(viewer, g);
+      expect([body.viewer.role, ids(body), body.sharers[0]?.is_self], role).toEqual([role, [b.memberId], viewer === b]);
+      expect(body.sharers[0]?.sections.map((s) => s["kind"])).toEqual([KIND]);
+      expect(JSON.stringify(body)).toContain("self-only-b-mark");
+      expect(JSON.stringify(body)).not.toMatch(/core|revision|result|saved_variables/);
+    }
+  });
+
   it("never lists a non-sharer: no section, revoked consent, expired, pending, suspended or removed members are absent, with no stub", async () => {
     const g = await seedGuild(hub);
     const sharer = await addMember(hub, g.guildId);

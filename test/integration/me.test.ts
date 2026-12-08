@@ -182,6 +182,29 @@ describe("GET /v1/me: the signer's own live, covered data", () => {
     expect([b.sections, b.consents]).toEqual([[], []]);
   });
 
+  it("F1 core.confirmation: granted and uploaded through the routes, served to its own member only (revision and result in data); another member of the guild or another guild never sees it", async () => {
+    const g = await seedGuild(hub);
+    const other = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    const n = await addMember(hub, g.guildId);
+    await storeMarkedSection(hub, g.guildId, n.memberId, "core-neighbour-mark");
+    await storeMarkedSection(hub, other.guildId, other.owner.memberId, "core-other-guild-mark");
+    const doc = JSON.parse(readFileSync(join(ROOT, "formats/guildhub/v1/fixtures/valid/core_pending.json"), "utf8")) as { generated_at: string; sections: { observed_at: string }[] };
+    const at = new Date(T0 - MIN).toISOString();
+    doc.generated_at = at;
+    for (const s of doc.sections) s.observed_at = at;
+    expect((await hub.signed(m.device, g.guildId, "POST", "/v1/consent/grant", { consent_group: "core.confirmation", catalog_version: 1, section_version: 1 })).status).toBe(200);
+    expect((await hub.signed(m.device, g.guildId, "POST", "/v1/upload", doc)).status).toBe(200);
+    const mine = await read(m, g);
+    expect(mine.sections).toEqual([expect.objectContaining({ kind: "core.confirmation", consent_group: "core.confirmation", catalog_version: 1, source: "saved_variables", confidence: "verified", observed_at: at, data: { core_revision: 1, result: "pending" } })]);
+    expect(mine.consents).toEqual([{ consent_group: "core.confirmation", audience: "guild", catalog_version: 1, section_version: 1, granted_at: T0 }]);
+    for (const [viewer, guild] of [[n, g], [other.owner, other]] as const) {
+      const text = await (await me(viewer, guild)).text();
+      expect(text).toContain("mark");
+      expect(text).not.toMatch(/core\.confirmation|core_revision|saved_variables/);
+    }
+  });
+
   it("a stored copy is served by the catalog only: a key outside it is never served", async () => {
     const g = await seedGuild(hub);
     await storeMarkedSection(hub, g.guildId, g.owner.memberId, "catalog-only-mark");
