@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -75,9 +76,11 @@ describe("web", () => {
     expect(visible(read("consent/index.html"))).toContain(fact);
   });
 
-  it("tokens.css is a marked placeholder holding named custom properties only", () => {
+  // Front-door design tokens: runeops/kitguide design/dist-tokens/tokens.css @ 7d47f4d, the same pin as the App.
+  it("tokens.css is the pinned front-door file holding named custom properties only", () => {
     const css = read("tokens.css");
-    expect(css).toMatch(/PLACEHOLDER pending vendoring/);
+    expect(createHash("sha256").update(readFileSync(join(WEB, "tokens.css"))).digest("hex")).toBe("ec5f67ef312dac0495c9caf4da8ec8cae6090ac3311869b595a765dffc031fd5");
+    expect(css).not.toMatch(/PLACEHOLDER|--kg-/);
     const declarations = css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[\w-]+\s*:/g) ?? [];
     expect(declarations.length).toBeGreaterThan(0);
     for (const d of declarations) expect(d).toMatch(/^--/);

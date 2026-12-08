@@ -19,7 +19,7 @@ function root(css: string | Buffer | null, digest: string | null): string {
 }
 
 const BAD: Array<[string, string, string]> = [
-  ["edited copy", cssText.replace("--kg-bg", "--kg-bg-edited"), DIGEST],
+  ["edited copy", cssText.replace("--bg:", "--bg-edited:"), DIGEST],
   ["appended copy", cssText + "/* edit */\n", DIGEST],
   ["CRLF copy", cssText.replace(/\n/g, "\r\n"), DIGEST],
   ["digest for another file", cssText, DIGEST.replace(HEX, "0".repeat(64))],
@@ -45,6 +45,7 @@ describe("check-tokens", () => {
   });
 
   it.each(BAD)("flags %s, and the CLI exits 1", (_name, css, digest) => {
+    expect(css !== cssText || digest !== DIGEST).toBe(true); // the mutation really changed something
     expect(checkTokens(Buffer.from(css), digest).length).toBeGreaterThan(0);
     expect(runScript("check-tokens.mjs", [root(css, digest)]).code).toBe(1);
   });
