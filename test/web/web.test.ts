@@ -63,6 +63,13 @@ describe("web", () => {
     "Each Discord contact kind (board posts, linked roles, each kind of DM) is a separate opt-in",
     "Your shared rows are kept for 30 days after",
     "Turn a sharing group off at any time: that group's data is deleted at once.",
+    // core.confirmation rows, verbatim from test/unit/privacy-note.test.ts:54-59 (citations at :51-53).
+    "A core revision confirmation (core.confirmation) is its own sharing group. It records only the published core revision number and whether that revision was observed in game or is still pending, with where it came from (the app reads it from the in-game exporter's saved data), how sure the app is and when it was observed.",
+    "It holds only the fields in the published field catalog for it: no character, account, path, digest, publisher or free text.",
+    "Your core revision confirmation is for you only (catalog audience `self`). Only you see it, on your own reads: your own GET /v1/me and your own Discord /kit.",
+    "Other members never see it, and it never appears in the guild addon matrix or any guild view, for any role, not even in your own row.",
+    "Without your consent for that group, an upload that carries it is refused whole and nothing is written.",
+    'This includes your core revision confirmation: turning its sharing group off deletes it at once, and "Leave and forget me" deletes it with the rest of your data.',
   ])("the privacy note and the consent page both state: %s", (fact) => {
     expect(collapse(readFileSync(join(ROOT, "docs/privacy-note.md"), "utf8"))).toContain(fact);
     expect(visible(read("consent/index.html"))).toContain(fact);
