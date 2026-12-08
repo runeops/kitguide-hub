@@ -3,3 +3,4 @@ coverage/
 .wrangler/
 .dev.vars*
 *.log
+wrangler.deploy.jsonc

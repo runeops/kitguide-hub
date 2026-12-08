@@ -46,6 +46,8 @@ Replay and the expiry purge (H-07c): a cron (`wrangler.jsonc`, every 15 minutes)
 
 `/kit` (H-12, synthetic proof): `POST /discord/interactions` verifies every request's Ed25519 signature and 5-minute timestamp against `DISCORD_PUBLIC_KEY`, then answers `/kit` with an ephemeral reply only the caller sees. It shows the observed-or-pending status of their own shared catalog sections in the one hub guild the deployment is bound to (two Worker secrets). Every refusal gets one identical not-available reply. It reads only and calls nothing outbound. It is not registered with Discord; see [docs/discord-kit.md](docs/discord-kit.md).
 
+Budget and deploy (H-10): a per-member login throttle (6 callback logins per member per UTC day, member migration 0010), the Free-tier budget in [docs/budget.md](docs/budget.md) (checked by `test/integration/budget.test.ts`), and the operator's deploy runbook [docs/runbook.md](docs/runbook.md), a document only: nothing here deploys.
+
 Not built yet: the meta route, the kill switch, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
 
 Rules: `docs/KITGUIDE.md` (pinned project reference), then `docs/MODULE.md` (hub lane rules).

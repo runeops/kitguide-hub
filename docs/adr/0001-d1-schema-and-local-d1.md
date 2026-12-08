@@ -15,7 +15,7 @@ Tests and `check-forget-manifest` run against **miniflare** (exact-pinned devDep
 ## Migrations
 
 - `migrations/members/NNNN_name.sql` and `migrations/forget-log/NNNN_name.sql` are numbered from 0001 with no gaps. They are forward-only: no DROP, transaction control, PRAGMA or ATTACH. `scripts/apply-migrations.mjs` lints them and applies each file atomically in one D1 batch, recording it in `d1_migrations` as wrangler does.
-- Real databases are Nathan's: `wrangler d1 migrations apply` per the H-10 runbook. Wrangler reads `migrations_dir` per D1 from `wrangler.jsonc`, which `check-bindings` does not allow today, so H-10 must widen it.
+- Real databases are Nathan's: `wrangler d1 migrations apply` per the H-10 runbook. Wrangler reads `migrations_dir` per D1 from `wrangler.jsonc`; `check-bindings` allows it (H-10b) with exactly `migrations/members` for `members` and `migrations/forget-log` for `forget_log`, in every scope.
 - Because DROP is banned, a SQL `IN (…)` enum cannot be widened later without a table rebuild. SQL enums are therefore used only for small, closed sets (guild and member status, role, key algorithm, forget action). Growing sets (contact kind, audit action, tombstone kind, audience) are `code_enum`: SQL enforces the `[a-z][a-z0-9_]{0,31}` shape, and `src/db/columns.ts` holds the values, which the tenant layer enforces.
 
 ## Schema rules

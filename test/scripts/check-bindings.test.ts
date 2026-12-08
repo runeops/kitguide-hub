@@ -12,6 +12,7 @@ const D1 = [
   { binding: "members", database_name: "m" },
   { binding: "forget_log", database_name: "f" },
 ];
+const D1_DIRS = ["migrations/members", "migrations/forget-log"];
 const base = () => ({ name: "kitguide-hub", main: "src/index.ts", compatibility_date: "2026-12-01", d1_databases: D1 });
 // Id keys are assembled at run time so no committed file carries one.
 const ID = (kind: string) => `${kind}_` + "id";
@@ -52,6 +53,14 @@ describe("check-bindings", () => {
     expect(checkBindings(JSON.stringify({ ...base(), rules: {} }))).toContainEqual(expect.stringContaining("$.rules: must be an array"));
     const env = { ...base(), env: { production: { d1_databases: D1, rules: [rule] } } };
     expect(checkBindings(JSON.stringify(env))).toContainEqual(expect.stringContaining("$.env.production.rules: key not allowed"));
+  });
+
+  it("H-10b: the repo config points each D1 at its own migrations_dir; the key is optional, in the root and in an env", () => {
+    const text = readFileSync(join(ROOT, "wrangler.jsonc"), "utf8");
+    for (const [b, db, dir] of [["members", "members", D1_DIRS[0]], ["forget_log", "forget-log", D1_DIRS[1]]]) expect(text).toContain(`{ "binding": "${b}", "database_name": "kitguide-hub-${db}", "migrations_dir": "${dir}" }`);
+    const dirs = [{ ...D1[0], migrations_dir: "migrations/members" }, { ...D1[1], migrations_dir: "migrations/forget-log" }];
+    expect(checkBindings(JSON.stringify({ ...base(), d1_databases: dirs }))).toEqual([]);
+    expect(checkBindings(JSON.stringify({ ...base(), d1_databases: [dirs[0], D1[1]], env: { prod: { d1_databases: [D1[0], dirs[1]] } } }))).toEqual([]);
   });
 
   it("passes a minimal good config, a narrowing env override, several full envs, and an empty env map", () => {
@@ -105,6 +114,14 @@ describe("check-bindings", () => {
     ["a duplicate cron", () => ({ ...base(), triggers: { crons: ["0 * * * *", "0 * * * *"] } }), "$.triggers.crons: duplicate cron"],
     ["an id inside triggers", () => ({ ...base(), triggers: { crons: [], [ID("account")]: FAKE } }), "ids must never be committed"],
     ["triggers inside an env", () => ({ ...base(), env: { production: { d1_databases: D1, triggers: { crons: ["0 * * * *"] } } } }), "$.env.production.triggers: key not allowed"],
+    // H-10b: migrations_dir is exactly that binding's own directory, in every scope; nothing else passes.
+    ...([
+      ["another migrations_dir", "migrations", 0], ["an absolute migrations_dir", "/migrations/members", 0], ["a .. migrations_dir", "migrations/../migrations/members", 0],
+      ["a trailing-slash migrations_dir", "migrations/members/", 0], ["a backslash migrations_dir", "migrations\\members", 0], ["the other D1's migrations_dir", "migrations/forget-log", 0],
+      ["the other D1's migrations_dir on forget_log", "migrations/members", 1], ["a numeric migrations_dir", 1, 1], ["a null migrations_dir", null, 1],
+    ] as const).map(([name, dir, i]): [string, () => unknown, string] => [name, () => ({ ...base(), d1_databases: D1.map((d, j) => (j === i ? { ...d, migrations_dir: dir } : d)) }), `$.d1_databases[${i}].migrations_dir: must be exactly ${D1_DIRS[i]}`]),
+    ["a wrong migrations_dir in an env", () => ({ ...base(), env: { prod: { d1_databases: [D1[0], { ...D1[1], migrations_dir: "migrations/members" }] } } }), "$.env.prod.d1_databases[1].migrations_dir: must be exactly migrations/forget-log"],
+    ["a migrations_dir on a refused binding", () => ({ ...base(), d1_databases: [...D1, { binding: "constructor", database_name: "c", migrations_dir: "migrations/members" }] }), "$.d1_databases[2].migrations_dir: must be exactly"],
   ])("flags %s", (_name, make, expected) => {
     expect(checkBindings(JSON.stringify(make()))).toContainEqual(expect.stringContaining(expected));
   });

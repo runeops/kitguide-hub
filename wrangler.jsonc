@@ -2,13 +2,14 @@
 // (docs/MODULE.md rule 14). Bindings: these two D1s only (rule 16); scripts/check-bindings.mjs enforces it.
 // H-07c: one cron (of the 5 Workers Free allows), the scheduled expiry purge and forget replay (src/forget/purge.ts
 // SCHEDULED_CRON; every 15 minutes, bounded work per tick, the rest on the next one).
+// H-10b: each D1's migrations_dir points `wrangler d1 migrations apply` at its own folder (docs/runbook.md); not a binding.
 {
   "name": "kitguide-hub",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "d1_databases": [
-    { "binding": "members", "database_name": "kitguide-hub-members" },
-    { "binding": "forget_log", "database_name": "kitguide-hub-forget-log" }
+    { "binding": "members", "database_name": "kitguide-hub-members", "migrations_dir": "migrations/members" },
+    { "binding": "forget_log", "database_name": "kitguide-hub-forget-log", "migrations_dir": "migrations/forget-log" }
   ],
   "triggers": { "crons": ["*/15 * * * *"] },
   // H-09: bundles web/tokens.css as a Text module (src/web.ts; .html is a built-in Text rule). Not a binding.

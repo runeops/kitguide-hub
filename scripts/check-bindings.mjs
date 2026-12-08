@@ -6,6 +6,7 @@
 // Workers Free limit) cron strings of five fields (the scheduled purge and replay). A trigger is not a binding.
 // H-09: the top level (never an env) may also hold `rules`, module rules that bundle static text only: each a Text rule
 // (keys type, globs, fallthrough) whose globs are **/*.css, **/*.html or **/*.txt. A rule is not a binding.
+// H-10b: a D1 entry may also hold `migrations_dir` (wrangler d1 migrations apply), exactly its own binding's directory.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse, printParseErrorCode, visit } from "jsonc-parser";
@@ -18,7 +19,9 @@ export const MAX_CRONS = 5;
 /** Five space-separated fields of digits, `*`, `/`, `,` and `-` (no names, no seconds field, no `@` shorthand). */
 const CRON_RE = /^[0-9*/,-]+( [0-9*/,-]+){4}$/;
 const ENV_KEYS = ["name", "d1_databases"];
-const D1_KEYS = ["binding", "database_name"];
+const D1_KEYS = ["binding", "database_name", "migrations_dir"];
+/** H-10b: the only migrations_dir each D1 may name (docs/runbook.md); no other string, path or type. @type {Record<string, string>} */
+const MIGRATIONS_DIR = { members: "migrations/members", forget_log: "migrations/forget-log" };
 const D1_BINDINGS = ["members", "forget_log"];
 const ID_KEY = /(^|_)(account|database)_id$/;
 
@@ -72,6 +75,8 @@ function checkD1(d1, path, out) {
     if (typeof entry.binding !== "string" || !D1_BINDINGS.includes(entry.binding)) {
       out.push(`${path}[${i}].binding: only ${D1_BINDINGS.join(", ")} allowed`);
     }
+    const dir = typeof entry.binding === "string" && Object.hasOwn(MIGRATIONS_DIR, entry.binding) ? MIGRATIONS_DIR[entry.binding] : undefined;
+    if (Object.hasOwn(entry, "migrations_dir") && (!dir || entry.migrations_dir !== dir)) out.push(`${path}[${i}].migrations_dir: must be exactly ${dir ?? "its binding's directory"}`);
     return entry.binding;
   });
   for (const b of D1_BINDINGS) {
