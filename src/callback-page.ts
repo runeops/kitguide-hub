@@ -15,14 +15,16 @@ const HEADERS = {
   "Cache-Control": "no-store",
 } as const;
 
-/** A q value: 0 to 1 with at most three decimals. Any other q parameter (`q`, `q =0`, `q= 1`, `q=abc`) counts as q=0. */
+/** A q value: 0 to 1, at most three decimals (any other, `q=abc`, is q=0); a parameter: RFC 9110 token=(token|quoted string). */
 const Q_RE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+const PARAM_RE = /^[\w!#$%&'*+.^`|~-]+=(?:[\w!#$%&'*+.^`|~-]+|"[^"]*")$/;
 
 /** The highest q the Accept header gives media range `type` by name (case-insensitive), or 0 when it is not named. */
 function quality(accept: string, type: string): number {
   let best = 0;
   for (const part of accept.split(",")) {
     const [range, ...params] = part.split(";").map((s) => s.trim().toLowerCase());
+    if (params.some((p) => p !== "" && !PARAM_RE.test(p))) return NaN; // `;bogus`, `;q`, `;q =0`: unparseable, so JSON (NaN is never > 0)
     if (range !== type) continue;
     const q = params.map((p) => p.split("=")).find(([name]) => name?.trim() === "q");
     best = Math.max(best, q === undefined ? 1 : q.length === 2 && Q_RE.test(q[1] ?? "") ? Number(q[1]) : 0);

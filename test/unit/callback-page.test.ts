@@ -25,6 +25,7 @@ describe("prefersHtml: html only when text/html is named with q > 0 and above ap
     ["text/html;q=0.5, application/json;q=0.5", false], ["text/html;q=0.4, application/json;q=0.5", false], ["text/html;q=0.1234", false], ["text/html;q=-1", false],
     ["text/html;q=.5", false], ["text/html;q=1.000", true], ["text/html;q=0.001, application/json;q=0", true], ["text/htmlx, application/xhtml+xml", false], [",;,", false],
     ["text/html; q =0, application/json;q=0.5", false], ["text/html;q", false], ["text/html;q= 1", false], ["text/html;q=1=1", false], ["text/html; Q=0", false], ["text/html;level=1", true],
+    ["text/html;bogus", false], ["text/html;q=1;bogus", false], ["text/html, application/json;bogus", false], ["text/html;=1", false], ["text/html;", true], ['text/html;a="b"', true],
   ])("Accept %j -> html %s", (accept, html) => {
     expect(prefersHtml(req(accept))).toBe(html);
   });

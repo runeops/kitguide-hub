@@ -71,6 +71,7 @@ describe("a. browser success: the page with the one-time code, nothing else", ()
     const g = await seedGuild(hub);
     const e = await startEnroll(g);
     const [enrolled, memberId, l] = [await send(reqOf(e), accept), await enrolledId(g), await startLogin(g, e.discordId, true)];
+    expect(await codeHash(codes(enrolled.text)[0] ?? "")).toBe(await pairingHash(memberId)); // the enroll page's code is the live row (a start writes no pairing)
     const login = await send(reqOf(l), accept);
     for (const [r, s] of [[enrolled, e], [login, l]] as const) {
       expect([r.res.status, r.headers, codes(r.text), r.text.includes("expires in 10 minutes")]).toEqual([200, PAGE, [expect.stringMatching(PAIRING_RE)], true]);
