@@ -15,28 +15,29 @@ const HEADERS = {
   "Cache-Control": "no-store",
 } as const;
 
-/** A q value: 0 to 1, at most three decimals (any other, `q=abc`, is q=0); a parameter: RFC 9110 token=(token|quoted string). */
-const Q_RE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
-const PARAM_RE = /^[\w!#$%&'*+.^`|~-]+=(?:[\w!#$%&'*+.^`|~-]+|"[^"]*")$/;
+// The Accept header, parsed whole and strictly per RFC 9110 (5.6.1.2 lists, 5.6.2 token, 5.6.4 quoted-string, 5.6.6 parameters,
+// 12.4.2 weight, 12.5.1 media-range). Any element, parameter or weight that does not parse makes the whole header JSON.
+const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+const QUOTED = String.raw`"(?:[\t !#-[\]-~\x80-\xFF]|\\[\t -~\x80-\xFF])*"`;
+/** One list element, to its comma or the end: OWS [ type "/" subtype *( OWS ";" [ OWS name "=" value ] ) ] OWS ( "," / end ). */
+const ELEMENT = `[ \\t]*(?:(${TOKEN}/${TOKEN})((?:[ \\t]*;(?:[ \\t]*${TOKEN}=(?:${TOKEN}|${QUOTED}))?)*))?[ \\t]*(?:,|$)`;
+const PARAM = new RegExp(`;[ \\t]*(${TOKEN})=(${TOKEN}|${QUOTED})`, "g");
+const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
 
-/** The highest q the Accept header gives media range `type` by name (case-insensitive), or 0 when it is not named. */
-function quality(accept: string, type: string): number {
-  let best = 0;
-  for (const part of accept.split(",")) {
-    const [range, ...params] = part.split(";").map((s) => s.trim().toLowerCase());
-    if (params.some((p) => p !== "" && !PARAM_RE.test(p))) return NaN; // `;bogus`, `;q`, `;q =0`: unparseable, so JSON (NaN is never > 0)
-    if (range !== type) continue;
-    const q = params.map((p) => p.split("=")).find(([name]) => name?.trim() === "q");
-    best = Math.max(best, q === undefined ? 1 : q.length === 2 && Q_RE.test(q[1] ?? "") ? Number(q[1]) : 0);
-  }
-  return best;
-}
-
-/** True only when Accept names text/html with q > 0 and above application/json's q. Wildcards, ties, none: JSON. */
+/** True only when the whole Accept header parses and gives text/html a q above application/json's (0 if not named, highest if twice). */
 export function prefersHtml(request: Request): boolean {
   const accept = request.headers.get("Accept") ?? "";
-  const html = quality(accept, "text/html");
-  return html > 0 && html > quality(accept, "application/json");
+  const element = new RegExp(ELEMENT, "y"); // sticky: one element at a time, per call (no shared lastIndex)
+  const q = new Map<string, number>();
+  while (element.lastIndex < accept.length) {
+    const m = element.exec(accept);
+    if (m === null) return false;
+    const weights = [...(m[2] ?? "").matchAll(PARAM)].filter((p) => p[1]?.toLowerCase() === "q").map((p) => p[2] ?? "");
+    if (weights.length > 1 || !weights.every((w) => QVALUE.test(w))) return false; // one qvalue at most: not a token, quoted string or two
+    const range = (m[1] ?? "").toLowerCase();
+    if (range !== "") q.set(range, Math.max(q.get(range) ?? 0, Number(weights[0] ?? 1)));
+  }
+  return (q.get("text/html") ?? 0) > (q.get("application/json") ?? 0);
 }
 
 const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${String(c.charCodeAt(0))};`);

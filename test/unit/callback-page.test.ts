@@ -17,17 +17,41 @@ const HOSTILE = ["<script>alert(1)</script>", '"><img src=x onerror=1>', "'", "&
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${String(c.charCodeAt(0))};`);
 const META_CSP = /<meta http-equiv="Content-Security-Policy" content="[^"]*">/.exec(readFileSync(join(ROOT, "web/oauth-callback/index.html"), "utf8"))?.[0];
 
-describe("prefersHtml: html only when text/html is named with q > 0 and above application/json's q", () => {
-  it.each<[string | undefined, boolean]>([
-    ["text/html", true], ["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", true], ["TEXT/HTML; q=0.5, application/json; q=0.4", true],
-    ["application/json", false], ["application/json, text/html", false], ["text/html, application/json", false],
-    ["text/html;q=0", false], ["text/html;q=abc", false], ["text/html;q=1.5", false], ["*/*", false], ["text/*", false], ["", false], [undefined, false],
-    ["text/html;q=0.5, application/json;q=0.5", false], ["text/html;q=0.4, application/json;q=0.5", false], ["text/html;q=0.1234", false], ["text/html;q=-1", false],
-    ["text/html;q=.5", false], ["text/html;q=1.000", true], ["text/html;q=0.001, application/json;q=0", true], ["text/htmlx, application/xhtml+xml", false], [",;,", false],
-    ["text/html; q =0, application/json;q=0.5", false], ["text/html;q", false], ["text/html;q= 1", false], ["text/html;q=1=1", false], ["text/html; Q=0", false], ["text/html;level=1", true],
-    ["text/html;bogus", false], ["text/html;q=1;bogus", false], ["text/html, application/json;bogus", false], ["text/html;=1", false], ["text/html;", true], ['text/html;a="b"', true],
-  ])("Accept %j -> html %s", (accept, html) => {
+const H = "text/html";
+const JUNK = ["not-a-media-type", "/", "a/b/c", "te xt/html", "text/plain;q", "text/plain;q=abc", "text/plain; q =0", "text/plain;q=1;q=1", 'text/plain;a="b', "application/json;q=abc", "*/*;q=2", ";"];
+const FILLERS = ["text/plain", "*/*;q=0.8", 'a/b;c="d,e;f"', ""];
+const around = (x: string) => [`${x}, ${H}`, `${H}, ${x}`, `${H}, ${x}, ${H}`];
+/** [rule (RFC 9110 sections), html?, Accept headers]: one strict parse of the whole header; anything that fails to parse is JSON. */
+const ACCEPT: [string, boolean, (string | undefined)[]][] = [
+  ["mandatory: a parameter is name=value, no whitespace around = (5.6.6; reviews 1, 2)", false, ["text/html; q =0, application/json;q=0.5", "text/html;q", "text/html;bogus"]],
+  ["mandatory: a media range is type/subtype (12.5.1; review 3)", false, ["text/html,not-a-media-type"]],
+  ["mandatory: empty or missing, wildcards, q=0", false, ["", undefined, "*/*", "text/*", "text/html;q=0"]],
+  ["malformed element anywhere (12.5.1, 5.6.2, 5.6.3)", false, ["not-a-media-type, text/html", "text/html, /", "text/html, text/", "text/html, /html", "text/html, a/b/c", "text/html, te xt/plain", "text/html, ;", ",;,", "text/html@", "text/html, (x)/y", "text/html\u00a0"]],
+  ["malformed weight or parameter on any element (12.4.2, 5.6.6)", false, ["text/html, application/json;q=abc", "text/html, application/json;bogus", "text/html, */*;q=2", "text/html, text/plain;q=1.5", "text/html;q=abc, text/html"]],
+  ["weight: not a qvalue (12.4.2)", false, ["text/html;q=abc", "text/html;q=1.5", "text/html;q=-1", "text/html;q=.5", "text/html;q=01", 'text/html;q="1"', "text/html;q=0.1234", "text/html;q=1.0000", "text/html;q=1.001"]],
+  ["weight: name=value only, at most one, any case, any position (5.6.6, 12.5.1)", false, ["text/html;q= 1", "text/html;q=1=1", "text/html;q=1;q=0", "text/html;q=0;q=1", "text/html; Q=0", "text/html;level=1;q=0", "text/html;q=0;level=1", "text/html;q=1;bogus", "text/html;=1", "text/html;q=0."]],
+  ["weight: a valid qvalue above application/json's (12.4.2)", true, ["text/html;q=1.000", "text/html;q=1.", "Text/Html;Q=1", "text/html;q=0.001, application/json;q=0"]],
+  ["comparison: named with q=1, case-insensitive, OWS after ;", true, [H, "TEXT/HTML; q=0.5, application/json; q=0.4"]],
+  ["comparison: a tie is JSON (Lead Q2a); json matched by name", false, ["application/json, text/html", "text/html, application/json", "text/html;q=0.5, application/json;q=0.5", "text/html, APPLICATION/JSON", "text/html, application/json;charset=utf-8"]],
+  ["comparison: not above, or not named", false, ["text/html;q=0.4, application/json;q=0.5", "application/json", "text/htmlx, application/xhtml+xml"]],
+  ["comparison: the highest q when named twice (Lead Q3a)", true, ["text/html;q=0, text/html"]],
+  ["parameters and quoted strings: empty parameter ignored, , ; and quoted-pair inside quotes (5.6.4, 5.6.6; Lead Q2a, Q5a)", true, ["text/html;level=1", 'text/html;a="b"', "text/html;", 'text/html;a="x,y"', 'text/html;a="x;q=0"', 'text/html;a="b\\"c"']],
+  ["quoted strings: text/html inside a string is not named; unterminated or stray quote (5.6.4)", false, ['text/plain;a=", text/html"', 'text/html;a="x', 'text/html;a="x\\"', 'text/html;a=b"c"']],
+  ["list form: OWS around ; and , and empty elements ignored (5.6.3, 5.6.1.2; Lead Q2a)", true, ["text/html ; q=0.5 , application/json ; q=0.4", "text/html;\tq=1", "text/html,", ",text/html", "text/html,,application/json;q=0.5"]],
+  ["list form: no whitespace inside a media range or around =; a list that names nothing", false, ["text /html", "text/ html", "text/html;q =1", ",", ", ,"]],
+  ["real browsers (Firefox and Safari, Chrome and Edge, old WebKit)", true, ["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7", "application/xml,application/xhtml+xml,text/html;q=0.9,text/plain;q=0.8,image/png,*/*;q=0.5"]],
+  ["generated: an unparseable element before, after or between good ones", false, JUNK.flatMap(around)],
+  ["generated: well-formed neighbours do not change the answer", true, FILLERS.flatMap(around)],
+];
+
+describe("prefersHtml: one strict RFC 9110 parse of the whole Accept; html only when text/html's q is above application/json's", () => {
+  it.each(ACCEPT.flatMap(([rule, html, headers]) => headers.map((h) => [rule, h, html] as const)))("%s: Accept %j -> html %s", (_rule, accept, html) => {
     expect(prefersHtml(req(accept))).toBe(html);
+  });
+
+  it("parses in linear time: text/html then 8,000 empty parameters then a bad one is JSON, fast", () => {
+    const start = Date.now();
+    expect([prefersHtml(req(`${H}${"; ".repeat(8000)}x`)), Date.now() - start < 1000]).toEqual([false, true]);
   });
 });
 
