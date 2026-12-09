@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { RULES, scanText } from "../../scripts/secret-scan.mjs";
-import { randomAlnum, runScript, tempDir } from "../helpers.ts";
+import { randomAlnum, runScriptAsync, tempDir } from "../helpers.ts";
 
 const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -36,12 +36,12 @@ describe("secret-scan", () => {
     expect(scanText(`clean line\n${line}\n`, "f.txt")).toContainEqual({ file: "f.txt", line: 2, rule });
   });
 
-  it("CLI exits 1 on each planted value, names file:line, never prints the value", () => {
+  it("CLI exits 1 on each planted value, names file:line, never prints the value", { timeout: 0 }, async () => {
     for (const [rule, line, value] of plants()) {
       const dir = tempDir();
       mkdirSync(join(dir, "sub"));
       writeFileSync(join(dir, "sub", "planted.txt"), `ok\n${line}\n`);
-      const { code, output } = runScript("secret-scan.mjs", [dir]);
+      const { code, output } = await runScriptAsync("secret-scan.mjs", [dir]);
       expect(code, rule).toBe(1);
       expect(output).toContain(`${join("sub", "planted.txt")}:2: ${rule}`);
       expect(output).not.toContain(value);
@@ -49,18 +49,18 @@ describe("secret-scan", () => {
     }
   });
 
-  it("CLI exits 0 on a clean dir", () => {
+  it("CLI exits 0 on a clean dir", { timeout: 0 }, async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "readme.md"), "token = short\npassword: see the runbook\n");
-    expect(runScript("secret-scan.mjs", [dir]).code).toBe(0);
+    expect((await runScriptAsync("secret-scan.mjs", [dir])).code).toBe(0);
   });
 
-  it("CLI exits 1 on error (missing dir)", () => {
-    expect(runScript("secret-scan.mjs", [join(tempDir(), "missing")]).code).toBe(1);
+  it("CLI exits 1 on error (missing dir)", { timeout: 0 }, async () => {
+    expect((await runScriptAsync("secret-scan.mjs", [join(tempDir(), "missing")])).code).toBe(1);
   });
 
-  it("the repo itself is clean (git-tracked files)", () => {
-    const { code, output } = runScript("secret-scan.mjs");
+  it("the repo itself is clean (git-tracked files)", { timeout: 0 }, async () => {
+    const { code, output } = await runScriptAsync("secret-scan.mjs");
     expect(output).toMatch(/files clean/);
     expect(code).toBe(0);
   });

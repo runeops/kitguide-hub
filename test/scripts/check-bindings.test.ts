@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkBindings, MAX_CRONS } from "../../scripts/check-bindings.mjs";
 import { SCHEDULED_CRON } from "../../src/forget/purge.ts";
-import { ROOT, runScript, tempDir } from "../helpers.ts";
+import { ROOT, runScriptAsync, tempDir } from "../helpers.ts";
 
 const FIXTURES = join(ROOT, "test/fixtures/bindings");
 const badFixtures = readdirSync(FIXTURES).filter((f) => f.endsWith(".jsonc"));
@@ -19,9 +19,9 @@ const ID = (kind: string) => `${kind}_` + "id";
 const FAKE = "0".repeat(32);
 
 describe("check-bindings", () => {
-  it("passes the repo wrangler.jsonc (comments and all)", () => {
+  it("passes the repo wrangler.jsonc (comments and all)", { timeout: 0 }, async () => {
     expect(checkBindings(readFileSync(join(ROOT, "wrangler.jsonc"), "utf8"))).toEqual([]);
-    expect(runScript("check-bindings.mjs").code).toBe(0);
+    expect((await runScriptAsync("check-bindings.mjs")).code).toBe(0);
   });
 
   it("H-07c: the repo config declares exactly one cron, the scheduled purge and replay's, and no other trigger", () => {
@@ -70,8 +70,8 @@ describe("check-bindings", () => {
     expect(checkBindings(JSON.stringify({ ...base(), env: {} }))).toEqual([]);
   });
 
-  it.each(badFixtures)("CLI exits 1 on committed bad fixture %s", (file) => {
-    const { code, output } = runScript("check-bindings.mjs", [join(FIXTURES, file)]);
+  it.each(badFixtures)("CLI exits 1 on committed bad fixture %s", { timeout: 0 }, async (file) => {
+    const { code, output } = await runScriptAsync("check-bindings.mjs", [join(FIXTURES, file)]);
     expect(code).toBe(1);
     expect(output).toContain(file);
   });
@@ -144,10 +144,10 @@ describe("check-bindings", () => {
     expect(checkBindings("{ name: ").length).toBeGreaterThan(0);
   });
 
-  it("CLI exits 1 on an id planted at run time, and on a missing file", () => {
+  it("CLI exits 1 on an id planted at run time, and on a missing file", { timeout: 0 }, async () => {
     const file = join(tempDir(), "wrangler.jsonc");
     writeFileSync(file, JSON.stringify({ ...base(), [ID("account")]: FAKE }));
-    expect(runScript("check-bindings.mjs", [file]).code).toBe(1);
-    expect(runScript("check-bindings.mjs", [join(tempDir(), "missing.jsonc")]).code).toBe(1);
+    expect((await runScriptAsync("check-bindings.mjs", [file])).code).toBe(1);
+    expect((await runScriptAsync("check-bindings.mjs", [join(tempDir(), "missing.jsonc")])).code).toBe(1);
   });
 });

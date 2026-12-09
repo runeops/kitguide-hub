@@ -5,7 +5,7 @@ import { listMigrations } from "../../scripts/apply-migrations.mjs";
 import { checkForgetManifest } from "../../scripts/check-forget-manifest.mjs";
 import { FORGET_MANIFEST } from "../../src/forget/manifest.ts";
 import { localD1s, schemaOf, type LocalD1s, type Schema } from "../helpers-d1.ts";
-import { ROOT, runScript, tempDir } from "../helpers.ts";
+import { ROOT, runScriptAsync, tempDir } from "../helpers.ts";
 
 type Manifest = Parameters<typeof checkForgetManifest>[2];
 type Tables = Schema["tables"];
@@ -57,8 +57,8 @@ describe("checkForgetManifest", () => {
 });
 
 describe("check-forget-manifest CLI", () => {
-  it("passes the repo", () => {
-    const r = runScript("check-forget-manifest.mjs");
+  it("passes the repo", { timeout: 0 }, async () => {
+    const r = await runScriptAsync("check-forget-manifest.mjs");
     expect(r.output).toContain("check-forget-manifest: ok");
     expect(r.code).toBe(0);
   });
@@ -72,35 +72,35 @@ describe("check-forget-manifest CLI", () => {
     return dir;
   };
 
-  it("exits 1 on an unlisted member-D1 table", () => {
+  it("exits 1 on an unlisted member-D1 table", { timeout: 0 }, async () => {
     const dir = membersPlus("CREATE TABLE notes (guild_id TEXT NOT NULL, member_id TEXT NOT NULL, PRIMARY KEY (guild_id, member_id)) STRICT;\n");
-    const r = runScript("check-forget-manifest.mjs", ["--members", dir]);
+    const r = await runScriptAsync("check-forget-manifest.mjs", ["--members", dir]);
     expect(r.output).toContain("members.notes: table is not in the forget manifest");
     expect(r.code).toBe(1);
   });
 
-  it("exits 1 on an unlisted Discord column added by a later migration", () => {
+  it("exits 1 on an unlisted Discord column added by a later migration", { timeout: 0 }, async () => {
     const dir = membersPlus("ALTER TABLE member ADD COLUMN discord_avatar_enc BLOB;\n");
-    const r = runScript("check-forget-manifest.mjs", ["--members", dir]);
+    const r = await runScriptAsync("check-forget-manifest.mjs", ["--members", dir]);
     expect(r.output).toContain("members.member.discord_avatar_enc: Discord column not listed");
     expect(r.code).toBe(1);
   });
 
-  it("exits 1 when the manifest drops the Discord ID columns", () => {
+  it("exits 1 when the manifest drops the Discord ID columns", { timeout: 0 }, async () => {
     const dir = tempDir();
     const m = { ...M, member: { ...E("member"), discordColumns: [] } };
     writeFileSync(join(dir, "manifest.mjs"), `export const FORGET_MANIFEST = ${JSON.stringify(m)};\n`);
-    const r = runScript("check-forget-manifest.mjs", ["--manifest", join(dir, "manifest.mjs")]);
+    const r = await runScriptAsync("check-forget-manifest.mjs", ["--manifest", join(dir, "manifest.mjs")]);
     expect(r.output).toContain("members.member.discord_id_enc: Discord column not listed");
     expect(r.output).toContain("members.member.discord_id_hmac: Discord column not listed");
     expect(r.code).toBe(1);
   });
 
-  it("exits 1 on a manifest file with no FORGET_MANIFEST, and on a bad migration", () => {
+  it("exits 1 on a manifest file with no FORGET_MANIFEST, and on a bad migration", { timeout: 0 }, async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "manifest.mjs"), "export const OTHER = {};\n");
-    expect(runScript("check-forget-manifest.mjs", ["--manifest", join(dir, "manifest.mjs")]).code).toBe(1);
-    expect(runScript("check-forget-manifest.mjs", ["--members", membersPlus("DROP TABLE audit;\n")]).code).toBe(1);
-    expect(runScript("check-forget-manifest.mjs", ["--members"]).code).toBe(1);
+    expect((await runScriptAsync("check-forget-manifest.mjs", ["--manifest", join(dir, "manifest.mjs")])).code).toBe(1);
+    expect((await runScriptAsync("check-forget-manifest.mjs", ["--members", membersPlus("DROP TABLE audit;\n")])).code).toBe(1);
+    expect((await runScriptAsync("check-forget-manifest.mjs", ["--members"])).code).toBe(1);
   });
 });

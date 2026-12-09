@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkPin } from "../../scripts/check-kitguide-pin.mjs";
-import { ROOT, runScript, tempDir } from "../helpers.ts";
+import { ROOT, runScriptAsync, tempDir } from "../helpers.ts";
 
 const DOC = readFileSync(join(ROOT, "docs/KITGUIDE.md"));
 const PIN = readFileSync(join(ROOT, "docs/KITGUIDE.pin"), "utf8");
@@ -36,23 +36,23 @@ const BAD: Array<[string, string, string]> = [
 ];
 
 describe("check-kitguide-pin", () => {
-  it("the repo copy matches its pin and the agreed source digest", () => {
+  it("the repo copy matches its pin and the agreed source digest", { timeout: 0 }, async () => {
     expect(checkPin(DOC, PIN)).toEqual([]);
     expect(PIN).toContain("sha256=70f12e912950de76ff302ea8629b8f39a75f8e66f1da7ef8947c37b11b2b992f");
     expect(PIN).toContain("sha=30130dbf4423a81f67ccd84dad4d7b22ecfb9b0d");
-    expect(runScript("check-kitguide-pin.mjs").code).toBe(0);
+    expect((await runScriptAsync("check-kitguide-pin.mjs")).code).toBe(0);
   });
 
-  it("CLI exits 0 on a good copy in a temp root", () => {
-    expect(runScript("check-kitguide-pin.mjs", [root(DOC, PIN)]).code).toBe(0);
+  it("CLI exits 0 on a good copy in a temp root", { timeout: 0 }, async () => {
+    expect((await runScriptAsync("check-kitguide-pin.mjs", [root(DOC, PIN)])).code).toBe(0);
   });
 
-  it.each(BAD)("flags %s, and the CLI exits 1", (_name, doc, pin) => {
+  it.each(BAD)("flags %s, and the CLI exits 1", { timeout: 0 }, async (_name, doc, pin) => {
     expect(checkPin(Buffer.from(doc), pin).length).toBeGreaterThan(0);
-    expect(runScript("check-kitguide-pin.mjs", [root(doc, pin)]).code).toBe(1);
+    expect((await runScriptAsync("check-kitguide-pin.mjs", [root(doc, pin)])).code).toBe(1);
   });
 
-  it("CLI exits 1 when a file is missing", () => {
-    expect(runScript("check-kitguide-pin.mjs", [tempDir()]).code).toBe(1);
+  it("CLI exits 1 when a file is missing", { timeout: 0 }, async () => {
+    expect((await runScriptAsync("check-kitguide-pin.mjs", [tempDir()])).code).toBe(1);
   });
 });

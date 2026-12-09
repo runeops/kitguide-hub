@@ -39,6 +39,7 @@ const FLOOD = 150;
  * sockets ("other side closed", answered 500 here) once some 500 requests wait on its one D1 at a time; measured:
  * 11bb6ea's 3-statement reservation dropped them at 1,200 parallel starts, fixup 2's 6-statement one (window and day
  * counters) at 530. 200 at a time still races every request in flight against the same counters.
+ * hub-test-load-hardening-v1: the hub's calls into the local D1 are gated (test/helpers-d1-gate.ts), so they queue there.
  */
 async function inFlight(n: number, width: number, f: (i: number) => Promise<Response>): Promise<Response[]> {
   const out: Response[] = [];

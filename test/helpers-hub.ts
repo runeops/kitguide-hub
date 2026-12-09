@@ -14,6 +14,7 @@ import type { D1Database } from "../src/db/d1.ts";
 import { Tenant } from "../src/db/tenant.ts";
 import { handle, hubDeps, type HubDeps } from "../src/index.ts";
 import { localD1s, newId, type LocalD1s } from "./helpers-d1.ts";
+import { gatedD1 } from "./helpers-d1-gate.ts";
 import { fakeDiscordSecrets, FakeDiscordIdP } from "./fake-discord.ts";
 
 export const T0 = 1_800_000_000_000;
@@ -115,7 +116,8 @@ export interface HubOpts {
 /** A hub on fresh local D1s. The global fetch rejects and must stay uncalled in every test (checked in dispose). */
 export async function openHub(opts: HubOpts = {}): Promise<Hub> {
   const limits = opts.limits ?? LIMITS;
-  const d1 = await localD1s();
+  const local = await localD1s();
+  const d1: LocalD1s = { members: gatedD1(local.members), forgetLog: gatedD1(local.forgetLog), dispose: () => local.dispose() };
   const secrets = { HUB_DATA_KEY: b64Key(), HUB_LOOKUP_KEY: b64Key(), ...fakeDiscordSecrets(HOST) };
   const idp = new FakeDiscordIdP();
   // Counted here, not by fetchSpy.mock.calls: vitest 5 defaults to clearMocks, which empties a spy's call log

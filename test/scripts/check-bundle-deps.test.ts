@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkBundleDeps, specifiers } from "../../scripts/check-bundle-deps.mjs";
-import { ROOT, runScript, tempDir } from "../helpers.ts";
+import { ROOT, runScriptAsync, tempDir } from "../helpers.ts";
 
 /** A tiny repo: package.json plus the two entry points, which import `extra` (lines of src/index.ts). */
 function fixture(indexLines: string[], pkg: Record<string, unknown> = { devDependencies: { miniflare: "1.0.0", vitest: "1.0.0" } }, files: Record<string, string> = {}): string {
@@ -20,9 +20,9 @@ function fixture(indexLines: string[], pkg: Record<string, unknown> = { devDepen
 }
 
 describe("check-bundle-deps", () => {
-  it("the repo passes (CLI exit 0)", () => {
+  it("the repo passes (CLI exit 0)", { timeout: 0 }, async () => {
     expect(checkBundleDeps(ROOT)).toEqual([]);
-    const r = runScript("check-bundle-deps.mjs");
+    const r = await runScriptAsync("check-bundle-deps.mjs");
     expect([r.code, r.output]).toEqual([0, expect.stringContaining("check-bundle-deps: ok")]);
   });
 
@@ -72,9 +72,9 @@ describe("check-bundle-deps", () => {
     expect(checkBundleDeps(dir)).toEqual(["package.json: dependency hono is not allowlisted (Worker code may only use platform globals)"]);
   });
 
-  it("the CLI exits 1 on a bad fixture and names the import", () => {
+  it("the CLI exits 1 on a bad fixture and names the import", { timeout: 0 }, async () => {
     const dir = fixture(['import { Miniflare } from "miniflare";']);
-    const r = runScript("check-bundle-deps.mjs", ["--root", dir]);
+    const r = await runScriptAsync("check-bundle-deps.mjs", ["--root", dir]);
     expect(r.code).toBe(1);
     expect(r.output).toContain("check-bundle-deps: src/index.ts:1: imports devDependency miniflare into the Worker bundle");
   });

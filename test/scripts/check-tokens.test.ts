@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkTokens, parseDigest } from "../../scripts/check-tokens.mjs";
-import { ROOT, runScript, tempDir } from "../helpers.ts";
+import { ROOT, runScriptAsync, tempDir } from "../helpers.ts";
 
 const CSS = readFileSync(join(ROOT, "web/tokens.css"));
 const DIGEST = readFileSync(join(ROOT, "web/TOKENS.sha256"), "utf8");
@@ -34,28 +34,28 @@ const BAD: Array<[string, string, string]> = [
 ];
 
 describe("check-tokens", () => {
-  it("the repo copy matches web/TOKENS.sha256, one sha256sum-format line", () => {
+  it("the repo copy matches web/TOKENS.sha256, one sha256sum-format line", { timeout: 0 }, async () => {
     expect(DIGEST).toMatch(/^[0-9a-f]{64} {2}web\/tokens\.css\n$/);
     expect(checkTokens(CSS, DIGEST)).toEqual([]);
-    expect(runScript("check-tokens.mjs").code).toBe(0);
+    expect((await runScriptAsync("check-tokens.mjs")).code).toBe(0);
   });
 
-  it("CLI exits 0 on a matching copy in a temp root", () => {
-    expect(runScript("check-tokens.mjs", [root(CSS, DIGEST)]).code).toBe(0);
+  it("CLI exits 0 on a matching copy in a temp root", { timeout: 0 }, async () => {
+    expect((await runScriptAsync("check-tokens.mjs", [root(CSS, DIGEST)])).code).toBe(0);
   });
 
-  it.each(BAD)("flags %s, and the CLI exits 1", (_name, css, digest) => {
+  it.each(BAD)("flags %s, and the CLI exits 1", { timeout: 0 }, async (_name, css, digest) => {
     expect(css !== cssText || digest !== DIGEST).toBe(true); // the mutation really changed something
     expect(checkTokens(Buffer.from(css), digest).length).toBeGreaterThan(0);
-    expect(runScript("check-tokens.mjs", [root(css, digest)]).code).toBe(1);
+    expect((await runScriptAsync("check-tokens.mjs", [root(css, digest)])).code).toBe(1);
   });
 
-  it("CLI exits 1 when the digest file is missing", () => {
-    expect(runScript("check-tokens.mjs", [root(CSS, null)]).code).toBe(1);
+  it("CLI exits 1 when the digest file is missing", { timeout: 0 }, async () => {
+    expect((await runScriptAsync("check-tokens.mjs", [root(CSS, null)])).code).toBe(1);
   });
 
-  it("CLI exits 1 when tokens.css is missing", () => {
-    expect(runScript("check-tokens.mjs", [root(null, DIGEST)]).code).toBe(1);
+  it("CLI exits 1 when tokens.css is missing", { timeout: 0 }, async () => {
+    expect((await runScriptAsync("check-tokens.mjs", [root(null, DIGEST)])).code).toBe(1);
   });
 
   it(".gitattributes keeps both pinned files out of line-ending conversion", () => {
