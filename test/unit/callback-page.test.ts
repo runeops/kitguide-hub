@@ -25,7 +25,7 @@ const around = (x: string) => [`${x}, ${H}`, `${H}, ${x}`, `${H}, ${x}, ${H}`];
 const ACCEPT: [string, boolean, (string | undefined)[]][] = [
   ["mandatory: a parameter is name=value, no whitespace around = (5.6.6; reviews 1, 2)", false, ["text/html; q =0, application/json;q=0.5", "text/html;q", "text/html;bogus"]],
   ["mandatory: a media range is type/subtype (12.5.1; review 3)", false, ["text/html,not-a-media-type"]],
-  ["mandatory: empty or missing, wildcards, q=0", false, ["", undefined, "*/*", "text/*", "text/html;q=0"]],
+  ["mandatory: empty or missing, only */*, q=0", false, ["", undefined, "*/*", "text/html;q=0"]],
   ["malformed element anywhere (12.5.1, 5.6.2, 5.6.3)", false, ["not-a-media-type, text/html", "text/html, /", "text/html, text/", "text/html, /html", "text/html, a/b/c", "text/html, te xt/plain", "text/html, ;", ",;,", "text/html@", "text/html, (x)/y", "text/html\u00a0"]],
   ["malformed weight or parameter on any element (12.4.2, 5.6.6)", false, ["text/html, application/json;q=abc", "text/html, application/json;bogus", "text/html, */*;q=2", "text/html, text/plain;q=1.5", "text/html;q=abc, text/html"]],
   ["weight: not a qvalue (12.4.2)", false, ["text/html;q=abc", "text/html;q=1.5", "text/html;q=-1", "text/html;q=.5", "text/html;q=01", 'text/html;q="1"', "text/html;q=0.1234", "text/html;q=1.0000", "text/html;q=1.001"]],
@@ -39,12 +39,19 @@ const ACCEPT: [string, boolean, (string | undefined)[]][] = [
   ["quoted strings: text/html inside a string is not named; unterminated or stray quote (5.6.4)", false, ['text/plain;a=", text/html"', 'text/html;a="x', 'text/html;a="x\\"', 'text/html;a=b"c"']],
   ["list form: OWS around ; and , and empty elements ignored (5.6.3, 5.6.1.2; Lead Q2a)", true, ["text/html ; q=0.5 , application/json ; q=0.4", "text/html;\tq=1", "text/html,", ",text/html", "text/html,,application/json;q=0.5"]],
   ["list form: no whitespace inside a media range or around =; a list that names nothing", false, ["text /html", "text/ html", "text/html;q =1", ",", ", ,"]],
-  ["real browsers (Firefox and Safari, Chrome and Edge, old WebKit)", true, ["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7", "application/xml,application/xhtml+xml,text/html;q=0.9,text/plain;q=0.8,image/png,*/*;q=0.5"]],
+  ["effective q (12.5.1): */* or application/* gives application/json its q; a tie is JSON", false, ["text/html;q=0.1, */*", "text/html, */*", "text/html;q=0.5, */*;q=0.5", "application/*, text/html", "*/*;q=0.2, text/html;q=0.1"]],
+  ["effective q (12.5.1): text/html's own q above the wildcard's; an explicit application/json q=0 stops the fallback", true, ["text/html, */*;q=0.1", "text/html;q=0.001, */*;q=0", "application/*;q=0.2, text/html;q=0.5", "application/json;q=0, text/html;q=0.1, */*"]],
+  ["effective q (12.5.1): an explicit text/html q=0 is listed, never html", false, ["text/html;q=0, */*", "*/*, text/html;q=0", "text/html;q=0, text/*", "*/*;q=0"]],
+  ["effective q (12.5.1): text/* gives text/html its q (Lead Q-A a)", true, ["text/*", "TEXT/*", "text/*;q=0.9, application/json;q=0.5"]],
+  ["effective q (12.5.1): ties made by wildcards are JSON", false, ["text/*, application/*", "text/*;q=0, */*"]],
+  ["real browser: current Firefox (and Safari)", true, ["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"]],
+  ["real browser: current Chrome (and Edge)", true, ["text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"]],
+  ["real browser: old WebKit", true, ["application/xml,application/xhtml+xml,text/html;q=0.9,text/plain;q=0.8,image/png,*/*;q=0.5"]],
   ["generated: an unparseable element before, after or between good ones", false, JUNK.flatMap(around)],
   ["generated: well-formed neighbours do not change the answer", true, FILLERS.flatMap(around)],
 ];
 
-describe("prefersHtml: one strict RFC 9110 parse of the whole Accept; html only when text/html's q is above application/json's", () => {
+describe("prefersHtml: one strict RFC 9110 parse of the whole Accept; html only when text/html's effective q is above application/json's", () => {
   it.each(ACCEPT.flatMap(([rule, html, headers]) => headers.map((h) => [rule, h, html] as const)))("%s: Accept %j -> html %s", (_rule, accept, html) => {
     expect(prefersHtml(req(accept))).toBe(html);
   });

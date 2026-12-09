@@ -24,7 +24,7 @@ const ELEMENT = `[ \\t]*(?:(${TOKEN}/${TOKEN})((?:[ \\t]*;(?:[ \\t]*${TOKEN}=(?:
 const PARAM = new RegExp(`;[ \\t]*(${TOKEN})=(${TOKEN}|${QUOTED})`, "g");
 const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
 
-/** True only when the whole Accept header parses and gives text/html a q above application/json's (0 if not named, highest if twice). */
+/** True only when the whole Accept header parses and text/html's effective q is above 0 and above application/json's, each from the most specific matching range (RFC 9110 12.5.1: the type itself, highest if twice, else type/*, else the full wildcard, else 0). */
 export function prefersHtml(request: Request): boolean {
   const accept = request.headers.get("Accept") ?? "";
   const element = new RegExp(ELEMENT, "y"); // sticky: one element at a time, per call (no shared lastIndex)
@@ -37,7 +37,8 @@ export function prefersHtml(request: Request): boolean {
     const range = (m[1] ?? "").toLowerCase();
     if (range !== "") q.set(range, Math.max(q.get(range) ?? 0, Number(weights[0] ?? 1)));
   }
-  return (q.get("text/html") ?? 0) > (q.get("application/json") ?? 0);
+  const html = q.get("text/html") ?? q.get("text/*") ?? q.get("*/*") ?? 0; // ?? not ||: an explicit q=0 is listed and stops the fallback
+  return html > 0 && html > (q.get("application/json") ?? q.get("application/*") ?? q.get("*/*") ?? 0);
 }
 
 const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${String(c.charCodeAt(0))};`);
