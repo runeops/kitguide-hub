@@ -134,7 +134,7 @@ describe("runLimited", () => {
 // hub-test-suite-clocks-v1: the stall monitor only observes. Clocks, the CPU-pressure reader and the ticker are injected;
 // every tick fires synchronously while the child still runs, so no case depends on real time or a real pause.
 type Pressure = { cpuUs?: number; steal?: number };
-type Opts = { pressure?: () => Pressure; now?: () => number; args?: string[]; limitMs?: number; stallLog?: false };
+type Opts = { pressure?: () => Pressure; now?: () => number; args?: string[]; limitMs?: number; stallLog?: false; throwIn?: "setInterval" | "unref" };
 const EXIT3 = ["-e", "process.exit(3)"];
 /** The next value on each call, then the last one again; adds its reads to `reads`. */
 function seq<T>(xs: T[], reads = { n: 0 }): () => T {
@@ -146,8 +146,11 @@ async function monitored(wall: number[], mono: number[], o: Opts = {}) {
   const lines: string[] = [];
   const logged: string[] = [];
   const reads = { n: 0 };
-  const t = { ms: 0, unrefs: 0, cleared: [] as unknown[], handle: { unref: () => void t.unrefs++ }, tick: undefined as (() => void) | undefined };
-  const timers = { setInterval: (fn: () => void, ms: number) => ((t.tick = fn), (t.ms = ms), t.handle), clearInterval: (h: unknown) => void t.cleared.push(h) };
+  const boom = (where: Opts["throwIn"]): void => {
+    if (o.throwIn === where) throw new EvalError("must not be printed");
+  };
+  const t = { ms: 0, unrefs: 0, cleared: [] as unknown[], handle: { unref: () => (t.unrefs++, boom("unref")) }, tick: undefined as (() => void) | undefined };
+  const timers = { setInterval: (fn: () => void, ms: number) => (boom("setInterval"), (t.tick = fn), (t.ms = ms), t.handle), clearInterval: (h: unknown) => void t.cleared.push(h) };
   const run = runLimited({
     command: process.execPath,
     args: o.args ?? EXIT3,
@@ -234,6 +237,18 @@ describe("runLimited stall monitor", () => {
     };
     const c = await monitored(ONE.wall, ONE.mono, { now });
     expect([c.r, c.lines]).toEqual([EXITED3, ["run-vitest: stall monitor: TypeError"]]);
+  });
+
+  it("(f) a throwing ticker or unref prints one diagnostic line and the run still ends through its finally", async () => {
+    const s = await monitored(ONE.wall, ONE.mono, { throwIn: "setInterval" });
+    expect([s.r, s.lines, s.logged, s.t.tick, s.t.cleared]).toEqual([EXITED3, ["run-vitest: stall monitor: EvalError"], [], undefined, []]);
+    const u = await monitored(ONE.wall, ONE.mono, { throwIn: "unref" });
+    expect([u.r, u.logged, u.t.unrefs, u.t.cleared]).toEqual([EXITED3, [], 1, [u.t.handle]]);
+    expect(u.lines).toEqual([
+      "run-vitest: stall monitor: EvalError",
+      "run-vitest: stall: wall +12.3s mono +0.4s",
+      "run-vitest: stall summary: 1 event(s), 12.3s over a 20.0s run",
+    ]);
   });
 
   it("(g) the monitor's timer is unref'd and cleared once when the run ends", async () => {

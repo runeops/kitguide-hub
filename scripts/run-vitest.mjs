@@ -92,8 +92,9 @@ function startStallMonitor(o) {
     }
     prev = cur;
   };
-  const timer = timers.setInterval(() => guard(tick), STALL_TICK_MS);
-  timer.unref?.();
+  const timer = guard(() => timers.setInterval(() => guard(tick), STALL_TICK_MS));
+  if (!timer) return () => {};
+  guard(() => timer.unref?.());
   return () => {
     guard(() => timers.clearInterval(timer));
     if (events) guard(() => stallLog(`run-vitest: stall summary: ${events} event(s), ${s(stalled)}s over a ${s(now() - first.wall)}s run`));
