@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_LIMIT_S, MAX_LIMIT_S, parseArgs, runLimited, TIMEOUT_EXIT } from "../../scripts/run-vitest.mjs";
+import { DEFAULT_LIMIT_S, MAX_LIMIT_S, parseArgs, runLimited, STALL_MIN_MS, STALL_TICK_MS, TIMEOUT_EXIT } from "../../scripts/run-vitest.mjs";
 import { ROOT, runScript, tempDir } from "../helpers.ts";
 
 const alive = (pid: number): boolean => {
@@ -128,5 +128,132 @@ describe("runLimited", () => {
     expect(await exited).toBe(want);
     await waitFor(() => !alive(pid));
     expect(alive(pid)).toBe(false);
+  });
+});
+
+// hub-test-suite-clocks-v1: the stall monitor only observes. Clocks, the CPU-pressure reader and the ticker are injected;
+// every tick fires synchronously while the child still runs, so no case depends on real time or a real pause.
+type Pressure = { cpuUs?: number; steal?: number };
+type Opts = { pressure?: () => Pressure; now?: () => number; args?: string[]; limitMs?: number; stallLog?: false };
+const EXIT3 = ["-e", "process.exit(3)"];
+/** The next value on each call, then the last one again; adds its reads to `reads`. */
+function seq<T>(xs: T[], reads = { n: 0 }): () => T {
+  let i = 0;
+  return () => (reads.n++, xs[Math.min(i++, xs.length - 1)] as T);
+}
+/** runLimited over `args` with wall readings [start, tick 1..n, end] and mono readings [start, tick 1..n]. */
+async function monitored(wall: number[], mono: number[], o: Opts = {}) {
+  const lines: string[] = [];
+  const logged: string[] = [];
+  const reads = { n: 0 };
+  const t = { ms: 0, unrefs: 0, cleared: [] as unknown[], handle: { unref: () => void t.unrefs++ }, tick: undefined as (() => void) | undefined };
+  const timers = { setInterval: (fn: () => void, ms: number) => ((t.tick = fn), (t.ms = ms), t.handle), clearInterval: (h: unknown) => void t.cleared.push(h) };
+  const run = runLimited({
+    command: process.execPath,
+    args: o.args ?? EXIT3,
+    limitMs: o.limitMs ?? 30_000,
+    termGraceMs: 500,
+    log: (l) => logged.push(l),
+    ...(o.stallLog === false ? {} : { stallLog: (l: string) => lines.push(l) }),
+    now: o.now ?? seq(wall, reads),
+    mono: seq(mono, reads),
+    pressure: o.pressure ?? (() => ({})),
+    timers,
+  });
+  for (let i = 1; i < mono.length; i++) t.tick?.();
+  return { r: await run, lines, logged, t, reads: reads.n };
+}
+const QUIET = { wall: [0, 200, 400, 600, 800], mono: [0, 200, 400, 600] };
+const ONE = { wall: [0, 200, 12_500, 12_700, 20_000], mono: [0, 200, 600, 800] };
+const EXITED3 = { code: 3, timedOut: false, strays: [] };
+
+describe("runLimited stall monitor", () => {
+  it("exports the tick and the threshold as constants and ticks every STALL_TICK_MS", async () => {
+    expect([STALL_TICK_MS, STALL_MIN_MS]).toEqual([200, 5000]);
+    expect((await monitored(QUIET.wall, QUIET.mono)).t.ms).toBe(STALL_TICK_MS);
+  });
+
+  it("(a) ticks 200 ms apart raise no event and print nothing", async () => {
+    const m = await monitored(QUIET.wall, QUIET.mono);
+    expect(m.r).toEqual(EXITED3);
+    expect([m.lines, m.logged]).toEqual([[], []]);
+  });
+
+  it("(b) a wall gap with a small monotonic gap is one event naming both gaps, then the summary", async () => {
+    expect((await monitored(ONE.wall, ONE.mono)).lines).toEqual([
+      "run-vitest: stall: wall +12.3s mono +0.4s",
+      "run-vitest: stall summary: 1 event(s), 12.3s over a 20.0s run",
+    ]);
+  });
+
+  it("(b) adds the CPU-pressure and steal deltas since the previous tick only when both readings have them", async () => {
+    const both = [{ cpuUs: 0, steal: 0 }, { cpuUs: 100_000, steal: 7 }, { cpuUs: 2_100_000, steal: 57 }];
+    expect((await monitored(ONE.wall, ONE.mono, { pressure: seq<Pressure>(both) })).lines[0]).toBe(
+      "run-vitest: stall: wall +12.3s mono +0.4s cpu-pressure +2.0s steal +0.5s",
+    );
+    const noSteal = [{ cpuUs: 0, steal: 0 }, { cpuUs: 100_000, steal: 7 }, { cpuUs: 2_100_000 }];
+    expect((await monitored(ONE.wall, ONE.mono, { pressure: seq<Pressure>(noSteal) })).lines[0]).toBe(
+      "run-vitest: stall: wall +12.3s mono +0.4s cpu-pressure +2.0s",
+    );
+  });
+
+  it("(c) a monotonic gap of exactly STALL_MIN_MS is one event", async () => {
+    expect((await monitored([0, 200, 400, 900], [0, 200, 200 + STALL_MIN_MS])).lines).toEqual([
+      "run-vitest: stall: wall +0.2s mono +5.0s",
+      "run-vitest: stall summary: 1 event(s), 0.2s over a 0.9s run",
+    ]);
+  });
+
+  it("(d) two separate gaps are two events and the summary counts 2", async () => {
+    const m = await monitored([0, 6_000, 6_200, 15_200, 15_400, 16_000], [0, 300, 500, 800, 1_000]);
+    expect(m.lines).toEqual([
+      "run-vitest: stall: wall +6.0s mono +0.3s",
+      "run-vitest: stall: wall +9.0s mono +0.3s",
+      "run-vitest: stall summary: 2 event(s), 15.0s over a 16.0s run",
+    ]);
+  });
+
+  it("(e) a gap just under STALL_MIN_MS on either clock raises none", async () => {
+    const under = STALL_MIN_MS - 1;
+    expect((await monitored([0, under, 2 * under, 2 * under], [0, under, 2 * under])).lines).toEqual([]);
+  });
+
+  it("(f) a throwing pressure reader or clock prints one diagnostic line (name only) and never fails the run", async () => {
+    const pressure = () => {
+      throw new RangeError("must not be printed");
+    };
+    const m = await monitored(ONE.wall, ONE.mono, { pressure });
+    expect(m.r).toEqual(EXITED3);
+    expect(m.lines).toEqual([
+      "run-vitest: stall monitor: RangeError",
+      "run-vitest: stall: wall +12.3s mono +0.4s",
+      "run-vitest: stall summary: 1 event(s), 12.3s over a 20.0s run",
+    ]);
+    const now = () => {
+      throw new TypeError("must not be printed");
+    };
+    const c = await monitored(ONE.wall, ONE.mono, { now });
+    expect([c.r, c.lines]).toEqual([EXITED3, ["run-vitest: stall monitor: TypeError"]]);
+  });
+
+  it("(g) the monitor's timer is unref'd and cleared once when the run ends", async () => {
+    for (const { wall, mono } of [QUIET, ONE]) {
+      const { t } = await monitored(wall, mono);
+      expect([t.unrefs, t.cleared]).toEqual([1, [t.handle]]);
+    }
+  });
+
+  it.each([
+    ["exits 3", EXIT3, 30_000, EXITED3, 0],
+    ["hangs past the limit", ["-e", HANG], 700, { code: TIMEOUT_EXIT, timedOut: true, strays: [] }, 1],
+  ] as const)("(h) a run that %s returns the same result with events, without and with no stallLog", async (_, args, limitMs, want, limitLines) => {
+    const o = { args: [...args], limitMs };
+    const results = [await monitored(ONE.wall, ONE.mono, o), await monitored(QUIET.wall, QUIET.mono, o)];
+    const off = await monitored(ONE.wall, ONE.mono, { ...o, stallLog: false });
+    expect([off.t.tick, off.t.cleared, off.reads, off.lines]).toEqual([undefined, [], 0, []]);
+    for (const m of [...results, off]) {
+      expect(m.r).toEqual(want);
+      expect(m.logged).toHaveLength(limitLines);
+    }
   });
 });
