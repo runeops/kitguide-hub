@@ -48,6 +48,8 @@ Replay and the expiry purge (H-07c): a cron (`wrangler.jsonc`, every 15 minutes)
 
 Budget and deploy (H-10): a per-member login throttle (6 callback logins per member per UTC day, member migration 0010), the Free-tier budget in [docs/budget.md](docs/budget.md) (checked by `test/integration/budget.test.ts`), and the operator's deploy runbook [docs/runbook.md](docs/runbook.md), a document only: nothing here deploys.
 
+Pages (H-09): besides data, the hub serves only the following, none with script. Three static resources, by `GET` and `HEAD` (`src/web.ts`): the consent notice at `/consent/`, the OAuth callback landing page at `/oauth-callback/`, and the vendored front-door `tokens.css` they link at `/tokens.css`. And one server-rendered page: `GET /v1/oauth/callback` answers the one-time pairing code or a fixed error message as HTML, with the same CSP and `tokens.css` (`src/callback-page.ts`), when `text/html`'s effective q is above 0 and strictly above `application/json`'s, each from the most specific matching media range (RFC 9110 §12.5.1); otherwise it answers JSON. Every other response is data only, and no other web page, dashboard or browser view is served (D-029, MODULE rule 8).
+
 Not built yet: the meta route, the kill switch, the board, linked roles and DMs. Each is an empty placeholder naming the slice that fills it.
 
 Rules: `docs/KITGUIDE.md` (pinned project reference), then `docs/MODULE.md` (hub lane rules).
