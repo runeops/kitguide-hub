@@ -283,3 +283,11 @@ describe("I. forgetting the officer who froze", () => {
     expect(await statusOf(g.guildId)).toBe("frozen");
   });
 });
+
+describe("docs/MODULE.md Changes", () => {
+  it("gains exactly one line for this slice, added (not appended last) so the restore-replay entry stays the pinned last line", () => {
+    const lines = readFileSync(join(ROOT, "docs/MODULE.md"), "utf8").trimEnd().split("\n");
+    expect(lines.filter((l) => l.startsWith("- 2026-12-10 (hub-h-guild-freeze-routes): "))).toHaveLength(1);
+    expect(lines.at(-1)).toMatch(/^- 2026-12-09 \(hub-h-restore-replay-entry\): /);
+  });
+});
