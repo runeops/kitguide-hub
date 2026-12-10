@@ -1,6 +1,6 @@
 # Restore policy (member D1)
 
-RULINGS #5, MODULE rule 12. Short note; the full deploy runbook, with every command, is H-10's: [docs/runbook.md](runbook.md). Restore-replay has no operator entry point yet (no route, script or scheduled variant reaches it), so the runbook gives no command for it.
+RULINGS #5, MODULE rule 12. Short note; the full deploy runbook, with every command, is H-10's: [docs/runbook.md](runbook.md). Restore-replay's operator entry point is the script `scripts/restore-replay.mjs`, on local persisted D1s, a drill or rehearsal copy (no route reaches it; the cron is unchanged). It needs only `HUB_LOOKUP_KEY`, and its guild-hash check refuses with exit 5 (stop and ask) unless every guild hash in `forget_log` matches a guild in the member D1 under that key; the runbook (section 10) gives its command and exit codes. Running it against the live D1s is unverified, an H-11 line item. The signed offline export still has no operator entry point.
 
 1. **Nathan may restore the member D1 only.** Restores use D1 Time Travel (a 7-day window) and are operator-run. Nothing in this repo restores a database; CI never touches one.
 2. **Never Time-Travel-restore `forget_log`.** It is the record that lets forgets be applied again. It is append-only (the database refuses UPDATE and DELETE) and holds keyed hashes only.

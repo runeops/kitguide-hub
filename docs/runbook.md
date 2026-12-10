@@ -126,7 +126,9 @@ Every later deploy restates the var (`--var HUB_UPLOAD_FREEZE:off`, or `:on` to 
 
 NEVER restore `forget_log`. It is append-only and is the record that lets forgets be applied again (`docs/restore-policy.md`).
 
-There is no operator entry point for restore-replay today: no route, script or scheduled variant reaches `restoreReplay` or `reopenCheck` (`docs/restore-policy.md`). H-10 does not add one, and this runbook gives no command for it. Until a later slice adds one, steps 3 to 5 cannot be run, so a restore cannot be finished: stop and ask before starting one. The H-11 restore drill is blocked until then.
+Restore-replay's operator entry point is `node scripts/restore-replay.mjs --persist-root <persist-root> --hub closed|reachable [--check-only] [--now <epoch-ms>]`: `restoreReplay`, or with `--check-only` the reopen check `reopenCheck` alone, which writes nothing (both in `src/forget/replay.ts`, unchanged). It runs on local D1s that miniflare persists under `<persist-root>`, a drill or rehearsal copy of both D1s; copy `forget_log` into it only after step 1 (the hub closed), so the copy holds every forget. It is no route: nothing reaches it over HTTP, and the cron is unchanged. `--hub closed` (no request reaches the Worker) gives zero grace; `--hub reachable` keeps the 15-minute grace. It needs only the deployment's own `HUB_LOOKUP_KEY` in its environment (`HUB_DATA_KEY` is not used) and never prints it; `--now` may not be in the future. Running it against the live D1s is unverified, an H-11 line item: until H-11 verifies it, stop and ask before starting a live restore.
+
+Before replaying, in both modes, its guild-hash check refuses unless every guild hash in `forget_log` is the keyed hash of a guild present in the member D1 under that key. It prints one JSON object: counts, the `forget_log` event count and newest event time (compare them with the live `forget_log`) and `canReopen`; never an id, hash or key. Exit codes: 0 `canReopen` true; 3 `canReopen` false (keep the hub closed); 5 the guild-hash check refused (the lookup key is wrong or another deployment's; known false refusal: the restore point is from before a logged guild existed): stop and ask; 64 a usage error; 1 refused (no persist root, an unmigrated database, a missing or malformed key, or an error). The signed offline export still has no operator entry point (section 11).
 
 A member-D1 restore runs in this order, and never in another:
 
@@ -147,7 +149,7 @@ npx wrangler@4.171.1 d1 time-travel restore members --timestamp <rfc3339-time> -
 
 ### Steps 3 to 5: replay forgets, run the verifier, reopen
 
-3. **Replay forgets** from `forget_log`, with the hub still closed: restore-replay (`restoreReplay` in `src/forget/replay.ts`, with the hub stated closed).
+3. **Replay forgets** from `forget_log`, with the hub still closed: restore-replay (`restoreReplay` in `src/forget/replay.ts`, with the hub stated closed): `node scripts/restore-replay.mjs --persist-root <persist-root> --hub closed`, on a local copy (against the live D1s unverified, H-11).
 4. **Run the verifier**: restore-replay verifies each forget it applies, then runs the reopen check (`reopenCheck`).
 5. **Reopen only when `canReopen` is true**: every forget applied and verified. Otherwise keep the hub closed and run restore-replay again.
 
