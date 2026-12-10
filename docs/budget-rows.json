@@ -443,6 +443,11 @@
       "rows_read": 1,
       "rows_written": 1
     },
+    "members.guildSetStatus": {
+      "case": "freeze / unfreeze: the guild's status by primary key",
+      "rows_read": 2,
+      "rows_written": 1
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,
@@ -509,6 +514,66 @@
       },
       "overhead": {
         "rows_read": 14,
+        "rows_written": 3
+      }
+    },
+    "freeze": {
+      "pre_read": {
+        "rows_read": 1,
+        "rows_written": 0
+      },
+      "guard": {
+        "rows_read": 9,
+        "rows_written": 2
+      },
+      "route_writes": {
+        "rows_read": 2,
+        "rows_written": 3
+      },
+      "trim": {
+        "rows_read": 4,
+        "rows_written": 1
+      },
+      "batch": {
+        "rows_read": 15,
+        "rows_written": 6
+      },
+      "request": {
+        "rows_read": 16,
+        "rows_written": 6
+      },
+      "overhead": {
+        "rows_read": 14,
+        "rows_written": 3
+      }
+    },
+    "unfreeze": {
+      "pre_read": {
+        "rows_read": 1,
+        "rows_written": 0
+      },
+      "guard": {
+        "rows_read": 8,
+        "rows_written": 2
+      },
+      "route_writes": {
+        "rows_read": 2,
+        "rows_written": 3
+      },
+      "trim": {
+        "rows_read": 4,
+        "rows_written": 1
+      },
+      "batch": {
+        "rows_read": 14,
+        "rows_written": 6
+      },
+      "request": {
+        "rows_read": 15,
+        "rows_written": 6
+      },
+      "overhead": {
+        "rows_read": 13,
         "rows_written": 3
       }
     },

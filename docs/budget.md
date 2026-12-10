@@ -80,6 +80,8 @@ Listed so nobody assumes otherwise:
 | `POST /v1/consent/revoke` | `consent_revoke/paths/first_revoke/request` |
 | `POST /v1/me/forget` | `statements/members.memberForget`, `statements/forget_log.appendForgetEvent` |
 | `POST /v1/admin/members/remove` | `statements/members.memberForget`, `statements/forget_log.appendForgetEvent` |
+| `POST /v1/admin/freeze` | `signed_writes/freeze/request` |
+| `POST /v1/admin/unfreeze` | `signed_writes/unfreeze/request` |
 
 The operator's answers to a bad day are `HUB_UPLOAD_FREEZE` (MODULE rule 19), the per-guild freeze, and waiting for 00:00 UTC (docs/runbook.md, "Budget watch").
 

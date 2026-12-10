@@ -29,7 +29,7 @@ import { Tenant } from "./db/tenant.ts";
 import type { Env, WorkerEnv } from "./env.ts";
 import { error, failClosed, failure, json } from "./http.ts";
 import { callbackErrorPage, prefersHtml } from "./callback-page.ts";
-import { approveMember, createInvite } from "./routes/admin.ts";
+import { approveMember, createInvite, freezeGuild, unfreezeGuild } from "./routes/admin.ts";
 import { grantConsent, revokeConsent } from "./routes/consent.ts";
 import type { HubDeps, HubRoute } from "./routes/deps.ts";
 import { startEnroll, startLogin } from "./routes/enroll.ts";
@@ -82,6 +82,9 @@ export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>
   "/v1/me/forget": ["POST", forgetMe],
   /** H-07b: an officer or owner removes (forgets) another member of the guild (member_remove), the same cycle. */
   "/v1/admin/members/remove": ["POST", removeMember],
+  /** hub-h-guild-freeze-routes: an active officer or owner freezes / unfreezes their own guild (last, in this order). */
+  "/v1/admin/freeze": ["POST", freezeGuild],
+  "/v1/admin/unfreeze": ["POST", unfreezeGuild],
 };
 
 /**

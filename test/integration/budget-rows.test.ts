@@ -228,6 +228,9 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     // member given a live day, then on one given an ended day, each set up just before its case.
     ["memberLoginCount", "login day: one more login in the member's live UTC day (n 1 -> 2)", M, {}, () => d1.members.prepare("UPDATE member SET login_day_n = 1, login_day_end = ? WHERE guild_id = ? AND member_id = ?").bind(dayEnd(T0), g.guildId, M.memberId).run()],
     ["memberLoginRoll", "login day: an ended day restarts at 1 with the next 00:00 UTC", M1, { login_day_n: 1, login_day_end: dayEnd(T0 + 100) }, () => d1.members.prepare("UPDATE member SET login_day_n = 6, login_day_end = ? WHERE guild_id = ? AND member_id = ?").bind(T0, g.guildId, M1.memberId).run()],
+    // hub-h-guild-freeze-routes (appended; no deterministic bytes drawn): the officer freeze / unfreeze status write, on
+    // guild 0 (set to its own status, active, so every later reader sees the same guild).
+    ["guildSetStatus", "freeze / unfreeze: the guild's status by primary key", G, { status: "active" }],
   ];
 }
 
@@ -430,7 +433,8 @@ function split(log: readonly Recorded[]) {
 
 /**
  * Steady state: each signed write inserts one nonce row and trims one expired row of its signer (accepted 16
- * minutes earlier). Measures an officer invite and an approve, statement by statement, through handle().
+ * minutes earlier). Measures an officer invite and an approve, statement by statement, through handle(); then
+ * (hub-h-guild-freeze-routes) a freeze and an unfreeze [guard, auditInsert, guildSetStatus, trim], 16 minutes apart.
  */
 async function measureSignedWrites() {
   const hub = await openHub();
@@ -449,6 +453,10 @@ async function measureSignedWrites() {
     const invite = split(await run("/v1/admin/invites", {}));
     hub.now += 16 * MIN;
     const approve = split(await run("/v1/admin/approve", { member_id: pending }));
+    hub.now += 16 * MIN;
+    const freeze = split(await run("/v1/admin/freeze", {}));
+    hub.now += 16 * MIN;
+    const unfreeze = split(await run("/v1/admin/unfreeze", {}));
     const per = {
       rows_read: Math.max(invite.overhead.rows_read, approve.overhead.rows_read),
       rows_written: Math.max(invite.overhead.rows_written, approve.overhead.rows_written),
@@ -460,6 +468,8 @@ async function measureSignedWrites() {
       overhead: "pre_read + guard + trim: what a signed write adds to its route's own writes (H-05 uploads pay the same)",
       invite,
       approve,
+      freeze,
+      unfreeze,
       daily: {
         members: H10.members,
         signed_writes_per_member_per_day: H10.writes_per_member_per_day,

@@ -48,6 +48,9 @@ const FIXTURES: Record<string, () => Promise<unknown>> = {
   "/v1/me/forget": () => Promise.resolve({}),
   // H-07b: the owner removes a fresh plain member.
   "/v1/admin/members/remove": async () => ({ member_id: (await addMember(hub, g.guildId)).memberId }),
+  // hub-h-guild-freeze-routes: mounted last, freeze then unfreeze, so the shared guild ends active.
+  "/v1/admin/freeze": () => Promise.resolve({}),
+  "/v1/admin/unfreeze": () => Promise.resolve({}),
 };
 
 /** H-07b: who signs a route's fixture when it is not the owner (a self-forget must not forget the owner the other tests use). */

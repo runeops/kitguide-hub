@@ -99,14 +99,14 @@ describe("storage: an env var, not a secret, not a binding, not a D1 row", () =>
     expect(readdirSync(join(ROOT, "migrations/forget-log")).sort()).toEqual(["0001_init.sql", "0002_consent_group.sql"]);
   });
 
-  it("mounts no new route: the route tables are the pre-H-08b set, and no path names a freeze", () => {
+  it("mounts no new route but the per-guild freeze pair (hub-h-guild-freeze-routes): no other path names a freeze, kill or meta", () => {
     expect(Object.entries(SIGNED_ROUTES).map(([p, [m]]) => `${m} ${p}`)).toEqual([
       "POST /v1/admin/invites", "POST /v1/admin/approve", "POST /v1/upload", "POST /v1/consent/grant", "POST /v1/heartbeat",
-      "POST /v1/consent/revoke", "POST /v1/me/forget", "POST /v1/admin/members/remove",
+      "POST /v1/consent/revoke", "POST /v1/me/forget", "POST /v1/admin/members/remove", "POST /v1/admin/freeze", "POST /v1/admin/unfreeze",
     ]);
     const all = [SIGNED_ROUTES, START_ROUTES, CALLBACK_ROUTES, PAIR_ROUTES, SIGNED_READ_ROUTES].flatMap((t) => Object.keys(t));
-    expect(all.length).toBe(15);
-    expect(all.filter((p) => /freeze|kill|meta/i.test(p))).toEqual([]);
+    expect(all.length).toBe(17);
+    expect(all.filter((p) => /freeze|kill|meta/i.test(p))).toEqual(["/v1/admin/freeze", "/v1/admin/unfreeze"]);
   });
 });
 

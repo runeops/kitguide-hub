@@ -84,6 +84,8 @@ const PRICE: Readonly<Record<string, readonly string[]>> = {
   "POST /v1/consent/revoke": [UNTHROTTLED, "consent_revoke/paths/first_revoke/request"],
   "POST /v1/me/forget": [UNTHROTTLED, "statements/members.memberForget", "statements/forget_log.appendForgetEvent"],
   "POST /v1/admin/members/remove": [UNTHROTTLED, "statements/members.memberForget", "statements/forget_log.appendForgetEvent"],
+  "POST /v1/admin/freeze": [UNTHROTTLED, "signed_writes/freeze/request"],
+  "POST /v1/admin/unfreeze": [UNTHROTTLED, "signed_writes/unfreeze/request"],
   "POST /v1/enroll/start": [ADMITTED, "oauth_starts/enroll_start/request", ATTACK],
   "POST /v1/login/start": [ADMITTED, "oauth_starts/login_start/request", ATTACK],
   "GET /v1/oauth/callback": ["throttled: login day", LOGIN_CALLBACK, "oauth_callbacks/enroll_linked_roles/request"],

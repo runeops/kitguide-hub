@@ -112,6 +112,12 @@ export const QUERIES = {
     sql: "SELECT guild_id, status, created_at FROM guild WHERE guild_id = ?",
     binds: ["guild_id"],
   },
+  /** hub-h-guild-freeze-routes: the officer freeze / unfreeze, inside signedBatch (the guild is the batch context's). */
+  guildSetStatus: {
+    scope: "guild",
+    sql: "UPDATE guild SET status = ? WHERE guild_id = ?",
+    binds: ["status", "guild_id"],
+  },
 
   memberInsert: {
     scope: "member",
