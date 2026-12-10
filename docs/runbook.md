@@ -92,6 +92,24 @@ npx wrangler@4.171.1 d1 migrations list forget_log --remote --config wrangler.de
    - `curl -si https://<hub-host>/consent/` and `curl -si https://<hub-host>/tokens.css` answer 200 with the CSP (`default-src 'self'`) and `X-Content-Type-Options: nosniff` headers.
    - `curl -si https://<hub-host>/v1/me` (no signature) answers 401.
    - No real member and no real data before G0 (MODULE rule 18); synthetic only.
+
+### First guild and owner (the operator)
+
+Between steps 3 and 4. Only `scripts/bootstrap-guild.mjs` creates a guild and its owner: an operator script, not a route; it never runs wrangler or reaches Cloudflare. MODULE rule 18 holds: until G0 and the three named volunteers, the owner is synthetic or the operator's own test account.
+
+- Inputs come from the environment only, never the command line: `HUB_LOOKUP_KEY` (section 5) and `HUB_BOOTSTRAP_OWNER_DISCORD_ID` (the owner's Discord ID, 17 to 20 digits). Keep the ID out of shell history: `read -rs HUB_BOOTSTRAP_OWNER_DISCORD_ID`, then `export HUB_BOOTSTRAP_OWNER_DISCORD_ID` (or a protected env file that is never committed); never type `export VAR=<id>` at the prompt. An ID-like argument is refused (exit 64).
+- Run one mode:
+
+  ```sh
+  node scripts/bootstrap-guild.mjs --persist-root <persist-root> [--label <label>] [--allow-additional-guild]
+  node scripts/bootstrap-guild.mjs --emit-sql <sql-file> [--label <label>] [--allow-additional-guild]
+  ```
+
+  `--persist-root` writes a local persisted D1 copy (a rehearsal). `--emit-sql` writes the same rows as a new 0600 SQL file outside the repository; it reads no D1, so it cannot tell whether the guild exists. Apply it with `npx wrangler@4.171.1 d1 execute members --remote --file <sql-file>`, then delete the file. That live run is unverified (an H-11 line item).
+- Output: one JSON object, `mode`, `created`, `guildId` (for the start page and `KIT_HUB_GUILD_ID`; not a secret), `ownerMemberId`, `guildStatus`, `guilds` (null in emit mode). The label (default `first`) only feeds the keyed guild id; it is never printed or stored.
+- Exit 0: created, or unchanged (a re-run with the same key, label and ID writes nothing). Exit 2: refused, nothing written, because another guild exists (a second needs `--allow-additional-guild`; never more than 2) or the label's guild has another owner: stop and ask. Exit 64: usage. Exit 1: any other refusal (key, ID, persist root, unmigrated, existing file).
+- The owner row is role owner, status active, with the keyed login hash only: no raw Discord ID (rule 5; the encrypted ID waits for the owner's own opt-in). The owner then signs in through the normal login (`POST /v1/login/start` for the guild id, then the callback) and pairs a device in the App (`POST /v1/devices/pair`).
+
 4. Only when every check passes, redeploy with uploads on:
 
    ```sh
