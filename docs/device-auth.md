@@ -70,9 +70,12 @@ Uploads add a per-device high-water mark (H-05b1, below): an upload whose timest
 |---|---|---|---|
 | `POST /v1/admin/invites` | `{}` (member invite) or `{"role":"officer"}` | an active officer or owner; only the owner may invite an officer | `201 {"ok":true,"invite_id","invite_code","role","expires_at"}` |
 | `POST /v1/admin/approve` | `{"member_id"}` | an active officer or owner | `200 {"ok":true,"member_id","status":"active"}` |
+| `POST /v1/admin/freeze` | `{}` | an active officer or owner | `200 {"ok":true,"status":"frozen"}` |
+| `POST /v1/admin/unfreeze` | `{}` | an active officer or owner | `200 {"ok":true,"status":"active"}` |
 
 - **Invite:** single use, expires after 7 days. The code is returned once; the hub stores only a keyed hash. The officer sends the member the code and the guild id out of band. Enroll start (below) checks it; the callback (H-04d) redeems it.
 - **Approve:** only a `pending` member becomes `active`. A member who is already active, suspended, or not in this guild is refused, and nothing is written. Two officers approving at once get one success and one `409 already_active`. The officer confirms out of band who they are approving.
+- **Freeze and unfreeze** (hub-h-guild-freeze-routes): the guild is always the signer's own; the body is exactly `{}` (any key, `guild_id` included, is `400 bad_request`). One transaction writes one audit row (`guild_freeze` or `guild_unfreeze`: the officer's hub member id and the time, no subject) and the guild's status. A plain member is `403 forbidden_role`; a closed guild is `403 guild_closed` and never changes. A second freeze is `403 guild_frozen`, audited like any refused write (see "Freeze"); an unfreeze of an active guild is an audited `200` no-op. Neither route reads or changes `HUB_UPLOAD_FREEZE` or the signed config.
 
 ## Enroll and login start (H-04c)
 

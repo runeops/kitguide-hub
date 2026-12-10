@@ -4,12 +4,14 @@
 //   POST /v1/admin/invites {role?}     -> 201: a single-use invite, 7-day expiry; only its keyed hash is stored
 //                                         and the code is returned once. role "officer" needs the owner.
 //   POST /v1/admin/approve {member_id} -> 200: a pending member becomes active.
+//   POST /v1/admin/freeze {}           -> 200: the signer's guild becomes frozen (hub-h-guild-freeze-routes).
+//   POST /v1/admin/unfreeze {}         -> 200: the signer's guild becomes active (also when it already was).
 // The routes check nothing themselves before the batch except the signature and the body's shape.
-import { requireSigner, signedBatch } from "../auth/device-key.ts";
+import { requireSigner, signedBatch, type Signer } from "../auth/device-key.ts";
 import { INVITE_TTL_MS, newInviteCode } from "../auth/invite.ts";
 import { lookupHash } from "../crypto/at-rest.ts";
 import { newHubId } from "../crypto/encoding.ts";
-import { ID_RE } from "../db/tenant.ts";
+import { ID_RE, type Call } from "../db/tenant.ts";
 import { HttpError, json, parseJsonObject } from "../http.ts";
 import type { HubDeps } from "./deps.ts";
 
@@ -46,4 +48,33 @@ export async function approveMember(request: Request, hub: HubDeps): Promise<Res
   // The trigger saw the member pending inside this transaction, so the update must have changed one row.
   if (set?.changes !== 1) throw new Error("approve: status not changed");
   return json({ ok: true, member_id: memberId, status: "active" });
+}
+
+/**
+ * Freeze / unfreeze (hub-h-guild-freeze-routes; Kitguide Lead R-F1..R-F3 a): [guard, guild_freeze or guild_unfreeze
+ * audit row, guild status update], one transaction. The guild is only the verified signer's: the body is exactly {}.
+ * The guard refuses a closed guild (guild_closed) and, for freeze (not freeze-exempt), a frozen one (guild_frozen,
+ * audited as a refusal). unfreeze is freeze-exempt; on an active guild it is an audited no-op. HUB_UPLOAD_FREEZE and
+ * the signed config are separate (src/killswitch/**) and untouched.
+ */
+async function statusSigner(request: Request, hub: HubDeps): Promise<Signer> {
+  const signer = await requireSigner(request, hub);
+  parseJsonObject(signer.body, {});
+  return signer;
+}
+const statusCalls = (signer: Signer, now: number, status: "frozen" | "active"): Call[] => [
+  ["auditInsert", { at: now, actor_member_id: signer.memberId, action: status === "frozen" ? "guild_freeze" : "guild_unfreeze", subject_member_id: null }],
+  ["guildSetStatus", { status }],
+];
+
+export async function freezeGuild(request: Request, hub: HubDeps): Promise<Response> {
+  const signer = await statusSigner(request, hub);
+  await signedBatch(hub, signer, "freeze", { guildId: signer.guildId }, statusCalls(signer, hub.clock.now(), "frozen"));
+  return json({ ok: true, status: "frozen" });
+}
+
+export async function unfreezeGuild(request: Request, hub: HubDeps): Promise<Response> {
+  const signer = await statusSigner(request, hub);
+  await signedBatch(hub, signer, "unfreeze", { guildId: signer.guildId }, statusCalls(signer, hub.clock.now(), "active"));
+  return json({ ok: true, status: "active" });
 }

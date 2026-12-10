@@ -160,7 +160,7 @@ Replay from the operator's signed offline export instead (rulings of 2026-12-02)
 ## 12. Kill switches and the keys
 
 - `HUB_UPLOAD_FREEZE` (MODULE rule 19): the operator's hub-wide upload freeze, set at deploy, exactly `on` or `off`; anything else freezes.
-- The per-guild freeze: officers set a guild's status; it is separate from the hub-wide one.
+- The per-guild freeze: an officer or owner calls `POST /v1/admin/freeze` or `POST /v1/admin/unfreeze` (signed, from the App) for their own guild; it is separate from `HUB_UPLOAD_FREEZE` and the signed config, and lifts neither.
 - The signed config (`docs/killswitch-config.md`): signed offline by the operator with the kill-switch key and deployed by the operator; the Worker accepts no config over HTTP.
 - The kill-switch key is not the updater key. Never sign with one in place of the other.
 

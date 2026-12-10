@@ -313,7 +313,7 @@ describe("every other route keeps working while the flag is on", () => {
 });
 
 describe("officers can't lift the hub-wide freeze", () => {
-  it("a signed unfreeze (unmounted; through signedBatch) by an officer and the owner passes its guard but leaves the flag: the next upload is still 503 upload_frozen", async () => {
+  it("a signed unfreeze (through signedBatch) by an officer and the owner passes its guard but leaves the flag: the next upload is still 503 upload_frozen", async () => {
     const g = await seedGuild(hub);
     const officer = await sharer(g, "officer");
     await grantRow(g.guildId, g.owner.memberId);
@@ -326,8 +326,7 @@ describe("officers can't lift the hub-wide freeze", () => {
       hub.now += MIN;
       expect(await out(await up(actor, g))).toEqual([503, FROZEN]);
     }
-    // There is no route for it either.
-    expect((await hub.signed(officer.device, g.guildId, "POST", "/v1/admin/unfreeze", {})).status).toBe(404);
+    // There is no hub-wide unfreeze route (POST /v1/admin/unfreeze is the per-guild one: test/integration/guild-freeze.test.ts).
     expect((await hub.signed(officer.device, g.guildId, "POST", "/v1/unfreeze", {})).status).toBe(404);
   });
 

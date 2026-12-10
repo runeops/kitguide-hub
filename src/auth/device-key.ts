@@ -82,9 +82,10 @@ export interface Requirement {
  * Requirements per action kind. Routes name an action; they never pass requirements themselves. upload is POST
  * /v1/upload (H-05b2, through H-05b1's commitUpload); heartbeat is POST /v1/heartbeat (H-05c, through H-05b1's
  * commitHeartbeat); consent_grant is POST /v1/consent/grant (H-05c); consent_revoke is POST /v1/consent/revoke (H-07a);
- * self_forget is POST /v1/me/forget and member_remove POST /v1/admin/members/remove (H-07b). unfreeze (H-08) is mounted
- * by no route yet; tests drive it through signedBatch. self_forget is the one action request_nonce_guard v2 (member
- * migration 0008) lets through a closed guild (guardRefusal mirrors that).
+ * self_forget is POST /v1/me/forget and member_remove POST /v1/admin/members/remove (H-07b). freeze and unfreeze are
+ * POST /v1/admin/freeze and /v1/admin/unfreeze (hub-h-guild-freeze-routes); freeze is not freeze-exempt, so a second
+ * freeze is a guild_frozen refusal. self_forget is the one action request_nonce_guard v2 (member migration 0008) lets
+ * through a closed guild (guardRefusal mirrors that).
  */
 export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   invite_member: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
@@ -108,6 +109,8 @@ export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
    * audit_member_remove_guard_v1, inside the batch. Refused while frozen or closed.
    */
   member_remove: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
+  /** hub-h-guild-freeze-routes: an active officer or owner sets the guild frozen (Kitguide Lead R-F2 a, R-F3 a). */
+  freeze: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
 };
 
 export interface SignedParts {
