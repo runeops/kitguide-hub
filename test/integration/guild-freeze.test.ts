@@ -268,12 +268,19 @@ describe("G. cross-tenant: two guilds on one hub", () => {
 });
 
 describe("H. replay and order", () => {
-  it("the same signed freeze twice: 200 then 401 auth_replayed, one audit row", async () => {
-    const g = await seedGuild(hub);
-    const req = await hub.sign(g.owner.device, g.guildId, "POST", FREEZE, {});
+  // Review 2 Low: replay is proven for each route. The other route flips the status between the two sends, so a replay
+  // that wrote would show as a status change, not only as an extra audit or nonce row.
+  it.each([[FREEZE, "active", "frozen", UNFREEZE], [UNFREEZE, "frozen", "active", FREEZE]] as const)("%s (guild %s): the same signed request twice is 200 then 401 auth_replayed; the replay writes no status, audit or nonce row", async (path, start, status, other) => {
+    const g = await seedGuild(hub, start);
+    const req = await hub.sign(g.owner.device, g.guildId, "POST", path, {});
     const copy = req.clone();
-    expect([...(await out(await hub.call(req))), ...(await out(await hub.call(copy)))]).toEqual([...ok("frozen"), ...fail(401, "auth_replayed")]);
-    expect([(await auditRows(g.guildId)).length, await statusOf(g.guildId)]).toEqual([1, "frozen"]);
+    expect(await out(await hub.call(req))).toEqual(ok(status));
+    expect([await auditsOf(g.guildId, path === FREEZE ? "guild_freeze" : "guild_unfreeze"), (await auditRows(g.guildId)).length]).toEqual([1, 1]);
+    expect(await out(await call(g.owner, g.guildId, other))).toEqual(ok(start));
+    const before = await footprint(g.guildId);
+    expect(await out(await hub.call(copy))).toEqual(fail(401, "auth_replayed"));
+    expect(await footprint(g.guildId)).toEqual(before);
+    expect(before[0]).toBe(start);
   });
 
   it.each([["freeze then unfreeze", "active"], ["unfreeze then freeze", "frozen"]])("a freeze and an unfreeze signed together, sent %s: each audited once, the last write wins", async (order, last) => {
@@ -288,11 +295,11 @@ describe("H. replay and order", () => {
 });
 
 describe("I. forgetting the officer who froze", () => {
-  it("their self-forget leaves no audit row naming them, and the guild stays frozen", async () => {
+  it("their self-forget leaves no audit row naming them (their guild_freeze and guild_unfreeze rows), and the guild stays frozen", async () => {
     const g = await seedGuild(hub);
     const officer = await addMember(hub, g.guildId, "officer");
-    expect(await out(await freeze(officer, g.guildId))).toEqual(ok("frozen"));
-    expect(await auditsOf(g.guildId, "guild_freeze")).toBe(1);
+    for (const route of [freeze, unfreeze, freeze]) expect((await route(officer, g.guildId)).status).toBe(200);
+    expect([await auditsOf(g.guildId, "guild_freeze"), await auditsOf(g.guildId, "guild_unfreeze")]).toEqual([2, 1]);
     expect((await call(officer, g.guildId, "/v1/me/forget")).status).toBe(200);
     expect(await hub.count("SELECT count(*) AS n FROM audit WHERE guild_id = ? AND (actor_member_id = ? OR subject_member_id = ?)", g.guildId, officer.memberId, officer.memberId)).toBe(0);
     expect(await statusOf(g.guildId)).toBe("frozen");
