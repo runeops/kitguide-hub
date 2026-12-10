@@ -8,7 +8,9 @@ import { newPairingCode, normalisePairingCode, PAIRING_TTL_MS } from "../../src/
 import { importHubKeys, lookupHash } from "../../src/crypto/at-rest.ts";
 import { toBase64Url } from "../../src/crypto/encoding.ts";
 import { QUERIES } from "../../src/db/queries.ts";
+import { fakeSnowflake } from "../fake-discord.ts";
 import { ROOT } from "../helpers.ts";
+import { kitHarness, linkLogin } from "../helpers-discord.ts";
 import { addMember, addPending, callbackRequest, HOST, MIN, openHub, post, recordingD1, seedGuild, startFlow, TestDevice, type Hub, type Status, type TestMember } from "../helpers-hub.ts";
 
 const FREEZE = "/v1/admin/freeze";
@@ -135,6 +137,8 @@ describe("C. after a freeze, every other signed write is refused under the exist
       expect([path, ...(await out(await hub.call(req))), ...(await out(await hub.call(copy)))]).toEqual([path, ...fail(403, "guild_frozen"), ...fail(403, "guild_frozen")]);
       expect([path, await refusals(g.guildId)]).toEqual([path, before + 1]);
     }
+    // Pair refuses a frozen guild at its pre-read, before the signature check, unaudited (docs/device-auth.md "Device
+    // pairing", Refusals; src/routes/pair.ts, unchanged here). Accepted as documented by Lead ruling R-F6; pinned as is.
     const before = (await auditRows(g.guildId)).length;
     expect(await out(await pair(await TestDevice.create(), g.guildId, "AAAA-AAAA"))).toEqual(fail(403, "guild_frozen"));
     expect((await auditRows(g.guildId)).length).toBe(before);
@@ -165,7 +169,7 @@ describe("C. after a freeze, every other signed write is refused under the exist
 });
 
 describe("D. while frozen", () => {
-  it("self-forget (active, pending, suspended) and the reads pass; the starts and the callback refuse unaudited; after an officer's unfreeze every refused write succeeds", async () => {
+  it("self-forget (active, pending, suspended) and the reads (GET /v1/me, GET /v1/guild/addons, /kit) pass; the starts and the callback refuse unaudited; after an officer's unfreeze every refused write succeeds", async () => {
     const g = await seedGuild(hub);
     const officer = await addMember(hub, g.guildId, "officer");
     const m = await addMember(hub, g.guildId);
@@ -176,7 +180,18 @@ describe("D. while frozen", () => {
     const code = await pairingCode(g.guildId, pairer.memberId);
     const flow = await startFlow(hub, g.guildId);
     const leavers = await Promise.all((["active", "pending", "suspended"] as const).map((s) => addMember(hub, g.guildId, "member", s)));
+    const K = await kitHarness(hub);
+    const caller = { userId: fakeSnowflake() };
+    await linkLogin(hub, g.guildId, m.memberId, caller.userId);
+    const discordGuild = fakeSnowflake();
+    K.bind(g.guildId, discordGuild);
+    const kit = async () => (await K.kit(caller, discordGuild)).text();
+    const kitActive = await kit();
+    expect(kitActive).toContain("Your Kitguide sharing");
     expect(await out(await freeze(officer, g.guildId))).toEqual(ok("frozen"));
+    // /kit answers the frozen guild exactly as it did the active one (docs/discord-kit.md: reads only).
+    expect(await kit()).toBe(kitActive);
+    K.bind(undefined, undefined);
     const audits = (await auditRows(g.guildId)).length;
     const ip = { "CF-Connecting-IP": "192.0.2.77" };
     expect(await out(await hub.call(post("/v1/login/start", { guild_id: g.guildId }, ip)))).toEqual(fail(403, "guild_frozen"));
@@ -285,6 +300,7 @@ describe("I. forgetting the officer who froze", () => {
 });
 
 describe("docs/MODULE.md Changes", () => {
+  // Lead ruling R-F5: the line sits directly above the restore-replay entry, which test/scripts/restore-replay.test.ts pins last.
   it("gains exactly one line for this slice, added (not appended last) so the restore-replay entry stays the pinned last line", () => {
     const lines = readFileSync(join(ROOT, "docs/MODULE.md"), "utf8").trimEnd().split("\n");
     expect(lines.filter((l) => l.startsWith("- 2026-12-10 (hub-h-guild-freeze-routes): "))).toHaveLength(1);
