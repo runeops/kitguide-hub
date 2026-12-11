@@ -81,7 +81,7 @@ npx wrangler@4.171.1 d1 migrations list forget_log --remote --config wrangler.de
 
   It is never written to a file, never echoed or displayed, and never typed as a literal at the prompt, so it never reaches the shell history. To use it later, read the password-manager copy back hidden (`read -rs HUB_LOOKUP_KEY`, then `export HUB_LOOKUP_KEY`), and `unset HUB_LOOKUP_KEY` after use.
 
-- The Discord names (`docs/secrets.md`) belong to the Discord application, which is not in this runbook (section 13).
+- The Discord names (`docs/secrets.md`) belong to the Discord application; its setup is section 13.
 - `HUB_DATA_KEY` rotation has no re-encrypt step yet, so do not rotate it; treat `HUB_LOOKUP_KEY` as stable too (`docs/secrets.md`).
 - The kill-switch signing key is a second offline key held by the operator and is NOT the updater key (D-018). The Worker never holds it (`docs/killswitch-config.md`); it is never a Worker secret.
 
@@ -205,9 +205,29 @@ Replay from the operator's signed offline export instead (rulings of 2026-12-02)
 - The signed config (`docs/killswitch-config.md`): signed offline by the operator with the kill-switch key and deployed by the operator; the Worker accepts no config over HTTP.
 - The kill-switch key is not the updater key. Never sign with one in place of the other.
 
-## 13. What is not here
+## 13. Discord application setup (the operator)
+
+The operator sets up the Discord application by hand, in the Discord developer portal, on their own machine. This lane, CI, bots and the pipeline never create or change the Discord application and never call Discord (MODULE rule 14). Names only: no value, id or token is ever written into this file, a commit, a chat or a log. Every step here is unverified until the H-11 rehearsal: a line item of it. Synthetic accounts or the operator's own test account only, until G0 and the three volunteers (MODULE rule 18).
+
+Do these in order:
+
+1. **Before you start:** the hub is deployed (section 6), and `docs/privacy-note.md` and `web/consent/index.html` both carry the `/kit` line (the 2026-12-06 gate). The hub guild exists: `scripts/bootstrap-guild.mjs` printed its `guildId` (section 6).
+2. **Create the application** in the Discord developer portal. Only the operator does this.
+3. **OAuth2:** register the redirect `https://<hub-host>/v1/oauth/callback`, exactly as `DISCORD_REDIRECT_URI` holds it. The hub asks only for `identify`; `role_connections.write` is only for linked roles, which are not part of this setup.
+4. **Worker secrets, by name** (`docs/secrets.md`). Put each with `npx wrangler@4.171.1 secret put <NAME> --config wrangler.deploy.jsonc`; the value is entered at wrangler's prompt, never on a command line:
+   - `DISCORD_CLIENT_ID`: the application's id.
+   - `DISCORD_CLIENT_SECRET`: the application's OAuth2 client secret.
+   - `DISCORD_REDIRECT_URI`: `https://<hub-host>/v1/oauth/callback`.
+   - `DISCORD_PUBLIC_KEY`: the application's public key.
+   - `KIT_HUB_GUILD_ID`: the hub guild id, the `guildId` from step 1.
+   - `KIT_DISCORD_GUILD_ID`: the id of the one test Discord guild.
+5. **Interactions endpoint:** set `DISCORD_PUBLIC_KEY` and deploy first (section 6), because Discord pings the endpoint and the hub can answer only with the public key set. Then set the Interactions Endpoint URL to `https://<hub-host>/discord/interactions`.
+6. **Install to one test Discord guild:** add the application to that one guild with the `applications.commands` scope and no bot permissions.
+7. **Register `/kit`:** the dry run, then `--send`, as in "Register `/kit` (operator)" (section 6). Only the operator runs `--send`, by hand; CI, the tests, bots and the pipeline never run it.
+8. **`/kit` smoke check,** in that test guild: a caller who is not enrolled gets the one not-available reply; an enrolled caller who shares gets the reply with their own data (`docs/discord-kit.md`).
+
+## 14. What is not here
 
 - The live rehearsal (H-11; the operator runs it).
-- The Discord application and its secrets.
 - The board and DMs (H-13).
 - Anything that needs a paid plan.
