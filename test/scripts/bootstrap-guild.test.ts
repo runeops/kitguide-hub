@@ -48,8 +48,8 @@ async function who(key = b64Key(), owner = fakeSnowflake()): Promise<Who> {
 const guildIdOf = (key: string, label: string) => createHmac("sha256", Buffer.from(key, "base64")).update(`kitguide-hub/bootstrap-guild/v1\0${label}`, "utf8").digest().subarray(0, 16).toString("hex");
 
 /** The script, without blocking and with no timeout of its own (scripts/run-vitest.mjs bounds the run); env: PATH and `env` only. */
-function run(args: string[], env: Env): Promise<Run> {
-  const child = spawn(process.execPath, [SCRIPT, ...args], { env: { PATH: process.env["PATH"] ?? "", ...env } });
+function run(args: string[], env: Env, node: string[] = []): Promise<Run> {
+  const child = spawn(process.execPath, [...node, SCRIPT, ...args], { env: { PATH: process.env["PATH"] ?? "", ...env } });
   const [out, err]: [Buffer[], Buffer[]] = [[], []];
   child.stdout.on("data", (b: Buffer) => out.push(b));
   child.stderr.on("data", (b: Buffer) => err.push(b));
@@ -357,15 +357,15 @@ describe("scripts/bootstrap-guild.mjs: refusals, usage, never creates a D1, priv
     expect(tracked.filter((f) => readFileSync(join(ROOT, f)).includes(label))).toEqual([]);
   });
 
-  it("operator-only: the script is the only non-test file outside src/db/queries.ts naming guildInsert; its one raw SQL statement is the cap assertion; its only file write is one openSync (the emit file); no network, no child process, no forget_log binding", () => {
+  it("operator-only: the script is the only non-test file outside src/db/queries.ts naming guildInsert; its one raw SQL statement is the cap assertion; its only file write is one openSync (the emit file), removed by its one unlinkSync on a failed write; no network, no child process, no forget_log binding", () => {
     const files = ["src", "discord", "scripts", "web"].flatMap((d) => readdirSync(join(ROOT, d), { recursive: true, encoding: "utf8" }).map((f) => `${d}/${f.replaceAll("\\", "/")}`)).filter((f) => /\.(ts|mjs|js)$/.test(f));
     expect(files.filter((f) => readFileSync(join(ROOT, f), "utf8").includes("guildInsert")).sort()).toEqual(["scripts/bootstrap-guild.mjs", "src/db/queries.ts"]);
     const src = readFileSync(SCRIPT, "utf8");
     expect([...src.matchAll(/["'`]\s*((?:SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|PRAGMA|REPLACE|WITH|ALTER)\s[^"'`]*)["'`]/gi)].map((m) => m[1])).toEqual([
       "INSERT INTO guild (guild_id, status, created_at) SELECT ?, NULL, ? WHERE (SELECT count(*) FROM guild) >= ?",
     ]);
-    expect(src.match(/writeFile|appendFile|createWriteStream|\b(?:mkdir|mkdtemp|rename|copyFile|cp|unlink|rmdir|rm|truncate|ftruncate|symlink|link)(?:Sync)?\(|OR IGNORE|NOT EXISTS|BEGIN|COMMIT|sqlite_master|\.exec\(|forget_log\s*:|child_process|fetch\((?!\))|node:(?:https?|net|tls|dgram)|process\.argv\.(?!slice\(2\))/gi)).toBeNull();
-    expect([src.match(/openSync\(/g)?.length, src.match(/writeSync\(/g)?.length]).toEqual([1, 1]);
+    expect(src.match(/writeFile|appendFile|createWriteStream|\b(?:mkdir|mkdtemp|rename|copyFile|cp|rmdir|rm|truncate|ftruncate|symlink|link)(?:Sync)?\(|OR IGNORE|NOT EXISTS|BEGIN|COMMIT|sqlite_master|\.exec\(|forget_log\s*:|child_process|fetch\((?!\))|node:(?:https?|net|tls|dgram)|process\.argv\.(?!slice\(2\))/gi)).toBeNull();
+    expect([src.match(/openSync\(/g)?.length, src.match(/writeSync\(/g)?.length, src.match(/unlink(?:Sync)?\(/g)?.length]).toEqual([1, 1, 1]);
   });
 
   it("I: docs: the runbook subsection covers the local persisted path and the emitted file; the emit MODULE Changes line sits directly above the pinned restore-replay entry", () => {
@@ -481,5 +481,22 @@ describe("scripts/bootstrap-guild.mjs --emit-sql: five plain statements in a new
       expect(r.err).toMatch(code === 64 ? /\nusage: / : /^bootstrap-guild: refused: [^/\\]*\n$/);
     }
     expect([inRepo.filter((f) => existsSync(f)), readFileSync(exists, "utf8"), listing(dir)]).toEqual([[], "keep", [["exists.sql", 4]]]);
+  });
+
+  it("F2: a failure after the file is created (fchmod, or a write that lands and then throws) removes it: exit 1, no file left; if the removal fails too, the error names the leftover file but none of its contents", { timeout: 0 }, async () => {
+    const w = await who();
+    /** A preload that patches node:fs for the child only (the live ESM bindings follow syncBuiltinESMExports). */
+    const inject = (code: string) => ["--import", `data:text/javascript,${encodeURIComponent(`import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module"; const w = fs.writeSync; ${code}; syncBuiltinESMExports();`)}`];
+    const lands = `fs.writeSync = (fd, ...a) => { if (fd <= 2) return w(fd, ...a); w(fd, ...a); throw new Error("injected"); }`;
+    for (const code of [`fs.fchmodSync = () => { throw new Error("injected"); }`, lands]) {
+      const dir = tempDir();
+      const r = await run(["--emit-sql", join(dir, "x.sql"), "--now", String(NOW)], w.env, inject(code));
+      expect([r.code, r.out, r.err, listing(dir)]).toEqual([1, "", "bootstrap-guild: refused: the --emit-sql file could not be written; it was removed\n", []]);
+    }
+    const dir = tempDir();
+    const file = join(dir, "x.sql");
+    const r = await run(["--emit-sql", file, "--now", String(NOW)], w.env, inject(`${lands}; fs.unlinkSync = () => { throw new Error("injected"); }`));
+    expect([r.code, r.out, r.err]).toEqual([1, "", `bootstrap-guild: refused: the --emit-sql file was not written and could not be removed; delete it by hand: ${file}\n`]);
+    expect([readFileSync(file, "utf8").startsWith("INSERT INTO guild"), r.err.includes("INSERT"), r.err.includes(toHex(w.hash))]).toEqual([true, false, false]);
   });
 });

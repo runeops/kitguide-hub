@@ -13,7 +13,7 @@
 // property for `d1 execute --remote --file` (the operator's probe, runbook section 6), not this script's. Nothing here
 // runs wrangler or reaches the network; the file holds the keyed login hash, never a key, Discord ID, label or path.
 import { createHmac } from "node:crypto";
-import { closeSync, existsSync, fchmodSync, openSync, realpathSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fchmodSync, openSync, realpathSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConfigError, importHubKeys, lookupHash } from "../src/crypto/at-rest.ts";
@@ -108,7 +108,11 @@ function emitTarget(file) {
   return target;
 }
 
-/** A NEW file of mode 0600 holding `text`: wx never overwrites or follows an existing path. @param {string} file @param {string} text */
+/**
+ * A NEW file of mode 0600 holding `text`: wx never overwrites or follows an existing path. Any failure after the open
+ * (fchmod, a failed or short write, close) closes the fd (best effort) and removes the file; only when that removal fails
+ * too does the error name the leftover file (never its contents), so the operator can delete it. @param {string} file @param {string} text
+ */
 function writeNew(file, text) {
   /** @type {number} */
   let fd;
@@ -117,11 +121,25 @@ function writeNew(file, text) {
   } catch {
     throw new ConfigError("the --emit-sql file exists or cannot be created");
   }
+  const data = Buffer.from(text, "utf8");
+  let open = true;
   try {
     fchmodSync(fd, 0o600);
-    writeSync(fd, text);
-  } finally {
+    if (writeSync(fd, data) !== data.length) throw new Error("short write");
+    open = false;
     closeSync(fd);
+  } catch {
+    try {
+      if (open) closeSync(fd);
+    } catch {
+      // best effort: the removal below is what matters
+    }
+    try {
+      unlinkSync(file);
+    } catch {
+      throw new ConfigError(`the --emit-sql file was not written and could not be removed; delete it by hand: ${file}`);
+    }
+    throw new ConfigError("the --emit-sql file could not be written; it was removed");
   }
 }
 
