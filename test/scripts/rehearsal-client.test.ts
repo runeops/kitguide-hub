@@ -246,7 +246,7 @@ describe("G to J: memory only, never live, one phase, docs pinned by order and p
     const text = ["scripts/rehearsal-client.mjs", "scripts/rehearsal/signing.mjs", "scripts/rehearsal/share.mjs"].map(read).join("\n");
     expect(text.match(/\b(writeFile|appendFile|createWriteStream|open|mkdir|mkdtemp|rename|copyFile|cp|unlink|rm|rmdir|symlink|truncate|spawn|exec|execFile|fork|homedir)(Sync)?\s*\(/g)).toBeNull();
     expect(text.match(/node:(fs|child_process|http|https|net|tls|dgram|os)\b|(stringify|keys|values|entries)\((process\.)?env\)|\.\.\.(process\.)?env\b|import\(/g)).toBeNull();
-    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "./rehearsal/share.mjs"', 'from "../src/auth/invite.ts"', 'from "../src/db/tenant.ts"', 'from "../../src/auth/device-key.ts"', 'from "../../formats/guildhub/v1/fixtures/valid/share.json"', 'from "../../src/validate/catalog.ts"']);
+    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "./rehearsal/share.mjs"', 'from "../src/auth/invite.ts"', 'from "../src/db/tenant.ts"', 'from "../../src/auth/device-key.ts"', 'from "../../formats/guildhub/v1/fixtures/valid/share.json"', 'from "../../src/validate/catalog.ts"', 'from "../../src/validate/envelope.ts"']);
   });
   it("H and G: the spawned CLI (usage errors only, a no-network preload, no hub variables) exits 64 and leaves its working directory empty", async () => {
     const [cwd, code] = [tempDir(), newPairingCode()];
@@ -412,8 +412,9 @@ describe("S5 E and F: exact reply shapes and the nine new codes; anything else i
   const at = (p: string, o: object) => ({ ...OK[p], ...o });
   const cells = [...inner(CELL), ...inner(CELL.data).map((data) => ({ ...CELL, data })), ...["kind", "source", "confidence"].map((k) => ({ ...CELL, [k]: Z() })), { ...CELL, age_ms: 1.5 }, { ...CELL, age_ms: "5" },
     { ...CELL, data: { entries: [...ENTRIES].reverse() } }, { ...CELL, data: { entries: ENTRIES.slice(1) } }, { ...CELL, data: { entries: Z() } }, { ...CELL, data: null }, null, [CELL],
-    ...[{ audience: "hub" }, { stale_band: "old" }, { observed_at: "2027-01-01T00:00:00+00:00" }, { catalog_version: CV + 1 }, { section_version: SV + 1 }, { consent_group: Z() }, { age_ms: -1 }, { expires_at: 2 ** 53 }, { received_at: 0 }, { refreshed_at: Date.UTC(2025, 11, 31) }].map((o) => ({ ...CELL, ...o })),
-    ...ENTRIES.flatMap((e, i) => [...inner(e), { ...e, managed: null }, { ...e, unknown_reason: "x" }].map((x) => ({ ...CELL, data: { entries: ENTRIES.map((y, k) => (k === i ? x : y)) } })))];
+    ...[{ audience: "hub" }, { stale_band: "old" }, { observed_at: "2027-01-01T00:00:00+00:00" }, { catalog_version: CV + 1 }, { section_version: SV + 1 }, { consent_group: Z() }, { age_ms: -1 }, { expires_at: 2 ** 53 }, { received_at: 0 }, { refreshed_at: Date.UTC(2025, 11, 31) }, { observed_at: "2027-02-30T00:00:00Z" }].map((o) => ({ ...CELL, ...o })),
+    ...ENTRIES.flatMap((e, i) => [...inner(e), { ...e, managed: null }, { ...e, unknown_reason: "x" }, { ...e, version: "1 2" }, { ...e, version: "v".repeat(33) },
+      { ...e, version: e.version === null ? "1.0" : null }, { ...e, forever_compatible: e.forever_compatible === null ? true : null }].map((x) => ({ ...CELL, data: { entries: ENTRIES.map((y, k) => (k === i ? x : y)) } })))];
   const lists = (p: string, k: string, el: unknown, els: unknown[]) => [[], [el, el], "x", null, ...els.map((e) => [e])].map((v) => at(p, { [k]: v }));
   type Case = [string, number, unknown, string?];
   const shapesFor = (p: string, other: string, nested: object[]) => [...variants(OK[p] ?? {}), ...leaves(OK[p]), ...nested, OK[other]].map((b): Case => [p, 200, b]).concat([[p, 201, OK[p]]]);
