@@ -6,7 +6,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { Miniflare } from "miniflare";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyMigrations, MIGRATION_DIRS } from "../../scripts/apply-migrations.mjs";
@@ -274,7 +274,7 @@ describe("scripts/bootstrap-guild.mjs: refusals, usage, never creates a D1, priv
       ["a persist root that does not exist", at(missing), w.env, 1],
       ["an unmigrated members D1", at(unmigrated), w.env, 1],
       ["no arguments", [], w.env, 64],
-      ["no --persist-root", ["--label", "first"], w.env, 64],
+      ["neither --persist-root nor --emit-sql", ["--label", "first"], w.env, 64],
       ["a flag without its value", ["--persist-root"], w.env, 64],
       ["an unknown flag", at(root, "--force"), w.env, 64],
       ["a repeated --label", at(root, "--label", "first", "--label", "second"), w.env, 64],
@@ -289,7 +289,7 @@ describe("scripts/bootstrap-guild.mjs: refusals, usage, never creates a D1, priv
       const r = await run(args, env);
       expect([what, r.code, r.out]).toEqual([what, code, ""]);
       expect([what, [missing, unmigrated, root, "soon", "First", "a_b", "café", "xxxxxxxxxx"].filter((v) => r.err.includes(v))]).toEqual([what, []]);
-      expect(r.err).toMatch(code === 64 ? /\nusage: node scripts\/bootstrap-guild\.mjs --persist-root <dir>/ : /^bootstrap-guild: refused: /);
+      expect(r.err).toMatch(code === 64 ? /\nusage: node scripts\/bootstrap-guild\.mjs \(--persist-root <dir> \| --emit-sql <new-file-outside-the-repo>\)/ : /^bootstrap-guild: refused: /);
     }
     expect(existsSync(missing)).toBe(false);
     expect([await state(root), await state(unmigrated)]).toEqual([before, unmigratedBefore]);
@@ -342,18 +342,6 @@ describe("scripts/bootstrap-guild.mjs: refusals, usage, never creates a D1, priv
     expect(listing(empty)).toEqual([]);
   });
 
-  it("G4: --emit-sql is an unknown argument: exit 64, no file created, nothing written", { timeout: 0 }, async () => {
-    const root = await migratedRoot();
-    const w = await who();
-    const [before, file] = [await state(root), join(tempDir(), "bootstrap.sql")];
-    for (const args of [["--emit-sql", file], ["--persist-root", root, "--emit-sql", file], ["--persist-root", root, `--emit-sql=${file}`], ["--persist-root", root, "--emit-sql"]]) {
-      const r = await run(args, w.env);
-      expect([args, r.code, r.out]).toEqual([args, 64, ""]);
-    }
-    expect(existsSync(file)).toBe(false);
-    expect(await state(root)).toEqual(before);
-  });
-
   it("H2: a distinctive label is in no output, D1 row, persisted file or repo file; the JSON has no label key", { timeout: 0 }, async () => {
     const label = `lbl-${randomAlnum(16, "abcdefghijklmnopqrstuvwxyz0123456789")}`;
     secrets.push(label);
@@ -369,28 +357,129 @@ describe("scripts/bootstrap-guild.mjs: refusals, usage, never creates a D1, priv
     expect(tracked.filter((f) => readFileSync(join(ROOT, f)).includes(label))).toEqual([]);
   });
 
-  it("operator-only: the script is the only non-test file outside src/db/queries.ts naming guildInsert; its one raw SQL statement is the cap assertion; no file-writing path, no forget_log binding", () => {
+  it("operator-only: the script is the only non-test file outside src/db/queries.ts naming guildInsert; its one raw SQL statement is the cap assertion; its only file write is one openSync (the emit file); no network, no child process, no forget_log binding", () => {
     const files = ["src", "discord", "scripts", "web"].flatMap((d) => readdirSync(join(ROOT, d), { recursive: true, encoding: "utf8" }).map((f) => `${d}/${f.replaceAll("\\", "/")}`)).filter((f) => /\.(ts|mjs|js)$/.test(f));
     expect(files.filter((f) => readFileSync(join(ROOT, f), "utf8").includes("guildInsert")).sort()).toEqual(["scripts/bootstrap-guild.mjs", "src/db/queries.ts"]);
     const src = readFileSync(SCRIPT, "utf8");
     expect([...src.matchAll(/["'`]\s*((?:SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|PRAGMA|REPLACE|WITH|ALTER)\s[^"'`]*)["'`]/gi)].map((m) => m[1])).toEqual([
       "INSERT INTO guild (guild_id, status, created_at) SELECT ?, NULL, ? WHERE (SELECT count(*) FROM guild) >= ?",
     ]);
-    expect(src.match(/writeFile|appendFile|createWriteStream|OR IGNORE|NOT EXISTS|sqlite_master|\.exec\(|forget_log\s*:|emit|process\.argv\.(?!slice\(2\))/gi)).toBeNull();
+    expect(src.match(/writeFile|appendFile|createWriteStream|\b(?:mkdir|mkdtemp|rename|copyFile|cp|unlink|rmdir|rm|truncate|ftruncate|symlink|link)(?:Sync)?\(|OR IGNORE|NOT EXISTS|BEGIN|COMMIT|sqlite_master|\.exec\(|forget_log\s*:|child_process|fetch\((?!\))|node:(?:https?|net|tls|dgram)|process\.argv\.(?!slice\(2\))/gi)).toBeNull();
+    expect([src.match(/openSync\(/g)?.length, src.match(/writeSync\(/g)?.length]).toEqual([1, 1]);
   });
 
-  it("I: docs: the runbook subsection covers the local persisted path only; the MODULE Changes line sits directly above the pinned restore-replay entry", () => {
+  it("I: docs: the runbook subsection covers the local persisted path and the emitted file; the emit MODULE Changes line sits directly above the pinned restore-replay entry", () => {
     const [runbook, module] = ["runbook.md", "MODULE.md"].map((f) => readFileSync(join(ROOT, "docs", f), "utf8"));
     const six = (runbook ?? "").slice((runbook ?? "").indexOf("## 6. First deploy, frozen"), (runbook ?? "").indexOf("## 7."));
     const sub = six.slice(six.indexOf("First guild and owner (the operator)"), six.indexOf("4. Only when every check passes"));
     expect(six.indexOf("3. Smoke checks")).toBeLessThan(six.indexOf("First guild and owner (the operator)"));
     for (const s of ["node scripts/bootstrap-guild.mjs --persist-root <persist-root>", "--allow-additional-guild", "HUB_LOOKUP_KEY", "read -rs HUB_BOOTSTRAP_OWNER_DISCORD_ID", "export HUB_BOOTSTRAP_OWNER_DISCORD_ID",
-      "shell history", "never creates one", "At most 2 guilds", "rule 18", "`0` created or unchanged", "`2`", "`64`", "`1`", "guildId", "ownerMemberId", "pair a device"]) expect([s, sub.includes(s)]).toEqual([s, true]);
-    for (const s of ["--emit-sql", "wrangler", "0600", "section 5", "--remote", ".sql"]) expect([s, sub.includes(s)]).toEqual([s, false]);
+      "shell history", "never creates one", "At most 2 guilds", "rule 18", "`0` created or unchanged", "`2`", "`64`", "`1`", "guildId", "ownerMemberId", "pair a device",
+      "--emit-sql <emit-file>", "exactly one of the two", "mode `0600`", "never overwritten", "`\"mode\":\"emit\"`", "`\"guilds\":null`", "no Discord ID and no label", "keyed login hash", "delete it after use", "the very key the Worker holds", "section 5",
+      "npx wrangler@4.171.1 d1 execute members --remote --file <emit-file> --config wrangler.deploy.jsonc", "npx wrangler@4.171.1 d1 execute members --remote --command \"SELECT count(*) AS guilds FROM guild\" --config wrangler.deploy.jsonc",
+      "all-or-nothing", "D1's property, not the script's", "wrangler 4.173.1", "unverified until the H-11 rehearsal"]) expect([s, sub.includes(s)]).toEqual([s, true]);
+    expect([sub.match(/BEGIN|COMMIT|wrangler@(?!4\.171\.1)/g), sub.split("Only the operator applies it, by hand").length]).toEqual([null, 2]);
     const lines = (module ?? "").trimEnd().split("\n");
     expect(lines.at(-1)).toMatch(/^- 2026-12-09 \(hub-h-restore-replay-entry\): /);
     const [resync = -1, persisted = -1] = [/^- 2026-12-10 \(hub-h-kitguide-resync; docs only\): /, /^- 2026-12-\d\d \(hub-h-bootstrap-persisted\): .*`scripts\/bootstrap-guild\.mjs`/].map((re) => lines.findIndex((l) => re.test(l)));
     expect([resync >= 0, resync < persisted, persisted < lines.length - 1]).toEqual([true, true, true]);
     expect(lines.filter((l) => l.includes("(hub-h-bootstrap-persisted)"))).toHaveLength(1);
+    expect([lines.at(-2), lines.filter((l) => l.includes("(hub-h-bootstrap-persisted-emit)")).length]).toEqual([expect.stringMatching(/^- 2026-12-11 \(hub-h-bootstrap-persisted-emit\): `scripts\/bootstrap-guild\.mjs --emit-sql <file>`.*Unverified live until H-11.*No rule changed\.$/), 1]);
+  });
+});
+
+describe("scripts/bootstrap-guild.mjs --emit-sql: five plain statements in a new 0600 file outside the repo, for the operator to apply by hand", () => {
+  const emit = (file: string, w: Who, extra: string[] = []) => run(["--emit-sql", file, "--now", String(NOW), ...extra], w.env);
+  /** The file as a local miniflare D1 takes it: ONE db.batch of its lines. Never wrangler, never --remote. */
+  const apply = (root: string, file: string) => withRoot(root, (m) => m.batch(readFileSync(file, "utf8").trimEnd().split("\n").map((l) => m.prepare(l))));
+  const emitted = async (w: Who, extra: string[] = []) => {
+    const file = join(tempDir(), "bootstrap.sql");
+    const r = await emit(file, w, extra);
+    expect([r.code, r.err, body(r).mode]).toEqual([0, "", "emit"]);
+    return { file, out: body(r) };
+  };
+  /** The guild, member and audit rows (blobs as hex), with `owner` normalised. */
+  const hubRows = async (root: string, owner: string) => {
+    const r = (await state(root))[0]?.rows ?? {};
+    return JSON.stringify([r["guild"], r["member"], r["audit"]]).replaceAll(owner, "OWNER");
+  };
+
+  it("A, B, E: one 0600 file of five plain statements and the six-key JSON; no key, ID, label or path in it; applied as one batch it leaves the rows a persisted run leaves", { timeout: 0 }, async () => {
+    const label = `lbl-${randomAlnum(16, "abcdefghijklmnopqrstuvwxyz0123456789")}`;
+    secrets.push(label);
+    const w = await who();
+    const { file, out } = await emitted(w, ["--label", label]);
+    expect([Object.keys(out), out]).toEqual([KEYS, { mode: "emit", created: false, guildId: guildIdOf(w.key, label), ownerMemberId: expect.stringMatching(/^[0-9a-f]{32}$/), guildStatus: "active", guilds: null }]);
+    const text = readFileSync(file, "utf8");
+    const lines = text.split("\n");
+    expect([lines.length, lines.pop(), lines.every((l) => /^INSERT INTO (guild|member|audit) \([^;]*;$/.test(l))]).toEqual([6, "", true]);
+    expect(lines.map((l) => /^INSERT INTO (\w+) .*?(SELECT|VALUES) /.exec(l)?.slice(1).join(" "))).toEqual(["guild SELECT", "guild VALUES", "member VALUES", "audit VALUES", "audit VALUES"]);
+    expect([lines[0]?.endsWith(">= 1;"), lines[3]?.includes("'guild_create', NULL);"), lines[4]?.includes(`'member_enroll', '${out.ownerMemberId}');`)]).toEqual([true, true, true]);
+    expect(text.match(/BEGIN|COMMIT|PRAGMA|ROLLBACK|--|\/\*|\?|\r|OR IGNORE|NOT EXISTS/gi)).toBeNull();
+    expect(text.split(`X'${toHex(w.hash)}'`)).toHaveLength(2);
+    const needles = [w.key, Buffer.from(w.key, "base64").toString("hex"), w.owner, label, toBase64Url(w.hash), toHex(w.hash).toUpperCase(), Buffer.from(w.hash).toString("base64"), dirname(file), ROOT];
+    expect(needles.filter((v) => text.includes(v))).toEqual([]);
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(listing(dirname(file))).toEqual([["bootstrap.sql", text.length]]);
+    const [viaFile, viaPersist] = [await migratedRoot(), await migratedRoot()];
+    await apply(viaFile, file);
+    const p = await created(viaPersist, w, ["--label", label]);
+    expect(await hubRows(viaFile, out.ownerMemberId)).toEqual(await hubRows(viaPersist, p.ownerMemberId));
+    expect(await count(viaFile, "member")).toBe(1);
+  });
+
+  // This proves the file is correct as ONE batch on a local D1: a failing statement rolls all five back. That the live
+  // `d1 execute --remote --file` is all-or-nothing is D1's property (the operator's probe, 2026-12-11), not tested here.
+  it("D: a trigger that aborts the member_enroll audit row makes applying the file throw and leave nothing; without it the file applies once; applying it again throws and changes nothing", { timeout: 0 }, async () => {
+    const root = await migratedRoot();
+    const { file } = await emitted(await who());
+    await withRoot(root, (m) => m.prepare("CREATE TRIGGER test_abort_enroll BEFORE INSERT ON audit WHEN NEW.action = 'member_enroll' BEGIN SELECT RAISE(ABORT, 'test_abort'); END").run());
+    const before = await state(root);
+    await expect(apply(root, file)).rejects.toThrow(/test_abort/);
+    expect(await state(root)).toEqual(before);
+    await withRoot(root, (m) => m.prepare("DROP TRIGGER test_abort_enroll").run());
+    await apply(root, file);
+    expect([await count(root, "guild"), await count(root, "member"), await count(root, "audit")]).toEqual([1, 1, 2]);
+    const once = await state(root);
+    await expect(apply(root, file)).rejects.toThrow();
+    expect(await state(root)).toEqual(once);
+  });
+
+  it("C: the cap holds at apply time: with one guild a default file throws; a --allow-additional-guild file applies (2 guilds); a third guild's file throws; a refused file adds nothing", { timeout: 0 }, async () => {
+    const root = await migratedRoot();
+    const key = b64Key();
+    const [a, b, c] = [await who(key), await who(key), await who(key)];
+    await created(root, a);
+    const [plain, flagged, third] = [await emitted(b, ["--label", "second"]), await emitted(b, ["--label", "second", "--allow-additional-guild"]), await emitted(c, ["--label", "third", "--allow-additional-guild"])];
+    expect(readFileSync(flagged.file, "utf8").split("\n")[0]).toMatch(/>= 2;$/);
+    const before = await state(root);
+    await expect(apply(root, plain.file)).rejects.toThrow(/NOT NULL constraint failed: guild\.status/);
+    expect(await state(root)).toEqual(before);
+    await apply(root, flagged.file);
+    expect([await count(root, "guild"), await count(root, "member"), await count(root, "audit")]).toEqual([2, 2, 4]);
+    const two = await state(root);
+    await expect(apply(root, third.file)).rejects.toThrow(/NOT NULL constraint failed: guild\.status/);
+    expect(await state(root)).toEqual(two);
+  });
+
+  it("F: refusals write no file: inside the repo (root, a ..-named file, docs/), an existing file or directory, a missing directory, a bad key or owner ID (exit 1); both, neither, repeated, valueless or an ID in argv (exit 64)", { timeout: 0 }, async () => {
+    const w = await who();
+    const dir = tempDir();
+    const exists = join(dir, "exists.sql");
+    writeFileSync(exists, "keep");
+    const inRepo = [join(ROOT, `emit-${randomAlnum(8)}.sql`), join(ROOT, `..emit-${randomAlnum(8)}.sql`), join(ROOT, "docs", `emit-${randomAlnum(8)}.sql`)];
+    const cases: [string[], Env, number][] = [
+      ...inRepo.map((f): [string[], Env, number] => [["--emit-sql", f], w.env, 1]),
+      [["--emit-sql", exists], w.env, 1], [["--emit-sql", dir], w.env, 1], [["--emit-sql", join(dir, "absent", "x.sql")], w.env, 1],
+      [["--emit-sql", join(dir, "a.sql")], { ...w.env, HUB_BOOTSTRAP_OWNER_DISCORD_ID: w.owner.slice(0, 16) }, 1], [["--emit-sql", join(dir, "b.sql")], { HUB_BOOTSTRAP_OWNER_DISCORD_ID: w.owner }, 1],
+      [["--emit-sql", join(dir, "c.sql"), "--persist-root", dir], w.env, 64], [["--label", "first"], w.env, 64], [["--emit-sql"], w.env, 64], [["--emit-sql", "--label", "first"], w.env, 64],
+      [["--emit-sql", join(dir, "d.sql"), "--emit-sql", join(dir, "e.sql")], w.env, 64], [[`--emit-sql=${join(dir, "f.sql")}`], w.env, 64], [["--emit-sql", join(dir, "g.sql"), w.owner], w.env, 64],
+    ];
+    for (const [args, env, code] of cases) {
+      const r = await run(args, env);
+      expect([args, r.code, r.out, r.err.includes(dir) || r.err.includes(ROOT)]).toEqual([args, code, "", false]);
+      expect(r.err).toMatch(code === 64 ? /\nusage: / : /^bootstrap-guild: refused: [^/\\]*\n$/);
+    }
+    expect([inRepo.filter((f) => existsSync(f)), readFileSync(exists, "utf8"), listing(dir)]).toEqual([[], "keep", [["exists.sql", 4]]]);
   });
 });
