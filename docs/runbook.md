@@ -67,12 +67,19 @@ npx wrangler@4.171.1 d1 migrations list forget_log --remote --config wrangler.de
 ## 5. Secrets
 
 - Names and formats: `docs/secrets.md`. Names only here; no value is ever written down.
-- Set each with `secret put`. The first time, do it right after step 1 of section 6 (the frozen deploy), before the smoke checks. Generate the two keys with `openssl rand -base64 32` piped straight in, so no value lands in a file, the terminal or the shell history; never echo, paste or commit a value:
+- Set each with `secret put`. The first time, do it right after step 1 of section 6 (the frozen deploy), before the smoke checks. Generate `HUB_DATA_KEY` with `openssl rand -base64 32` piped straight in, so no value lands in a file, the terminal or the shell history; never echo, paste or commit a value:
 
   ```sh
   openssl rand -base64 32 | npx wrangler@4.171.1 secret put HUB_DATA_KEY --config wrangler.deploy.jsonc
-  openssl rand -base64 32 | npx wrangler@4.171.1 secret put HUB_LOOKUP_KEY --config wrangler.deploy.jsonc
   ```
+
+- `HUB_LOOKUP_KEY` is needed again later, outside the Worker: restore-replay (section 10) and the first-guild bootstrap (section 6) read it from the environment. So it keeps an offline copy in the operator's password manager, with the same custody as the kill-switch key. In one bash session on the operator's own machine, by hand:
+  1. Generate it into a protected shell variable, without printing it: `read -rs HUB_LOOKUP_KEY < <(openssl rand -base64 32)`.
+  2. Save it offline to the operator's password manager, taken from that variable without displaying it.
+  3. Put it to Cloudflare through stdin: `printf '%s\n' "$HUB_LOOKUP_KEY" | npx wrangler@4.171.1 secret put HUB_LOOKUP_KEY --config wrangler.deploy.jsonc`.
+  4. Clear the variable: `unset HUB_LOOKUP_KEY`.
+
+  It is never written to a file, never echoed or displayed, and never typed as a literal at the prompt, so it never reaches the shell history. To use it later, read the password-manager copy back hidden (`read -rs HUB_LOOKUP_KEY`, then `export HUB_LOOKUP_KEY`), and `unset HUB_LOOKUP_KEY` after use.
 
 - The Discord names (`docs/secrets.md`) belong to the Discord application, which is not in this runbook (section 13).
 - `HUB_DATA_KEY` rotation has no re-encrypt step yet, so do not rotate it; treat `HUB_LOOKUP_KEY` as stable too (`docs/secrets.md`).
