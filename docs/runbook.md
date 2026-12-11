@@ -154,7 +154,7 @@ The dry run (the default) checks everything, makes no network call and prints th
 
 ### Rehearsal client (operator)
 
-`scripts/rehearsal-client.mjs` pairs one synthetic member in each of two rehearsal guilds and confirms both. Only the operator runs it, against a rehearsal hub; the tests and CI never do, and it is not a route. Each guild gets a fresh device key held in memory only, so nothing is written to any file. Both guilds are paired first, then `GET /v1/devices/me` confirms each device. It never retries: a refused or lost pair spends its code, so read new codes and run again.
+`scripts/rehearsal-client.mjs` pairs one synthetic member in each of two rehearsal guilds and confirms both. Only the operator runs it, against a rehearsal hub; the tests and CI never do, and it is not a route. Each guild gets a fresh device key held in memory only, so nothing is written to any file. Both guilds are paired first, then `GET /v1/devices/me` confirms each device. It never retries. Only a pair the hub accepted spends its code, and the key ends with the run, so after a stop read a new code for each guild it reports paired or whose pair ended in `network`, then run again.
 
 `HUB_REHEARSAL_GUILD_A` and `HUB_REHEARSAL_GUILD_B` are the hub guild ids from the bootstrap output. `HUB_REHEARSAL_PAIRING_CODE_A` and `HUB_REHEARSAL_PAIRING_CODE_B` are the codes the callback page shows. A code lives 10 minutes, so set all four and run at once. Never type a code on a command line:
 

@@ -58,7 +58,7 @@ const pick = (/** @type {unknown} */ v, /** @type {RegExp} */ re) => (typeof v =
 /**
  * @typedef {{ label: string, guildId: string, code: string }} Guild
  * @typedef {Awaited<ReturnType<typeof newDevice>>} Device
- * @typedef {{ http: number, deviceId: string | null, memberId: string | null, memberStatus: string | null, deviceStatus: string | null }} Reply
+ * @typedef {{ http: number, deviceId: string | null, memberId: string | null, status: string | null, memberStatus: string | null, deviceStatus: string | null }} Reply
  * @typedef {{ guilds: Guild[], report: Record<string, string>[], send: (g: Guild, step: string, dev: Device, method: string, path: string, expect: number, body?: object) => Promise<Reply> }} Ctx
  */
 /** @param {Ctx} ctx */
@@ -67,7 +67,7 @@ async function pair(ctx) {
   for (const g of ctx.guilds) {
     const dev = await newDevice(g.guildId);
     const r = await ctx.send(g, "pair", dev, "POST", "/v1/devices/pair", 201, { public_key: dev.publicKey, pairing_code: g.code });
-    if (r.memberId === null || r.memberStatus === null) throw new Refused(g.label, "pair", r.http, "unexpected_shape");
+    if (r.memberId === null || r.status === null) throw new Refused(g.label, "pair", r.http, "unexpected_shape");
     if (r.deviceId !== dev.deviceId) throw new Refused(g.label, "pair", r.http, "device_id_mismatch");
     ctx.report.push({ guild: g.label, guild_id: g.guildId, device_id: dev.deviceId, member_id: r.memberId, pair: "created" });
     devices.push(dev);
@@ -99,7 +99,8 @@ export async function main(argv, env, io) {
     } catch { throw new Refused(g.label, step, "network"); }
     const j = parseJson(text);
     if (res.status !== expect || j?.ok !== true) throw new Refused(g.label, step, res.status, (res.status !== expect && pick(j?.error, WORD)) || "unexpected_shape");
-    return { http: res.status, deviceId: pick(j.device_id, ID), memberId: pick(j.member_id, ID), memberStatus: pick(j.member?.status ?? j.status, MEMBER), deviceStatus: pick(j.device?.status, /^(active|revoked)$/) };
+    // Each route's own shape only: pair answers a top-level status, devices/me a nested member.status; never one for the other.
+    return { http: res.status, deviceId: pick(j.device_id, ID), memberId: pick(j.member_id, ID), status: pick(j.status, MEMBER), memberStatus: pick(j.member?.status, MEMBER), deviceStatus: pick(j.device?.status, /^(active|revoked)$/) };
   };
   const ctx = /** @type {Ctx} */ ({ guilds: vars.guilds, report: [], send });
   const refused = await PHASES[args.phase]?.(ctx).then(() => null, (e) => (e instanceof Refused ? e.info : { guild: "", step: args.phase, status: "client", error: "internal" }));

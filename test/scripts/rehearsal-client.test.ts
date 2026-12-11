@@ -126,6 +126,8 @@ describe("C: a refusal ends the run at once (exit 1: step, status and the stable
     ["an unexpected 200 shape", async () => [env(synthetic(), synthetic()), reply(200, { ok: true })], 0, R("A", "pair", 200, "unexpected_shape")],
     ["another device id", async () => [env(synthetic(), synthetic()), reply(201, { ok: true, device_id: newId(), member_id: newId(), status: "pending" })], 0, R("A", "pair", 201, "device_id_mismatch")],
     ["a revoked device at devices/me", async () => [env(...(await two())), toHub(undefined, (s, res) => (s.url.endsWith(ME) ? Response.json({ ok: true, device: { status: "revoked" } }) : res))], 2, R("A", "me", 200, "unexpected_shape")],
+    ["devices/me with a top-level status and no member", async () => [env(...(await two())), toHub(undefined, (s, res) => (s.url.endsWith(ME) ? Response.json({ ok: true, device: { status: "active" }, status: "pending" }) : res))], 2, R("A", "me", 200, "unexpected_shape")],
+    ["a pair with a nested member.status and no top-level status", async () => [env(synthetic(), synthetic()), reply(201, { ok: true, device_id: newId(), member_id: newId(), member: { status: "pending" } })], 0, R("A", "pair", 201, "unexpected_shape")],
   ])("%s", async (_name, setup, paired, refused) => {
     const [e, fetch] = await setup();
     refusal(await run(ARGS, e, fetch), paired, refused);
@@ -136,6 +138,13 @@ describe("C: a refusal ends the run at once (exit 1: step, status and the stable
     for (let i = 0; i < LIMITS.pair.perClient; i++) refusal(await run(ARGS, wrong, toHub("198.51.100.250")), 0, R("A", "pair", 403, "pairing_invalid"));
     refusal(await run(ARGS, wrong, toHub("198.51.100.250")), 0, R("A", "pair", 429, "rate_limited"));
     expect(sent).toHaveLength(LIMITS.pair.perClient + 1);
+  });
+  it("a refused pair leaves its code unspent (the runbook's rule): once the guild is unfrozen the same codes pair", async () => {
+    const [a, b] = await two();
+    await hub.raw("UPDATE guild SET status = 'frozen' WHERE guild_id = ?", a.guildId);
+    refusal(await run(ARGS, env(a, b), toHub()), 0, R("A", "pair", 403, "guild_frozen"));
+    await hub.raw("UPDATE guild SET status = 'active' WHERE guild_id = ?", a.guildId);
+    expect((await run(ARGS, env(a, b), toHub())).code).toBe(EXIT.ok);
   });
 });
 describe("D and F: network, odd replies and sentinels: nothing from a reply is ever echoed", () => {
