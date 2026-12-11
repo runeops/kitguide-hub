@@ -11,8 +11,9 @@
 // is used only inside that HMAC: never printed, logged or written. At most 2 guilds in total (the rehearsal's two).
 // --persist-root: the local members D1 miniflare keeps under <dir> (forget_log is never touched; no migration applied).
 // --emit-sql: the same rows as SQL in a new 0600 file outside the repository, for the operator to apply to the live
-// D1 (unverified, an H-11 line item). It reads no D1, so every insert in it is guarded instead (renderSql): the file
-// converges when re-applied after a partial failure, and holds the same cap and owner refusals as a no-op.
+// D1 (unverified, an H-11 line item). Both modes write the same guarded inserts (guarded): a file converges when
+// re-applied after a partial failure and holds the cap and owner refusals as no-ops; a persisted batch holds the cap
+// against a concurrent run; neither ever re-adds a forgotten owner.
 // Output: one JSON object {mode, created, guildId, ownerMemberId, guildStatus, guilds}. Exit codes: 0 created or
 // unchanged; 2 refused, existing guilds or another owner (stop and ask); 64 usage; 1 refused (anything else).
 import { createHmac } from "node:crypto";
@@ -107,7 +108,7 @@ async function requireMigrated(db) {
 }
 
 /**
- * The rows, as declared calls on the new guild's context: one batch in persisted mode, guarded one by one in emit mode.
+ * The rows, as declared calls on the new guild's context (rendered guarded by `guarded`).
  * @param {{ ownerMemberId: string, loginHmac: Uint8Array, now: number }} r
  * @returns {import("../src/db/tenant.ts").Call[]}
  */
@@ -128,40 +129,46 @@ function literal(v) {
 }
 
 /**
- * Pure: the rows as SQL text for a file run statement by statement (no BEGIN or COMMIT: D1 file execution may refuse
- * them). Each declared INSERT's own SQL becomes INSERT ... SELECT <literals> WHERE <guard>, so the file converges:
- * re-applied after a partial failure it completes the rest and never duplicates a row. The guild goes in only while its
- * id is free and fewer than `cap` guilds exist; the owner only into this file's guild (its created_at) while that guild
- * has no member; each audit row only after its subject row, and once.
+ * Pure: the rows as guarded statements, each correct on its own (no BEGIN or COMMIT: D1 file execution may refuse them).
+ * Each declared INSERT's own SQL becomes INSERT ... SELECT <literals> WHERE <guard>, so re-applied after a partial
+ * failure they complete the rest and never duplicate a row. The guild goes in only while its id is free and fewer than
+ * `cap` guilds exist (checked inside the write, so a concurrent run cannot pass it too); the owner only into this run's
+ * guild (its created_at) while that guild has no member and no audit row but guild_create (review 2 High: a forget
+ * deletes the owner and its audit rows but leaves forget_complete, so a forgotten owner is never re-added); each audit
+ * row only after its subject row, and once.
  * @param {string} guildId @param {{ ownerMemberId: string, loginHmac: Uint8Array, now: number }} r @param {number} cap
  */
-export function renderSql(guildId, r, cap) {
+export function guarded(guildId, r, cap) {
   const [g, m, now] = [literal(guildId), literal(r.ownerMemberId), literal(r.now)];
   const mine = `EXISTS (SELECT 1 FROM guild WHERE guild_id = ${g} AND created_at = ${now})`;
   const guards = [
     `NOT EXISTS (SELECT 1 FROM guild WHERE guild_id = ${g}) AND (SELECT count(*) FROM guild) < ${literal(cap)}`,
-    `${mine} AND NOT EXISTS (SELECT 1 FROM member WHERE guild_id = ${g})`,
+    `${mine} AND NOT EXISTS (SELECT 1 FROM member WHERE guild_id = ${g}) AND NOT EXISTS (SELECT 1 FROM audit WHERE guild_id = ${g} AND action <> 'guild_create')`,
     `${mine} AND NOT EXISTS (SELECT 1 FROM audit WHERE guild_id = ${g} AND action = 'guild_create')`,
     `EXISTS (SELECT 1 FROM member WHERE guild_id = ${g} AND member_id = ${m}) AND NOT EXISTS (SELECT 1 FROM audit WHERE guild_id = ${g} AND action = 'member_enroll' AND subject_member_id = ${m})`,
   ];
-  const head = [
-    "-- kitguide-hub: a guild and its owner, from scripts/bootstrap-guild.mjs. Apply to the members D1 only.",
-    "-- Written without reading any D1, so every insert is guarded: re-applying it (also after a partial failure) completes",
-    `-- the rest and never duplicates a row; the guild is skipped if its id is taken or ${cap} guild(s) exist, the owner if`,
-    "-- the guild was not made by this file or has a member. Check the result with the runbook's SELECT.",
-    "-- Holds hub ids, the keyed login hash, status, role and times only. Delete this file after use.",
-  ];
   const ctx = { guild_id: guildId, member_id: r.ownerMemberId };
-  const body = calls(r).map(([name, params], k) => {
+  return calls(r).map(([name, params], k) => {
     /** @type {Record<string, unknown>} */
     const values = { ...ctx, ...params };
     let i = 0;
     const binds = QUERIES[name].binds;
     const select = QUERIES[name].sql.replace(/ VALUES \((.*)\)$/, " SELECT $1");
     if (select === QUERIES[name].sql) throw new Error("emit: unexpected statement");
-    return `${select.replace(/\?/g, () => literal(values[binds[i++] ?? ""]))} WHERE ${guards[k]};`;
+    return `${select.replace(/\?/g, () => literal(values[binds[i++] ?? ""]))} WHERE ${guards[k]}`;
   });
-  return `${[...head, ...body].join("\n")}\n`;
+}
+
+/** Pure: the guarded statements as a SQL file. @param {string} guildId @param {{ ownerMemberId: string, loginHmac: Uint8Array, now: number }} r @param {number} cap */
+export function renderSql(guildId, r, cap) {
+  const head = [
+    "-- kitguide-hub: a guild and its owner, from scripts/bootstrap-guild.mjs. Apply to the members D1 only.",
+    "-- Written without reading any D1, so every insert is guarded: re-applying it (also after a partial failure) completes",
+    `-- the rest and never duplicates a row; the guild is skipped if its id is taken or ${cap} guild(s) exist, the owner if`,
+    "-- the guild was not made by this file or has a member or any activity. Check the result with the runbook's SELECT.",
+    "-- Holds hub ids, the keyed login hash, status, role and times only. Delete this file after use.",
+  ];
+  return `${[...head, ...guarded(guildId, r, cap).map((s) => `${s};`)].join("\n")}\n`;
 }
 
 /** @param {string} file @param {string} text */
@@ -181,10 +188,12 @@ function writeNew(file, text) {
 }
 
 /**
- * @param {Tenant} tenant @param {string} guildId @param {{ ownerMemberId: string, loginHmac: Uint8Array, now: number }} r @param {boolean} allowAdditional
+ * The pre-read gives the refusals their reasons; the write is the guarded statements in one D1 batch (all or nothing),
+ * so a run that lost a race to a concurrent one (review 2 Medium: both read one guild) inserts nothing and is refused.
+ * @param {D1Database} db @param {Tenant} tenant @param {string} guildId @param {{ ownerMemberId: string, loginHmac: Uint8Array, now: number }} r @param {boolean} allowAdditional
  * @returns {Promise<{ created: boolean, ownerMemberId: string, guildStatus: string, guilds: number }>}
  */
-async function persist(tenant, guildId, r, allowAdditional) {
+export async function persist(db, tenant, guildId, r, allowAdditional) {
   const guilds = await tenant.guildPage(null, MAX_GUILDS + 1);
   if (guilds.includes(guildId)) {
     const owner = (await tenant.query({ guildId }, "memberFindByLogin", { discord_login_hmac: r.loginHmac })).rows.find((m) => m["role"] === "owner");
@@ -194,7 +203,8 @@ async function persist(tenant, guildId, r, allowAdditional) {
   }
   if (guilds.length >= MAX_GUILDS) throw new Refusal(EXIT.conflict, `${guilds.length} guilds exist, the most allowed; nothing written. Stop and ask.`);
   if (guilds.length > 0 && !allowAdditional) throw new Refusal(EXIT.conflict, "another guild exists; nothing written. --allow-additional-guild permits a second (at most 2 in total). Stop and ask.");
-  await tenant.batch({ guildId, memberId: r.ownerMemberId }, calls(r));
+  const written = await db.batch(guarded(guildId, r, allowAdditional ? MAX_GUILDS : 1).map((s) => db.prepare(s)));
+  if (written[0]?.meta.changes !== 1) throw new Refusal(EXIT.conflict, "the guilds changed during this run (another run?); nothing written. Stop and ask.");
   return { created: true, ownerMemberId: r.ownerMemberId, guildStatus: "active", guilds: guilds.length + 1 };
 }
 
@@ -229,7 +239,7 @@ export async function main(argv, env, clockNow) {
       const opened = await openMembers(args.persistRoot ?? "");
       d1 = opened;
       await requireMigrated(opened.members);
-      const p = await persist(new Tenant(opened.members, fixedClock(r.now)), guildId, r, args.allowAdditional);
+      const p = await persist(opened.members, new Tenant(opened.members, fixedClock(r.now)), guildId, r, args.allowAdditional);
       out = { mode: "persisted", created: p.created, guildId, ownerMemberId: p.ownerMemberId, guildStatus: p.guildStatus, guilds: p.guilds };
     }
     console.log(JSON.stringify(out));

@@ -10,10 +10,12 @@ import { join, relative } from "node:path";
 import { Miniflare } from "miniflare";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { applyMigrations, MIGRATION_DIRS, splitSql } from "../../scripts/apply-migrations.mjs";
+import { persist } from "../../scripts/bootstrap-guild.mjs";
 import { importHubKeys, lookupHash } from "../../src/crypto/at-rest.ts";
-import { fromBase64, toBase64Url, toHex } from "../../src/crypto/encoding.ts";
+import { fromBase64, newHubId, toBase64Url, toHex } from "../../src/crypto/encoding.ts";
 import type { D1Database } from "../../src/db/d1.ts";
 import { Tenant } from "../../src/db/tenant.ts";
+import { memberForgetCalls } from "../../src/forget/member.ts";
 import { fixedClock } from "../../src/time.ts";
 import { fakeSnowflake } from "../fake-discord.ts";
 import { randomAlnum, ROOT, tempDir } from "../helpers.ts";
@@ -68,12 +70,19 @@ const go = (root: string, label: string, extra: string[] = [], env?: Env) => {
 const as = (id: string): Env => ({ HUB_LOOKUP_KEY: key, HUB_BOOTSTRAP_OWNER_DISCORD_ID: id });
 const body = (r: Run) => JSON.parse(r.out) as Out;
 
-async function withD1<T>(root: string, fn: (p: Pair) => Promise<T>): Promise<T> {
-  const mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null, { status: 404 }); } };", d1Databases: { members: "local-members", forget_log: "local-forget-log" }, d1Persist: root });
-  try {
-    return await fn({ members: (await mf.getD1Database("members")) as never, forgetLog: (await mf.getD1Database("forget_log")) as never });
-  } finally {
-    await mf.dispose();
+/** A socket to workerd dropped under a box stall (`fetch failed`: ECONNRESET, other side closed), never a D1 or SQL error. */
+const dropped = (e: unknown) => e instanceof TypeError && e.message === "fetch failed" && /ECONNRESET|EPIPE|ECONNREFUSED|UND_ERR_SOCKET|other side closed|socket hang up/.test(`${String((e.cause as { code?: unknown } | undefined)?.code)} ${String((e.cause as Error | undefined)?.message)}`);
+/** `fn` on a fresh miniflare over `root`. A dropped socket reruns `fn` on a new one (at most `tries` runs), so `fn` must be idempotent. */
+async function withD1<T>(root: string, fn: (p: Pair) => Promise<T>, tries = 3): Promise<T> {
+  for (let i = 1; ; i++) {
+    const mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null, { status: 404 }); } };", d1Databases: { members: "local-members", forget_log: "local-forget-log" }, d1Persist: root });
+    try {
+      return await fn({ members: (await mf.getD1Database("members")) as never, forgetLog: (await mf.getD1Database("forget_log")) as never });
+    } catch (e) {
+      if (i >= tries || !dropped(e)) throw e;
+    } finally {
+      await mf.dispose().catch(() => undefined);
+    }
   }
 }
 /** A fresh persist root with both D1s migrated to head. */
@@ -167,14 +176,31 @@ describe("scripts/bootstrap-guild.mjs: persisted mode", () => {
 
   it("one batch: a failure inside it (a test trigger aborts the member_enroll audit row) leaves no guild, member or audit row; the retry then succeeds", { timeout: 0 }, async () => {
     const root = await migrated();
-    await withD1(root, (p) => p.members.prepare("CREATE TRIGGER test_abort BEFORE INSERT ON audit WHEN NEW.action = 'member_enroll' BEGIN SELECT RAISE(ABORT, 'test abort'); END").run());
+    await withD1(root, (p) => p.members.prepare("CREATE TRIGGER IF NOT EXISTS test_abort BEFORE INSERT ON audit WHEN NEW.action = 'member_enroll' BEGIN SELECT RAISE(ABORT, 'test abort'); END").run());
     const before = await state(root);
     const r = await go(root, "first");
     expect([r.code, r.out, r.err]).toEqual([1, "", "bootstrap-guild: refused: error\n"]);
     expect(await state(root)).toEqual(before);
     expect(await rows(root)).toEqual({ guild: [], member: [], audit: [] });
-    await withD1(root, (p) => p.members.prepare("DROP TRIGGER test_abort").run());
+    await withD1(root, (p) => p.members.prepare("DROP TRIGGER IF EXISTS test_abort").run());
     expect(body(await go(root, "first")).created).toBe(true);
+  });
+
+  it("review 2 Medium: the cap is checked inside the write, so a run whose pre-read is stale (a concurrent run) inserts nothing and exits 2", { timeout: 0 }, async () => {
+    const root = await migrated();
+    expect((await go(root, "first")).code).toBe(0);
+    expect((await go(root, "second", ["--allow-additional-guild"], as(fakeSnowflake()))).code).toBe(0);
+    const before = await state(root);
+    await withD1(root, async (p) => {
+      const stale = { guildPage: () => Promise.resolve([]) } as unknown as Tenant; // as if read before both guilds landed
+      const keys = await importHubKeys({ HUB_DATA_KEY: b64Key(), HUB_LOOKUP_KEY: key });
+      const r = { ownerMemberId: newHubId(), loginHmac: await lookupHash(keys, "discord-login", fakeSnowflake()), now: NOW };
+      for (const allow of [true, false]) {
+        await expect(persist(p.members, stale, guildIdOf("third"), r, allow)).rejects.toMatchObject({ code: 2, message: expect.stringContaining("the guilds changed during this run") });
+      }
+    });
+    expect(await state(root)).toEqual(before);
+    expect((await rows(root)).guild).toHaveLength(2);
   });
 
   it("E: the owner logs in through handle() with the fake Discord IdP, pairs a device and makes a signed owner request; the same Discord ID finds no member in another guild", { timeout: 0 }, async () => {
@@ -278,7 +304,7 @@ describe("scripts/bootstrap-guild.mjs: emit mode", () => {
     /** Each statement on its own (as a file run may); the indexes of those that failed. */
     const oneByOne = (root: string, sql: string) => withD1(root, async (p) => {
       const failed: number[] = [];
-      for (const [i, s] of splitSql(sql).entries()) await p.members.prepare(s).run().catch(() => failed.push(i));
+      for (const [i, s] of splitSql(sql).entries()) await p.members.prepare(s).run().catch((e: unknown) => { if (dropped(e)) throw e; failed.push(i); });
       return failed;
     });
     const first = await emit("first");
@@ -288,10 +314,10 @@ describe("scripts/bootstrap-guild.mjs: emit mode", () => {
     expect([want.guild.length, want.member.length, want.audit.map((a) => a["action"])]).toEqual([1, 1, ["guild_create", "member_enroll"]]);
     for (const [at, failed] of [["member", [1]], ["audit WHEN NEW.action = 'member_enroll'", [3]]] as const) {
       const root = await migrated();
-      await withD1(root, (p) => p.members.prepare(`CREATE TRIGGER test_abort BEFORE INSERT ON ${at} BEGIN SELECT RAISE(ABORT, 'test abort'); END`).run());
+      await withD1(root, (p) => p.members.prepare(`CREATE TRIGGER IF NOT EXISTS test_abort BEFORE INSERT ON ${at} BEGIN SELECT RAISE(ABORT, 'test abort'); END`).run());
       expect(await oneByOne(root, first)).toEqual(failed);
       expect((await rows(root)).guild).toHaveLength(1);
-      await withD1(root, (p) => p.members.prepare("DROP TRIGGER test_abort").run());
+      await withD1(root, (p) => p.members.prepare("DROP TRIGGER IF EXISTS test_abort").run());
       expect(await oneByOne(root, first)).toEqual([]);
       expect(await rows(root)).toEqual(want);
       const settled = await state(root);
@@ -314,6 +340,30 @@ describe("scripts/bootstrap-guild.mjs: emit mode", () => {
     }
     const t = await rows(clean);
     expect([t.member.length, t.audit.length]).toEqual([2, 4]);
+  });
+
+  it("review 2 High: after the owner is forgotten, re-applying the file (one by one or as a batch) never restores the owner; persisted mode refuses", { timeout: 0 }, async () => {
+    const file = join(tempDir(), "bootstrap.sql");
+    const r = await run(["--emit-sql", file, "--label", "first", "--now", String(NOW)]);
+    expect(r.code).toBe(0);
+    const { guildId, ownerMemberId } = body(r);
+    const sql = readFileSync(file, "utf8");
+    const root = await migrated();
+    await withD1(root, async (p) => {
+      await p.members.batch(splitSql(sql).map((s) => p.members.prepare(s)));
+      const keys = await importHubKeys({ HUB_DATA_KEY: b64Key(), HUB_LOOKUP_KEY: key });
+      await new Tenant(p.members, fixedClock(NOW + MIN)).batch({ guildId, memberId: ownerMemberId }, memberForgetCalls(ownerMemberId, NOW + MIN, await lookupHash(keys, "member-tombstone", ownerMemberId)));
+    }, 1); // the forget is not idempotent: never rerun
+    const forgotten = await state(root);
+    expect((await rows(root)).member).toEqual([]);
+    await withD1(root, async (p) => {
+      for (const s of splitSql(sql)) await p.members.prepare(s).run();
+      await p.members.batch(splitSql(sql).map((s) => p.members.prepare(s)));
+    });
+    expect(await state(root)).toEqual(forgotten);
+    const again = await go(root, "first");
+    expect([again.code, again.out]).toEqual([2, ""]);
+    expect(await state(root)).toEqual(forgotten);
   });
 });
 
@@ -374,6 +424,19 @@ describe("scripts/bootstrap-guild.mjs: refusals, usage, operator-only, docs", ()
     }
     expect(readdirSync(dir)).toEqual([]);
     expect(await state(root)).toEqual(before);
+  });
+
+  it("harness: withD1 reruns fn on a fresh miniflare only for a dropped socket, at most 3 runs; any other error is thrown at once", { timeout: 0 }, async () => {
+    const root = await migrated();
+    const reset = () => new TypeError("fetch failed", { cause: new Error("read ECONNRESET") });
+    let n = 0;
+    expect(await withD1(root, async (p) => (++n < 2 ? Promise.reject(reset()) : (await p.members.prepare("SELECT 1 AS one").all()).results))).toEqual([{ one: 1 }]);
+    expect(n).toBe(2);
+    for (const [what, e, runs] of [["a reset every time", reset(), 3], ["a D1 error", new TypeError("fetch failed", { cause: new Error("D1_ERROR: no such table") }), 1], ["not a fetch", new Error("read ECONNRESET"), 1]] as const) {
+      n = 0;
+      await expect(withD1(root, () => (n++, Promise.reject(e)))).rejects.toBe(e);
+      expect([what, n]).toEqual([what, runs]);
+    }
   });
 
   it("operator-only: no route; the script is the only code file outside src/db/queries.ts that names guildInsert", () => {
