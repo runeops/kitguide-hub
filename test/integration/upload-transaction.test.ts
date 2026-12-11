@@ -725,6 +725,7 @@ describe("member migration 0007", () => {
     rmSync(join(dir, "0008_forget_guard_v2.sql")); // H-07b: later migrations go too (numbered with no gaps)
     rmSync(join(dir, "0009_replay_cursor.sql")); // H-07c
     rmSync(join(dir, "0010_login_throttle.sql")); // H-10a
+    rmSync(join(dir, "0011_character_claim.sql")); // hub-v-claim-data
     const d1 = await localD1s(false);
     try {
       expect(await applyMigrations(d1.members as never, dir)).toHaveLength(6);
@@ -735,7 +736,7 @@ describe("member migration 0007", () => {
       await run("INSERT INTO member (guild_id, member_id, role, status, last_upload_at, created_at, updated_at) VALUES (?, ?, 'member', 'active', ?, ?, ?)", g, mm, T0, T0, T0);
       await run("INSERT INTO device (guild_id, member_id, device_id, key_alg, public_key, created_at) VALUES (?, ?, ?, 'ed25519', ?, ?)", g, mm, newId(), new Uint8Array(32), T0);
       await run("INSERT INTO section (guild_id, member_id, kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, content_hash, body) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, '{}')", g, mm, KIND, KIND, T0, T0, T0, T0 + 1000, new Uint8Array(32));
-      expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual(["0007_upload.sql", "0008_forget_guard_v2.sql", "0009_replay_cursor.sql", "0010_login_throttle.sql"]);
+      expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual(["0007_upload.sql", "0008_forget_guard_v2.sql", "0009_replay_cursor.sql", "0010_login_throttle.sql", "0011_character_claim.sql"]);
       const one = async (sql: string) => (await d1.members.prepare(sql).all()).results;
       expect(await one("SELECT observed_at, observed_sub_ns FROM section")).toEqual([{ observed_at: T0, observed_sub_ns: 0 }]);
       // A member carried forward from 0006 has never taken a slot: 0, which is free (review round 1; never NULL).

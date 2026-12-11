@@ -8,7 +8,7 @@ import { localD1s, schemaOf } from "../helpers-d1.ts";
 import { ROOT, runScript, tempDir } from "../helpers.ts";
 
 const FORGET_LOG_MIGRATIONS = ["0001_init.sql", "0002_consent_group.sql"];
-const MEMBER_MIGRATIONS = ["0001_init.sql", "0002_consent_drops_sections.sql", "0003_signed_writes.sql", "0004_oauth_start.sql", "0005_oauth_callback.sql", "0006_device_pair.sql", "0007_upload.sql", "0008_forget_guard_v2.sql", "0009_replay_cursor.sql", "0010_login_throttle.sql"];
+const MEMBER_MIGRATIONS = ["0001_init.sql", "0002_consent_drops_sections.sql", "0003_signed_writes.sql", "0004_oauth_start.sql", "0005_oauth_callback.sql", "0006_device_pair.sql", "0007_upload.sql", "0008_forget_guard_v2.sql", "0009_replay_cursor.sql", "0010_login_throttle.sql", "0011_character_claim.sql"];
 
 describe("migrations", () => {
   it("apply from empty to head on both local D1s, then re-apply as a no-op", async () => {
@@ -17,7 +17,7 @@ describe("migrations", () => {
       expect((await schemaOf(d1.members)).tables).toEqual([]);
       expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual(MEMBER_MIGRATIONS);
       expect(await applyMigrations(d1.forgetLog as never, MIGRATION_DIRS.forget_log)).toEqual(FORGET_LOG_MIGRATIONS);
-      expect((await schemaOf(d1.members)).tables).toHaveLength(18);
+      expect((await schemaOf(d1.members)).tables).toHaveLength(19);
       expect((await schemaOf(d1.forgetLog)).tables.map((t) => t.name)).toEqual(["forget_event"]);
       expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual([]);
       expect(await applyMigrations(d1.forgetLog as never, MIGRATION_DIRS.forget_log)).toEqual([]);
@@ -31,10 +31,10 @@ describe("migrations", () => {
   it("a later migration applies on top, in order", async () => {
     const dir = tempDir();
     cpSync(MIGRATION_DIRS.members, dir, { recursive: true });
-    writeFileSync(join(dir, "0011_add.sql"), "CREATE INDEX audit_guild_action ON audit (guild_id, action);\n");
+    writeFileSync(join(dir, "0012_add.sql"), "CREATE INDEX audit_guild_action ON audit (guild_id, action);\n");
     const d1 = await localD1s(false);
     try {
-      expect(await applyMigrations(d1.members as never, dir)).toEqual([...MEMBER_MIGRATIONS, "0011_add.sql"]);
+      expect(await applyMigrations(d1.members as never, dir)).toEqual([...MEMBER_MIGRATIONS, "0012_add.sql"]);
     } finally {
       await d1.dispose();
     }
@@ -42,7 +42,7 @@ describe("migrations", () => {
 
   it("the CLI applies both sets and exits 0", () => {
     const r = runScript("apply-migrations.mjs");
-    expect(r.output).toMatch(/members: applied 0001_init\.sql, 0002_consent_drops_sections\.sql, 0003_signed_writes\.sql, 0004_oauth_start\.sql, 0005_oauth_callback\.sql, 0006_device_pair\.sql, 0007_upload\.sql, 0008_forget_guard_v2\.sql, 0009_replay_cursor\.sql, 0010_login_throttle\.sql; tables attempt, attempt_counter, audit, consent/);
+    expect(r.output).toMatch(/members: applied 0001_init\.sql, 0002_consent_drops_sections\.sql, 0003_signed_writes\.sql, 0004_oauth_start\.sql, 0005_oauth_callback\.sql, 0006_device_pair\.sql, 0007_upload\.sql, 0008_forget_guard_v2\.sql, 0009_replay_cursor\.sql, 0010_login_throttle\.sql, 0011_character_claim\.sql; tables attempt, attempt_counter, audit, character_claim, consent/);
     expect(r.output).toMatch(/forget_log: applied 0001_init\.sql, 0002_consent_group\.sql; tables forget_event/);
     expect(r.code).toBe(0);
   });
@@ -124,13 +124,13 @@ describe("migrations", () => {
       "INSERT OR IGNORE INTO guard_policy (policy, version, state) VALUES ('pairing_guard', 2, 'enabled');",
       "UPDATE guard_policy SET state = 'disabled' WHERE policy = 'pairing_guard' AND version = 1;",
     ].join("\n");
-    expect(lintMigration("0011_pairing_guard_v2.sql", migration)).toEqual([]);
+    expect(lintMigration("0012_pairing_guard_v2.sql", migration)).toEqual([]);
     const dir = tempDir();
     cpSync(MIGRATION_DIRS.members, dir, { recursive: true });
-    writeFileSync(join(dir, "0011_pairing_guard_v2.sql"), migration);
+    writeFileSync(join(dir, "0012_pairing_guard_v2.sql"), migration);
     const d1 = await localD1s(false);
     try {
-      expect(await applyMigrations(d1.members as never, dir)).toEqual([...MEMBER_MIGRATIONS, "0011_pairing_guard_v2.sql"]);
+      expect(await applyMigrations(d1.members as never, dir)).toEqual([...MEMBER_MIGRATIONS, "0012_pairing_guard_v2.sql"]);
       const rows = await d1.members.prepare("SELECT version, state FROM guard_policy WHERE policy = 'pairing_guard' ORDER BY version").all();
       expect(rows.results).toEqual([{ version: 1, state: "disabled" }, { version: 2, state: "enabled" }]);
     } finally {
@@ -138,8 +138,8 @@ describe("migrations", () => {
     }
     // Step 3 without step 2 is refused by the table's own guard (guard_policy_keep_enabled_v1), not by the lint.
     const bad = [migration.split("\n")[0], migration.split("\n")[2]].join("\n");
-    expect(lintMigration("0011_pairing_guard_v2.sql", bad)).toEqual([]);
-    writeFileSync(join(dir, "0011_pairing_guard_v2.sql"), bad);
+    expect(lintMigration("0012_pairing_guard_v2.sql", bad)).toEqual([]);
+    writeFileSync(join(dir, "0012_pairing_guard_v2.sql"), bad);
     const d2 = await localD1s(false);
     try {
       await expect(applyMigrations(d2.members as never, dir)).rejects.toThrow(/kg_policy_keep/);

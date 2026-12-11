@@ -56,6 +56,12 @@ export const FORGET_MANIFEST = {
     discordColumns: [],
     note: "Per-kind contact opt-ins (D-025). Also removed by ON DELETE CASCADE from member.",
   },
+  character_claim: {
+    action: "delete_rows",
+    memberKeys: ["member_id"],
+    discordColumns: [],
+    note: "hub-v-claim-data (member migration 0011): the member's character claims: one opaque character key, a state, the claim time and, once verified, the verified date (and an officer decision's date). No raw profile data and no expiry: forget deletes them. Also removed by ON DELETE CASCADE from member.",
+  },
   section: {
     action: "delete_rows",
     memberKeys: ["member_id"],

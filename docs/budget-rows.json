@@ -448,6 +448,21 @@
       "rows_read": 2,
       "rows_written": 1
     },
+    "members.characterClaimPut": {
+      "case": "claims: record one claim (new row)",
+      "rows_read": 1,
+      "rows_written": 2
+    },
+    "members.characterClaimList": {
+      "case": "claims: the member's own rows (2, set up just before)",
+      "rows_read": 2,
+      "rows_written": 0
+    },
+    "members.characterClaimForget": {
+      "case": "forget: the member's claims (2, set up just before)",
+      "rows_read": 4,
+      "rows_written": 2
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,

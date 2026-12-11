@@ -44,9 +44,9 @@
 // the next tick; every step is idempotent. A guild with nothing to replay costs PURGE_STATEMENTS + GUILD_READS
 // statements, so the 3 guilds of the G1 budget are all visited every tick.
 // The bound: every guild is purged at least once every 2N ticks (two consecutive leading ticks, one of them forced),
-// whatever its replay holds: 90 minutes at N = 3, within 24 hours for N up to 48. On a forced tick the leader has 33
-// statements left after its reads: a restored completed full-member forget (no heal, 32 with its verification) still
-// fits, but an orphan's apply with its heal (APPLY_RESERVE, 33, plus the cursor write) is one short, so it waits for the
+// whatever its replay holds: 90 minutes at N = 3, within 24 hours for N up to 48. On a forced tick the leader has 35
+// statements left after its reads: a restored completed full-member forget (no heal, 34 with its verification) still
+// fits, but an orphan's apply with its heal (APPLY_RESERVE, 35, plus the cursor write) is one short, so it waits for the
 // next leading tick, which does not force the purge and keeps the reserve (a first-chunk apply within 2N ticks; one in a
 // later chunk first needs a tick to reach it, so within 3N). An expired row is
 // therefore deleted within 2N ticks of its expiry while its table's backlog in that guild is under PURGE_CAP (within one
@@ -64,7 +64,7 @@ export const SCHEDULED_CRON = "*/15 * * * *";
 /** One tick's period, matching SCHEDULED_CRON (the rotation's tick index is now / SCHEDULED_TICK_MS). */
 export const SCHEDULED_TICK_MS = 15 * 60 * 1000;
 /** Statements (both D1s) one tick may run: under the 50 D1 queries Workers Free allows per invocation. */
-export const SCHEDULED_STATEMENT_BUDGET = 45;
+export const SCHEDULED_STATEMENT_BUDGET = 47;
 /** Rows each purge statement deletes per guild visit, at most (MAX_LIMIT is 1000). */
 export const PURGE_CAP = 500;
 

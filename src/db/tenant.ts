@@ -7,6 +7,7 @@
 // H-07c adds the "system" scope (checkSystem below): the guild cursor (Tenant.guildPage) and the guild-scoped expiry
 // delete of a member-owned table (SYSTEM_EXPIRY_TABLES), for the scheduled purge and replay. Nothing else may use it.
 import { isPlausibleNow, type Clock } from "../time.ts";
+import { canonicalKey } from "../verify/names.ts";
 import { COLUMNS, HUB_CONFIG_TABLES, MAX_SECTION_BYTES, type ColumnSpec, type MemberTable } from "./columns.ts";
 import type { D1Database, D1PreparedStatement, D1Value } from "./d1.ts";
 import { CONSENT_GUARD, QUERIES, type QueryName, type Statement } from "./queries.ts";
@@ -466,6 +467,8 @@ function checkValue(stmt: string, bind: string, spec: ColumnSpec | null, v: unkn
       return typeof v === "string" && (spec.values ?? []).includes(v) ? v : bad("bad_value", "is not an allowed value");
     case "catalog_key":
       return typeof v === "string" && CATALOG_KEY_RE.test(v) ? v : bad("bad_value", "must be a catalog key");
+    case "char_key":
+      return typeof v === "string" && canonicalKey(v) === v ? v : bad("bad_value", "must be a canonical character key");
     case "section_json":
       return typeof v === "string" && v.length <= MAX_SECTION_BYTES && encoder.encode(v).byteLength <= MAX_SECTION_BYTES ? v : bad("bad_value", `must be a string of at most ${MAX_SECTION_BYTES} bytes`);
     case "time_ms":

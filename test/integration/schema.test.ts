@@ -41,6 +41,7 @@ function validRow(table: string): Record<string, string | number | null | Uint8A
     else if (col === "member_id") row[col] = table === "member" ? newId() : memberId;
     else if (spec.class === "id") row[col] = newId();
     else if (spec.class === "enum" || spec.class === "code_enum") row[col] = spec.values?.[0] ?? "";
+    else if (spec.class === "char_key") row[col] = "kelvan-doru";
     // Primary-key catalog keys get a fresh value so probes never collide with earlier rows.
     else if (spec.class === "catalog_key") row[col] = (table === "section" && col === "kind") || (table === "consent" && col === "consent_group") ? `k${newId()}` : "addons.inventory";
     else if (spec.class === "section_json") row[col] = JSON.stringify({ kind: "addons.inventory", entries: [] });
@@ -62,7 +63,7 @@ const insert = (table: string, row: Record<string, string | number | null | Uint
 
 describe("member D1 schema", () => {
   it("has the H-03 tables, H-04b's, H-04c's, H-04d's, H-04e's, H-05b1's and H-07c's (the forget manifest is checked separately)", () => {
-    expect(members.tables.map((t) => t.name).sort()).toEqual(["attempt", "attempt_counter", "audit", "consent", "contact_consent", "device", "guard_policy", "guild", "invite", "member", "oauth_state", "pair_claim", "pairing", "replay_cursor", "request_nonce", "section", "tombstone", "upload_claim"]);
+    expect(members.tables.map((t) => t.name).sort()).toEqual(["attempt", "attempt_counter", "audit", "character_claim", "consent", "contact_consent", "device", "guard_policy", "guild", "invite", "member", "oauth_state", "pair_claim", "pairing", "replay_cursor", "request_nonce", "section", "tombstone", "upload_claim"]);
   });
 
   it("every tenant table has guild_id NOT NULL and an index leading with it", () => {

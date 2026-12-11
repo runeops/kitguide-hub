@@ -17,6 +17,11 @@ export type ColumnClass =
   | "catalog_key"
   /** TEXT: one guildhub-share section as a JSON object, ≤ 262144 bytes, accepted by H-02's validator (H-05 wires it). */
   | "section_json"
+  /**
+   * TEXT (hub-v-claim-data): one opaque character key, bound only when src/verify/names.ts canonicalKey(v) === v; the SQL
+   * CHECK (member migration 0011) is the alphabet and length gate, a superset of the reader.
+   */
+  | "char_key"
   /** INTEGER: epoch milliseconds, UTC. */
   | "time_ms"
   /** INTEGER: catalog or section version, 1..65535. */
@@ -49,6 +54,7 @@ export const CLASS_TYPE: Readonly<Record<ColumnClass, ColumnType>> = {
   code_enum: "TEXT",
   catalog_key: "TEXT",
   section_json: "TEXT",
+  char_key: "TEXT",
   time_ms: "INTEGER",
   version: "INTEGER",
   rowid: "INTEGER",
@@ -223,6 +229,16 @@ export const COLUMNS = {
       opted_in_at: time(),
       stopped_at: time(true),
     },
+    /** hub-v-claim-data (member migration 0011): a member's character claims; verified_at only when verified, no expiry. */
+    character_claim: {
+      guild_id: id(),
+      member_id: id(),
+      char_key: { class: "char_key", nullable: false },
+      state: oneOf(["claimed", "verified", "contested", "approved", "rejected"]),
+      claimed_at: time(),
+      verified_at: time(true),
+      decided_at: time(true),
+    },
     section: {
       guild_id: id(),
       member_id: id(),
@@ -366,7 +382,7 @@ export type DbName = keyof typeof COLUMNS;
 export type MemberTable = keyof (typeof COLUMNS)["members"];
 
 /** TEXT classes. Anything else stored as TEXT is refused by the schema test. */
-export const TEXT_CLASSES: readonly ColumnClass[] = ["id", "enum", "code_enum", "catalog_key", "section_json"];
+export const TEXT_CLASSES: readonly ColumnClass[] = ["id", "enum", "code_enum", "catalog_key", "section_json", "char_key"];
 
 /** Retention (RULINGS #3): a section expires at most 30 days after its last successful upload or heartbeat. */
 export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;

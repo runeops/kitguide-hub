@@ -84,6 +84,9 @@
 //   * sectionExpire, a guild-scoped DELETE of expired rows of a member-owned table without a member scope: exactly
 //     DELETE FROM t WHERE guild_id = ? AND expires_at <= ? (now) LIMIT ?, for an allowlisted t (SYSTEM_EXPIRY_TABLES:
 //     section only). request_nonce is never system scope (its backlog purge is H-10's).
+// Character claims (hub-v-claim-data; member migration 0011): characterClaimPut (insert or ignore: it never overwrites a
+// row), characterClaimList (the member's own rows) and characterClaimForget (in memberForgetCalls). Nothing else calls
+// them yet; the claim route, its transitions and the officer reads come with the slices that use them.
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member" | "system";
@@ -338,6 +341,16 @@ export const QUERIES = {
     sql: "SELECT kind, opted_in_at, stopped_at FROM contact_consent WHERE guild_id = ? AND member_id = ?",
     binds: ["guild_id", "member_id"],
   },
+  characterClaimPut: {
+    scope: "member",
+    sql: "INSERT INTO character_claim (guild_id, member_id, char_key, state, claimed_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (guild_id, member_id, char_key) DO NOTHING",
+    binds: ["guild_id", "member_id", "char_key", "state", "claimed_at"],
+  },
+  characterClaimList: {
+    scope: "member",
+    sql: "SELECT char_key, state, claimed_at, verified_at FROM character_claim WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
 
   sectionUpsert: {
     scope: "member",
@@ -577,6 +590,11 @@ export const QUERIES = {
   contactForget: {
     scope: "member",
     sql: "DELETE FROM contact_consent WHERE guild_id = ? AND member_id = ?",
+    binds: ["guild_id", "member_id"],
+  },
+  characterClaimForget: {
+    scope: "member",
+    sql: "DELETE FROM character_claim WHERE guild_id = ? AND member_id = ?",
     binds: ["guild_id", "member_id"],
   },
   pairingForget: {

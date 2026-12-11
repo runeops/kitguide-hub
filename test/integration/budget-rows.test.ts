@@ -33,6 +33,7 @@ const bytes = (n: number) => {
   for (let i = 0; i < n; i += 32) out.set(det(Math.min(32, n - i)), i);
   return out;
 };
+const seedClaims = async (c: TenantContext) => { for (const k of ["kelvan-doru", "mirel-tosk"]) await db.query(c, "characterClaimPut", { char_key: k, state: "claimed", claimed_at: T0 }); };
 const SEED = { guilds: 2, members_per_guild: 5, per_member: "1 device, 1 consent, 2 contact opt-ins, 1 consented section", clock: "T0 + 100 ms", per_guild: "3 invites, 3 tombstones, 10 audit rows", forget_events: 2, member_0: "1 expired request_nonce row", member_3: "an upload slot that ended at T0 (H-05b1)", guild_0: "2 expired invite counters (client and guild; H-04d fixup 0), 1 expired oauth_state row (H-04c), 1 live oauth_state row (H-04d)" };
 /** H-04d: the live state the callback statement cases read and take (fixed bytes, like the H-04c seed rows). */
 const LIVE_STATE = { state_hash: new Uint8Array(32).fill(10), browser_hash: new Uint8Array(32).fill(11) };
@@ -231,6 +232,10 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     // hub-h-guild-freeze-routes (appended; no deterministic bytes drawn): the officer freeze / unfreeze status write, on
     // guild 0 (set to its own status, active, so every later reader sees the same guild).
     ["guildSetStatus", "freeze / unfreeze: the guild's status by primary key", G, { status: "active" }],
+    // hub-v-claim-data (appended; no deterministic bytes drawn): the character claim statements (member migration 0011).
+    ["characterClaimPut", "claims: record one claim (new row)", M3, { char_key: "ōrin-vael", state: "claimed", claimed_at: T0 }],
+    ["characterClaimList", "claims: the member's own rows (2, set up just before)", M2, {}, () => seedClaims(M2)],
+    ["characterClaimForget", "forget: the member's claims (2, set up just before)", M2, {}, () => seedClaims(M2)],
   ];
 }
 

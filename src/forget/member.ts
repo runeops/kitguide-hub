@@ -1,7 +1,7 @@
 // Full-member forget (H-07b): the declared statements that delete every row naming one member, and the one residue.
 // MODULE rule 12 and FORGET_MANIFEST: for each delete_rows table, one statement per member key (audit actor and
-// subject, invite creator and redeemer, consent, contact opt-ins, sections, devices, pairing, the pair and upload
-// claims, replay rows, and the member row with its D-025 Discord columns). ON DELETE CASCADE would take several of
+// subject, invite creator and redeemer, consent, contact opt-ins, character claims, sections, devices, pairing, the pair
+// and upload claims, replay rows, and the member row with its D-025 Discord columns). ON DELETE CASCADE would take several of
 // these with the member row; each is still explicit, so the forget is complete whatever the foreign keys do and
 // verifyMemberForgotten (src/forget/verify.ts) is clean. keep_hashed and no_member_data tables are not touched,
 // except for the one member tombstone this adds.
@@ -22,6 +22,7 @@ export const MEMBER_FORGET_STATEMENTS = {
   section: { member_id: "sectionForget" },
   consent: { member_id: "consentForget" },
   contact_consent: { member_id: "contactForget" },
+  character_claim: { member_id: "characterClaimForget" },
   upload_claim: { member_id: "uploadClaimClear" },
   pair_claim: { member_id: "pairClaimClear" },
   pairing: { member_id: "pairingForget" },
@@ -47,6 +48,7 @@ export function memberForgetCalls(memberId: string, now: number, tombstoneKey: U
     ["sectionForget", {}],
     ["consentForget", {}],
     ["contactForget", {}],
+    ["characterClaimForget", {}],
     ["uploadClaimClear", {}],
     ["pairClaimClear", {}],
     ["pairingForget", {}],
