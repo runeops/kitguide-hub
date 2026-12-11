@@ -66,7 +66,7 @@ const exact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray
 const SHAPES = {
   pair: (j) => exact(j, "device_id,member_id,ok,status") && j.ok === true && is(j.device_id, ID_RE) && is(j.member_id, ID_RE) && is(j.status, MEMBER),
   me: (j) => exact(j, "device,member,ok") && j.ok === true && exact(j.device, "status") && j.device.status === "active" && exact(j.member, "status") && is(j.member.status, MEMBER),
-  ...shapes(exact),
+  ...shapes(exact, ID_RE),
 };
 /**
  * @typedef {{ label: string, guildId: string, code: string }} Guild
@@ -93,12 +93,11 @@ async function pair(ctx) {
 async function share(ctx) {
   const devices = await pair(ctx);
   for (const [i, g] of ctx.guilds.entries()) {
-    const dev = /** @type {Device} */ (devices[i]);
-    await ctx.send(g, "grant", dev, "POST", "/v1/consent/grant", 200, grantBody());
-    const up = await ctx.send(g, "upload", dev, "POST", "/v1/upload", 200, shareBody(ctx.now()));
-    await ctx.send(g, "mine", dev, "GET", "/v1/me", 200);
-    await ctx.send(g, "matrix", dev, "GET", "/v1/guild/addons", 200);
-    Object.assign(ctx.report[i] ?? {}, { consent: "granted", upload: up.sections[0].result, mine: "ok", matrix: "self_listed" });
+    const [dev, row] = [/** @type {Device} */ (devices[i]), ctx.report[i] ?? {}]; // each word is recorded as soon as its step returns
+    row["consent"] = (await ctx.send(g, "grant", dev, "POST", "/v1/consent/grant", 200, grantBody()), "granted");
+    row["upload"] = (await ctx.send(g, "upload", dev, "POST", "/v1/upload", 200, shareBody(ctx.now()))).sections[0].result;
+    row["mine"] = (await ctx.send(g, "mine", dev, "GET", "/v1/me", 200), "ok");
+    row["matrix"] = (await ctx.send(g, "matrix", dev, "GET", "/v1/guild/addons", 200), "self_listed");
   }
 }
 /** @type {Readonly<Record<string, (ctx: Ctx) => Promise<unknown>>>} */

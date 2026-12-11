@@ -318,6 +318,10 @@ const shareFake = (over: Record<string, [number, unknown]> = {}): Fetch => async
 /** A nested level's variants: each key dropped, one extra key. */
 const inner = (o: Record<string, unknown>) => [...Object.keys(o).map((k) => Object.fromEntries(Object.entries(o).filter(([x]) => x !== k))), { ...o, extra: 1 }];
 const rowsOf = (r: Run) => json(r).guilds.map((g) => Object.keys(g).length);
+/** Every leaf of `o` swapped, one at a time, for a value of another type (a number for a string, a string for a number, 1 for a boolean, 0 for null). */
+const leaves = (o: unknown): unknown[] => (o !== null && typeof o === "object" ? Object.entries(o).flatMap(([k, v]) => leaves(v).map((w) => (Array.isArray(o) ? Object.assign([...o], { [k]: w }) : { ...o, [k]: w })))
+  : [typeof o === "number" ? String(o) : typeof o === "string" ? 7 : typeof o === "boolean" ? 1 : 0]);
+const CT = { kind: "linked_role", opted_in_at: T, stopped_at: null };
 describe("S5 A to C: --phase share through the real handle()", () => {
   it("A and B: exit 0, the rows gain the four words, the hub's rows agree; requests in order, each signed by its own guild's device, bodies exact", async () => {
     const [a, b] = await active2();
@@ -365,19 +369,19 @@ describe("S5 A to C: --phase share through the real handle()", () => {
     const m = await import("../../scripts/rehearsal/share.mjs");
     vi.doUnmock("../../src/validate/catalog.ts");
     const exact = (v: Record<string, unknown>, k: string) => Object.keys(v).sort().join() === k;
-    expect([m.grantBody(), m.shapes(exact)["grant"]?.({ ...OK[GRANT], catalog_version: CV + 6, section_version: SV + 4 }), m.shapes(exact)["grant"]?.(OK[GRANT])]).toEqual([{ consent_group: KIND, catalog_version: CV + 6, section_version: SV + 4 }, true, false]);
+    expect([m.grantBody(), m.shapes(exact, /^/)["grant"]?.({ ...OK[GRANT], catalog_version: CV + 6, section_version: SV + 4 }), m.shapes(exact, /^/)["grant"]?.(OK[GRANT])]).toEqual([{ consent_group: KIND, catalog_version: CV + 6, section_version: SV + 4 }, true, false]);
   });
 });
 describe("S5 D: a refusal stops the share run at once (exit 1: step, status, stable code; what completed; no retry)", () => {
   it.each<[string, () => Promise<[Env, Fetch]>, number, number[], object]>([
     ["a pending (invite-enrolled, unapproved) member, at the grant", async () => [env(...(await two())), toHub()], 5, [7, 7], R("A", "grant", 403, "member_pending")],
-    ["uploads frozen on the hub", async () => ((hub.uploadFreeze = "on"), [env(...(await active2())), toHub()]), 6, [7, 7], R("A", "upload", 503, "upload_frozen")],
-    ["an upload without a grant (the grant answered by a stand-in)", async () => { const f = toHub(); return [env(...(await active2())), async (u, i) => (u.endsWith(GRANT) ? (record(u, i), Response.json(OK[GRANT])) : f(u, i))]; }, 6, [7, 7], R("A", "upload", 403, "consent_required")],
+    ["uploads frozen on the hub", async () => ((hub.uploadFreeze = "on"), [env(...(await active2())), toHub()]), 6, [8, 7], R("A", "upload", 503, "upload_frozen")],
+    ["an upload without a grant (the grant answered by a stand-in)", async () => { const f = toHub(); return [env(...(await active2())), async (u, i) => (u.endsWith(GRANT) ? (record(u, i), Response.json(OK[GRANT])) : f(u, i))]; }, 6, [8, 7], R("A", "upload", 403, "consent_required")],
     ["a second run by the same members within 15 minutes", async () => {
       const [a, b] = await active2();
       expect((await run(SHARE, env(a, b), toHub())).code).toBe(EXIT.ok);
       return [env({ ...a, code: await a.again() }, { ...b, code: await b.again() }), toHub()];
-    }, 6, [7, 7], R("A", "upload", 429, "upload_throttled")],
+    }, 6, [8, 7], R("A", "upload", 429, "upload_throttled")],
     ["guild B frozen after A shared", async () => {
       const [[a, b], f] = [await active2(), toHub()];
       let n = 0;
@@ -392,22 +396,36 @@ describe("S5 D: a refusal stops the share run at once (exit 1: step, status, sta
     expect([sent.length - from, rowsOf(r)]).toEqual([requests, rows]);
   });
 });
+describe("S5 D (R-H2): each step's word is recorded as soon as it returns", () => {
+  it.each([0, 1].flatMap((gi) => [GRANT, UPLOAD, MINE, MATRIX].map((p) => [gi, p] as const)))("refused at guild %i's %s: earlier steps reported, none after", async (gi, p) => {
+    const [g, f, [step, k]] = [[synthetic(), synthetic()] as const, shareFake(), STEPS[p] ?? ["", -1]];
+    const hit = (u: string, i: RequestInit) => new URL(u).pathname === p && (i.headers as Record<string, string>)["Kitguide-Guild"] === g[gi]?.guildId;
+    const r = await run(SHARE, env(...g), async (u, i) => (hit(u, i) ? (record(u, i), Response.json({ ok: false, error: "bad_request" }, { status: 400 })) : f(u, i)));
+    const done = Object.fromEntries(Object.entries(WORDS).slice(0, k));
+    refusal(r, 2, R("AB"[gi] ?? "", step, 400, "bad_request"));
+    expect([sent.length, json(r).guilds.map((x) => Object.fromEntries(Object.entries(x).slice(7)))]).toEqual([4 + gi * 4 + k + 1, gi === 0 ? [done, {}] : [WORDS, done]]);
+  });
+});
 describe("S5 E and F: exact reply shapes and the nine new codes; anything else is unexpected_shape, never echoed", () => {
   const SENT: string[] = [];
   const Z = () => (SENT.push(`Zq${randomAlnum(14)}`), SENT.at(-1) ?? "");
   const at = (p: string, o: object) => ({ ...OK[p], ...o });
   const cells = [...inner(CELL), ...inner(CELL.data).map((data) => ({ ...CELL, data })), ...["kind", "source", "confidence"].map((k) => ({ ...CELL, [k]: Z() })), { ...CELL, age_ms: 1.5 }, { ...CELL, age_ms: "5" },
-    { ...CELL, data: { entries: [...ENTRIES].reverse() } }, { ...CELL, data: { entries: ENTRIES.slice(1) } }, { ...CELL, data: { entries: Z() } }, { ...CELL, data: null }, null, [CELL]];
+    { ...CELL, data: { entries: [...ENTRIES].reverse() } }, { ...CELL, data: { entries: ENTRIES.slice(1) } }, { ...CELL, data: { entries: Z() } }, { ...CELL, data: null }, null, [CELL],
+    ...[{ audience: "hub" }, { stale_band: "old" }, { observed_at: "2027-01-01T00:00:00+00:00" }, { catalog_version: CV + 1 }, { section_version: SV + 1 }, { consent_group: Z() }, { age_ms: -1 }, { expires_at: 2 ** 53 }, { received_at: 0 }, { refreshed_at: Date.UTC(2025, 11, 31) }].map((o) => ({ ...CELL, ...o })),
+    ...ENTRIES.flatMap((e, i) => [...inner(e), { ...e, managed: null }, { ...e, unknown_reason: "x" }].map((x) => ({ ...CELL, data: { entries: ENTRIES.map((y, k) => (k === i ? x : y)) } })))];
   const lists = (p: string, k: string, el: unknown, els: unknown[]) => [[], [el, el], "x", null, ...els.map((e) => [e])].map((v) => at(p, { [k]: v }));
   type Case = [string, number, unknown, string?];
-  const shapesFor = (p: string, other: string, nested: object[]) => [...variants(OK[p] ?? {}), ...nested, OK[other]].map((b): Case => [p, 200, b]).concat([[p, 201, OK[p]]]);
+  const shapesFor = (p: string, other: string, nested: object[]) => [...variants(OK[p] ?? {}), ...leaves(OK[p]), ...nested, OK[other]].map((b): Case => [p, 200, b]).concat([[p, 201, OK[p]]]);
   it.each<Case>([
-    ...shapesFor(GRANT, UPLOAD, [at(GRANT, { consent_group: Z() }), at(GRANT, { catalog_version: CV + 1 }), at(GRANT, { section_version: SV + 1 })]),
-    ...shapesFor(UPLOAD, GRANT, lists(UPLOAD, "sections", UP, [...inner(UP), { ...UP, result: Z() }, { ...UP, result: ["stored"] }, { ...UP, kind: Z() }])),
+    ...shapesFor(GRANT, UPLOAD, [at(GRANT, { consent_group: Z() }), at(GRANT, { catalog_version: CV + 1 }), at(GRANT, { section_version: SV + 1 }), ...[{ audience: "self" }, { granted_at: -1 }, { granted_at: 1.5 }, { granted_at: 2 ** 53 }].map((o) => at(GRANT, o))]),
+    ...shapesFor(UPLOAD, GRANT, [...lists(UPLOAD, "sections", UP, [...inner(UP), { ...UP, result: Z() }, { ...UP, result: ["stored"] }, { ...UP, kind: Z() }, { ...UP, expires_at: 1.5 }]), at(UPLOAD, { received_at: -1 })]),
     ...shapesFor(MINE, MATRIX, [...inner(OK[MINE]?.["member"] as Record<string, unknown>).map((member) => at(MINE, { member })), at(MINE, { member: { status: "pending", role: "member" } }), at(MINE, { member: null }),
-      ...lists(MINE, "consents", CONSENT, [...inner(CONSENT), { ...CONSENT, consent_group: Z() }]), ...lists(MINE, "sections", CELL, cells)]),
-    ...shapesFor(MATRIX, MINE, [...inner({ role: "member" }).map((viewer) => at(MATRIX, { viewer })), at(MATRIX, { viewer: null }),
-      ...lists(MATRIX, "sharers", SH, [...inner(SH), { ...SH, is_self: false }, { ...SH, is_self: "true" }, ...[[], [CELL, CELL], ...cells.map((c) => [c])].map((sections) => ({ ...SH, sections }))])]),
+      at(MINE, { member: { status: "active", role: "admin" } }), at(MINE, { served_at: -1 }), ...[...inner(CT), ...leaves(CT), { ...CT, kind: "email" }, { ...CT, stopped_at: -1 }, null].map((c) => at(MINE, { contact: [c] })), at(MINE, { contact: {} }),
+      ...lists(MINE, "consents", CONSENT, [...inner(CONSENT), { ...CONSENT, consent_group: Z() }, { ...CONSENT, audience: "hub" }, { ...CONSENT, catalog_version: CV + 1 }, { ...CONSENT, granted_at: -1 }]), ...lists(MINE, "sections", CELL, cells)]),
+    ...shapesFor(MATRIX, MINE, [...inner({ role: "member" }).map((viewer) => at(MATRIX, { viewer })), at(MATRIX, { viewer: null }), at(MATRIX, { viewer: { role: "admin" } }), at(MATRIX, { served_at: 1.5 }),
+      ...lists(MATRIX, "sharers", SH, [...inner(SH), { ...SH, is_self: false }, { ...SH, is_self: "true" }, { ...SH, member_id: SH.member_id.toUpperCase() }, { ...SH, member_id: SH.member_id.slice(1) },
+        ...[[], [CELL, CELL], ...cells.map((c) => [c])].map((sections) => ({ ...SH, sections }))])]),
     ...([[GRANT, 403, "member_pending"], [GRANT, 422, "unknown_consent_group"], [GRANT, 409, "consent_version_mismatch"], [UPLOAD, 403, "consent_required"], [UPLOAD, 429, "upload_throttled"],
       [UPLOAD, 503, "upload_frozen"], [UPLOAD, 422, "implausible_stamp"], [UPLOAD, 422, "future_stamp"], [MATRIX, 500, "matrix_too_large"], [MINE, 403, "member_pending"]] as const).map(([p, s, e]): Case => [p, s, { ok: false, error: e }, e]),
     [UPLOAD, 422, { ok: false, error: "invalid_share", reasons: [Z()] }], [GRANT, 403, { ok: false, error: Z() }], [UPLOAD, 503, { ok: true, error: "upload_frozen" }],
@@ -419,17 +437,16 @@ describe("S5 E and F: exact reply shapes and the nine new codes; anything else i
     refusal(r, 2, R("A", step, status, error));
     expect(sent.length).toBe(5 + k); // the run stops at the first refusal: no retry, no later step
   });
-  it("F: sentinels in every reply field the client does not check, and in the codes: exit 0, only ids and the fixed words reach the output", async () => {
+  it("F: sentinels in every reply leaf the client does not pin, and in the codes: exit 0, only ids and the fixed words reach the output", async () => {
     const S = () => (needles.push(`Zq${randomAlnum(14)}`), needles.at(-1) ?? "");
-    const [a, b] = [synthetic(), synthetic()];
+    const N = () => (needles.push(String(T + 1 + Math.floor(Math.random() * 1e9))), Number(needles.at(-1)));
+    const [a, b, O] = [synthetic(), synthetic(), () => (needles.push(stamp(N())), needles.at(-1) ?? "")];
     needles.push(a.code, b.code, ...ENTRIES.flatMap((e) => Object.values(e)).filter((v): v is string => typeof v === "string"));
-    const cell = { ...CELL, ...Object.fromEntries(["consent_group", "catalog_version", "section_version", "audience", "observed_at", "received_at", "refreshed_at", "stale_band", "expires_at"].map((k) => [k, S()])),
-      data: { entries: ENTRIES.map((e) => ({ ...Object.fromEntries(Object.keys(e).map((k) => [k, S()])), family: e.family })) } };
-    const consent = { consent_group: KIND, audience: S(), catalog_version: S(), section_version: S(), granted_at: S() };
+    const cell = { ...CELL, observed_at: O(), age_ms: N(), received_at: N(), refreshed_at: N(), expires_at: N(), stale_band: "aging", data: { entries: ENTRIES.map((e) => (typeof e.version === "string" ? { ...e, version: S() } : e)) } };
     const r = await run(SHARE, env(a, b), shareFake({
-      [GRANT]: [200, { ok: true, consent_group: KIND, catalog_version: CV, section_version: SV, audience: S(), granted_at: S() }], [UPLOAD]: [200, { ok: true, received_at: S(), sections: [{ kind: KIND, result: "kept_newer", expires_at: S() }] }],
-      [MINE]: [200, { ok: true, served_at: S(), member: { status: "active", role: S() }, discord_linked: S(), sections: [cell], consents: [consent], contact: [S()] }],
-      [MATRIX]: [200, { ok: true, served_at: S(), viewer: { role: S() }, sharers: [{ member_id: S(), is_self: true, sections: [cell] }] }],
+      [GRANT]: [200, { ...OK[GRANT], granted_at: N() }], [UPLOAD]: [200, { ok: true, received_at: N(), sections: [{ kind: KIND, result: "kept_newer", expires_at: N() }] }],
+      [MINE]: [200, { ok: true, served_at: N(), member: { status: "active", role: "officer" }, discord_linked: true, sections: [cell], consents: [{ ...CONSENT, granted_at: N() }], contact: [{ kind: "board", opted_in_at: N(), stopped_at: N() }] }],
+      [MATRIX]: [200, { ok: true, served_at: N(), viewer: { role: "owner" }, sharers: [{ member_id: (needles.push(newId()), needles.at(-1)), is_self: true, sections: [cell] }] }],
     }));
     expect([r.code, r.err, Object.keys(json(r)), json(r).guilds.map((g) => [Object.keys(g), g["consent"], g["upload"], g["mine"], g["matrix"]])]).toEqual(
       [EXIT.ok, [], ["ok", "phase", "guilds"], [0, 1].map(() => [KEYS, "granted", "kept_newer", "ok", "self_listed"])]);
