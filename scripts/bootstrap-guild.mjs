@@ -126,7 +126,9 @@ export async function main(argv, env, clockNow) {
     mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null, { status: 404 }); } };", d1Databases: { members: "local-members" }, d1Persist: args.persistRoot });
     /** @type {D1Database} */
     const db = /** @type {any} */ (await mf.getD1Database("members"));
-    const guilds = await new Tenant(db, fixedClock(now)).guildPage(null, MAX_LIMIT).catch((/** @type {unknown} */ e) => {
+    const t = new Tenant(db, fixedClock(now));
+    /** The migrated check, one read of guild, member AND audit (declared statements only): a missing table is unmigrated. */
+    const [guilds] = await Promise.all([t.guildPage(null, MAX_LIMIT), t.query({ guildId }, "memberFindByLogin", { discord_login_hmac: inp.loginHash }), t.query({ guildId }, "auditListGuild", { limit: 1 })]).catch((/** @type {unknown} */ e) => {
       throw String(e).includes("no such table") ? new ConfigError("the members D1 is not migrated") : e;
     });
     const r = await bootstrap(db, inp, guilds);

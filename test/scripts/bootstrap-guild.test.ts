@@ -295,6 +295,23 @@ describe("scripts/bootstrap-guild.mjs: refusals, usage, never creates a D1, priv
     expect([await state(root), await state(unmigrated)]).toEqual([before, unmigratedBefore]);
   });
 
+  it("G5: a members D1 missing guild, member or audit is unmigrated (exit 1, nothing written), even when this label's guild and owner exist", { timeout: 0 }, async () => {
+    const w = await who();
+    const root = await migratedRoot();
+    await created(root, w);
+    await withRoot(root, (m) => m.prepare("DROP TABLE audit").run());
+    const tables = { guild: "guild_id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at INTEGER", member: "guild_id, member_id, role, status, discord_login_hmac", audit: "guild_id, at, actor_member_id, action, subject_member_id" };
+    const partial = await Promise.all(Object.keys(tables).map(async (missing) => {
+      const r = tempDir();
+      await withRoot(r, (m) => m.batch(Object.entries(tables).filter(([t]) => t !== missing).map(([t, cols]) => m.prepare(`CREATE TABLE ${t} (${cols})`))));
+      return r;
+    }));
+    for (const r of [root, ...partial]) {
+      const res = await refused(r, w, [], 1, await state(r));
+      expect(res.err).toBe("bootstrap-guild: refused: the members D1 is not migrated\n");
+    }
+  });
+
   it("G2: an owner ID in argv (positional, or an ID-like flag in any case, with or without =value) is usage: exit 64, nothing written, no digits echoed", { timeout: 0 }, async () => {
     const root = await migratedRoot();
     const w = await who();
