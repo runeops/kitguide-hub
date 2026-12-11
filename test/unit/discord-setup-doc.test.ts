@@ -10,7 +10,6 @@ const [doc, env, module] = [read("docs/runbook.md").replaceAll("\r\n", "\n"), re
 const [h12 = -1, h13 = -1, h14 = -1] = ["\n## 12. ", "\n## 13. Discord application setup (the operator)\n", "\n## 14. What is not here\n"].map((h) => doc.indexOf(h));
 const [sec, step] = [doc.slice(h13, h14), (n: number) => doc.slice(h13, h14).search(new RegExp(`^${n}\\. `, "m"))] as const;
 const NAMES = ["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "DISCORD_REDIRECT_URI", "DISCORD_PUBLIC_KEY", "KIT_HUB_GUILD_ID", "KIT_DISCORD_GUILD_ID"];
-
 describe("docs/runbook.md section 13: Discord application setup (the operator)", () => {
   it("sits after section 12 and directly before the renumbered section 14, outside section 6", () => {
     expect([h12 > 0, h12 < h13, h13 < h14, doc.match(/^## 13\. /gm)?.length, doc.includes("## 13. What is not here")]).toEqual([true, true, true, 1, false]);
@@ -28,6 +27,9 @@ describe("docs/runbook.md section 13: Discord application setup (the operator)",
     const [seven, eight] = [sec.slice(step(7), step(8)), sec.slice(step(8))];
     expect([sec.indexOf("--send") > step(7), seven.indexOf("dry run") > 0 && seven.indexOf("dry run") < seven.indexOf("`--send`"), seven.includes("Only the operator runs `--send`, by hand; CI, the tests, bots and the pipeline never run it")]).toEqual([true, true, true]);
     expect([eight.includes("/kit"), eight.includes("not enrolled"), eight.includes("shares")]).toEqual([true, true, true]);
+  });
+  it("is honest that the local bootstrap does not create the deployed guild: step 1 says so; step 8's enrolled check is blocked until persisted-emit lands; the not-enrolled check stays live", () => { const [one, four, [live = "", blocked = ""]] = [sec.slice(step(1), step(2)), sec.slice(step(4), step(5)), sec.slice(step(8)).split("blocked until persisted-emit lands")];
+    expect([one.includes("the local bootstrap does not create the guild in the deployed hub"), /guild exists|guildId` \(section 6\)\.\n/.test(one), four.includes("not yet in the deployed hub"), live.includes("not enrolled gets the one not-available reply"), live.includes("their own data"), blocked.includes("an enrolled caller who shares gets the reply with their own data"), module.at(-2)?.includes("enrolled-caller check is blocked until persisted-emit lands")]).toEqual([true, false, true, true, false, true, true]);
   });
   it("holds no value: no 17+ digit run, no 32+ hex run, only the <hub-host> and <NAME> placeholders, no 'hidden' claim, nothing the secret scan matches", () => {
     expect([sec.match(/\d{17,}/g), sec.match(/[0-9a-f]{32,}/gi), [...new Set(sec.match(/<[^>\s]+>/g))].sort(), /hidden/i.test(sec), scanText(sec, "docs/runbook.md")]).toEqual([null, null, ["<NAME>", "<hub-host>"], false, []]);

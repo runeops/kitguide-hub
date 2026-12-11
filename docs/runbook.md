@@ -211,7 +211,7 @@ The operator sets up the Discord application by hand, in the Discord developer p
 
 Do these in order:
 
-1. **Before you start:** the hub is deployed (section 6), and `docs/privacy-note.md` and `web/consent/index.html` both carry the `/kit` line (the 2026-12-06 gate). The hub guild exists: `scripts/bootstrap-guild.mjs` printed its `guildId` (section 6).
+1. **Before you start:** the hub is deployed (section 6), and `docs/privacy-note.md` and `web/consent/index.html` both carry the `/kit` line (the 2026-12-06 gate). `scripts/bootstrap-guild.mjs` (section 6) writes only a local D1 and prints its `guildId`: the local bootstrap does not create the guild in the deployed hub, and no step here does until persisted-emit lands.
 2. **Create the application** in the Discord developer portal. Only the operator does this.
 3. **OAuth2:** register the redirect `https://<hub-host>/v1/oauth/callback`, exactly as `DISCORD_REDIRECT_URI` holds it. The hub asks only for `identify`; `role_connections.write` is only for linked roles, which are not part of this setup.
 4. **Worker secrets, by name** (`docs/secrets.md`). Put each with `npx wrangler@4.171.1 secret put <NAME> --config wrangler.deploy.jsonc`; the value is entered at wrangler's prompt, never on a command line:
@@ -219,12 +219,12 @@ Do these in order:
    - `DISCORD_CLIENT_SECRET`: the application's OAuth2 client secret.
    - `DISCORD_REDIRECT_URI`: `https://<hub-host>/v1/oauth/callback`.
    - `DISCORD_PUBLIC_KEY`: the application's public key.
-   - `KIT_HUB_GUILD_ID`: the hub guild id, the `guildId` from step 1.
+   - `KIT_HUB_GUILD_ID`: the hub guild id, the `guildId` from step 1 (not yet in the deployed hub; see step 1).
    - `KIT_DISCORD_GUILD_ID`: the id of the one test Discord guild.
 5. **Interactions endpoint:** set `DISCORD_PUBLIC_KEY` and deploy first (section 6), because Discord pings the endpoint and the hub can answer only with the public key set. Then set the Interactions Endpoint URL to `https://<hub-host>/discord/interactions`.
 6. **Install to one test Discord guild:** add the application to that one guild with the `applications.commands` scope and no bot permissions.
 7. **Register `/kit`:** the dry run, then `--send`, as in "Register `/kit` (operator)" (section 6). Only the operator runs `--send`, by hand; CI, the tests, bots and the pipeline never run it.
-8. **`/kit` smoke check,** in that test guild: a caller who is not enrolled gets the one not-available reply; an enrolled caller who shares gets the reply with their own data (`docs/discord-kit.md`).
+8. **`/kit` smoke check,** in that test guild: a caller who is not enrolled gets the one not-available reply. The enrolled check is blocked until persisted-emit lands (step 1): an enrolled caller who shares gets the reply with their own data (`docs/discord-kit.md`).
 
 ## 14. What is not here
 
