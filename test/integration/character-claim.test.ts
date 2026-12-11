@@ -75,6 +75,19 @@ describe("character_claim: the table", () => {
     expect(await claimsOf(g, a)).toBe(0);
   });
 
+  it("refuses a NUL byte at the first, middle or last position of every gated TEXT column (length() and GLOB stop at a NUL)", async () => {
+    const { g, a } = await guildOfTwo();
+    const nul = (s: string) => [`\0${s.slice(1)}`, `${s.slice(0, 16)}\0${s.slice(17)}`, `${s.slice(0, -1)}\0`, `${s}\0`];
+    const cases: [string, string, string][] = [
+      ...nul(g).map((x): [string, string, string] => [x, a, "kelvan-doru"]),
+      ...nul(a).map((x): [string, string, string] => [g, x, "kelvan-doru"]),
+      ...["\0kelvan-doru", "kelv\0an-doru", "kelvan-doru\0", "kelvan-d\0", "ab-cd\0/"].map((k): [string, string, string] => [g, a, k]),
+    ];
+    for (const [gg, m, k] of cases) expect([gg, m, k, await ins(gg, m, k, "claimed")]).toEqual([gg, m, k, expect.stringMatching(/CHECK constraint failed/)]);
+    expect(await ins(g, a, "kelvan-doru", "claimed\0")).toMatch(/CHECK constraint failed/);
+    expect(await claimsOf(g, a)).toBe(0);
+  });
+
   it("one verified or approved holder per key per guild; any number of claimed or contested rivals; another guild may hold the key", async () => {
     const one = await guildOfTwo();
     const two = await guildOfTwo();
