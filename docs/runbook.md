@@ -105,7 +105,14 @@ Between steps 3 and 4. Only `scripts/bootstrap-guild.mjs` creates a guild and it
   node scripts/bootstrap-guild.mjs --emit-sql <sql-file> [--label <label>] [--allow-additional-guild]
   ```
 
-  `--persist-root` writes a local persisted D1 copy (a rehearsal). `--emit-sql` writes the same rows as a new 0600 SQL file outside the repository; it reads no D1, so it cannot tell whether the guild exists. Apply it with `npx wrangler@4.171.1 d1 execute members --remote --file <sql-file>`, then delete the file. That live run is unverified (an H-11 line item).
+  `--persist-root` writes a local persisted D1 copy (a rehearsal). `--emit-sql` writes the same rows as a new 0600 SQL file outside the repository; it reads no D1, so each insert in it is guarded instead: the guild only while its id is free and fewer guilds exist than allowed (1, or 2 with `--allow-additional-guild`), the owner only into that new guild while it has no member, each audit row once. Re-applying the file, also after a partial failure, completes the rest and never duplicates a row; a refused case is a silent no-op, so check. Apply it, then verify, then delete the file:
+
+  ```sh
+  npx wrangler@4.171.1 d1 execute members --remote --config wrangler.deploy.jsonc --file <sql-file>
+  npx wrangler@4.171.1 d1 execute members --remote --config wrangler.deploy.jsonc --command "SELECT (SELECT count(*) FROM guild) AS guilds, (SELECT count(*) FROM member WHERE guild_id = '<guildId>' AND member_id = '<ownerMemberId>' AND role = 'owner') AS owner, (SELECT count(*) FROM audit WHERE guild_id = '<guildId>') AS audit_rows"
+  ```
+
+  Expect `guilds` 1 (2 for the rehearsal's second), `owner` 1 and `audit_rows` 2; anything else: stop and ask. That live run is unverified (an H-11 line item).
 - Output: one JSON object, `mode`, `created`, `guildId` (for the start page and `KIT_HUB_GUILD_ID`; not a secret), `ownerMemberId`, `guildStatus`, `guilds` (null in emit mode). The label (default `first`) only feeds the keyed guild id; it is never printed or stored.
 - Exit 0: created, or unchanged (a re-run with the same key, label and ID writes nothing). Exit 2: refused, nothing written, because another guild exists (a second needs `--allow-additional-guild`; never more than 2) or the label's guild has another owner: stop and ask. Exit 64: usage. Exit 1: any other refusal (key, ID, persist root, unmigrated, existing file).
 - The owner row is role owner, status active, with the keyed login hash only: no raw Discord ID (rule 5; the encrypted ID waits for the owner's own opt-in). The owner then signs in through the normal login (`POST /v1/login/start` for the guild id, then the callback) and pairs a device in the App (`POST /v1/devices/pair`).

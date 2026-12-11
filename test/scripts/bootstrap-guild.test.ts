@@ -215,7 +215,7 @@ describe("scripts/bootstrap-guild.mjs: persisted mode", () => {
 });
 
 describe("scripts/bootstrap-guild.mjs: emit mode", () => {
-  it("F, F2: a new 0600 file outside the repo with the persisted mode's rows, hub ids and the login hash only; never overwritten; a second application writes nothing", { timeout: 0 }, async () => {
+  it("F, F2: a new 0600 file outside the repo with the persisted mode's rows, hub ids and the login hash only; never overwritten; a second application (one batch) writes nothing", { timeout: 0 }, async () => {
     const dir = tempDir();
     const file = join(dir, "bootstrap.sql");
     const label = `zq-${lower(20)}`;
@@ -245,7 +245,7 @@ describe("scripts/bootstrap-guild.mjs: emit mode", () => {
     const swap = (t: Awaited<ReturnType<typeof rows>>, m: string) => JSON.parse(JSON.stringify(t).replaceAll(m, "<owner>")) as unknown;
     expect(swap(await rows(applied), body(r).ownerMemberId)).toEqual(swap(await rows(persisted), viaPersist.ownerMemberId));
     const before = await state(applied);
-    await expect(apply(applied)).rejects.toThrow();
+    await apply(applied);
     expect(await state(applied)).toEqual(before);
 
     // Never overwritten (exit 1), never inside the repository tree, directly or through a symlink (exit 64).
@@ -264,6 +264,56 @@ describe("scripts/bootstrap-guild.mjs: emit mode", () => {
       expect(inRepo.err).toContain("--emit-sql must be outside the repository tree");
     }
     expect([existsSync(join(ROOT, name)), existsSync(join(ROOT, "docs", name))]).toEqual([false, false]);
+  });
+
+  it("R-B7, R-B8: run statement by statement, the file converges after a failure past the guild insert, and holds the 2-guild cap and the owner refusal as no-ops", { timeout: 0 }, async () => {
+    const dir = tempDir();
+    const emit = async (label: string, extra: string[] = [], env?: Env) => {
+      needles.push(label);
+      const file = join(dir, `${lower(12)}.sql`);
+      const r = await run(["--emit-sql", file, "--label", label, "--now", String(NOW), ...extra], env);
+      expect([r.code, r.err]).toEqual([0, ""]);
+      return readFileSync(file, "utf8");
+    };
+    /** Each statement on its own (as a file run may); the indexes of those that failed. */
+    const oneByOne = (root: string, sql: string) => withD1(root, async (p) => {
+      const failed: number[] = [];
+      for (const [i, s] of splitSql(sql).entries()) await p.members.prepare(s).run().catch(() => failed.push(i));
+      return failed;
+    });
+    const first = await emit("first");
+    const clean = await migrated();
+    expect(await oneByOne(clean, first)).toEqual([]);
+    const want = await rows(clean);
+    expect([want.guild.length, want.member.length, want.audit.map((a) => a["action"])]).toEqual([1, 1, ["guild_create", "member_enroll"]]);
+    for (const [at, failed] of [["member", [1]], ["audit WHEN NEW.action = 'member_enroll'", [3]]] as const) {
+      const root = await migrated();
+      await withD1(root, (p) => p.members.prepare(`CREATE TRIGGER test_abort BEFORE INSERT ON ${at} BEGIN SELECT RAISE(ABORT, 'test abort'); END`).run());
+      expect(await oneByOne(root, first)).toEqual(failed);
+      expect((await rows(root)).guild).toHaveLength(1);
+      await withD1(root, (p) => p.members.prepare("DROP TRIGGER test_abort").run());
+      expect(await oneByOne(root, first)).toEqual([]);
+      expect(await rows(root)).toEqual(want);
+      const settled = await state(root);
+      expect(await oneByOne(root, first)).toEqual([]);
+      expect(await state(root)).toEqual(settled);
+    }
+
+    // Applied to the guild above: another label without the flag (cap 1) and the same label for another owner add nothing.
+    const before = await state(clean);
+    for (const sql of [await emit("second"), await emit("first", [], as(fakeSnowflake()))]) {
+      expect(await oneByOne(clean, sql)).toEqual([]);
+      expect(await state(clean)).toEqual(before);
+    }
+    expect(await oneByOne(clean, await emit("second", ["--allow-additional-guild"], as(fakeSnowflake())))).toEqual([]);
+    expect((await rows(clean)).guild).toHaveLength(2);
+    const capped = await state(clean);
+    for (const extra of [["--allow-additional-guild"], []]) {
+      expect(await oneByOne(clean, await emit("third", extra, as(fakeSnowflake())))).toEqual([]);
+      expect(await state(clean)).toEqual(capped);
+    }
+    const t = await rows(clean);
+    expect([t.member.length, t.audit.length]).toEqual([2, 4]);
   });
 });
 
