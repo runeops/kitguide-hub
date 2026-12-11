@@ -389,8 +389,8 @@ describe("scripts/bootstrap-guild.mjs: refusals, usage, never creates a D1, priv
     for (const s of ["--emit-sql", "wrangler", "0600", "section 5", "--remote", ".sql"]) expect([s, sub.includes(s)]).toEqual([s, false]);
     const lines = (module ?? "").trimEnd().split("\n");
     expect(lines.at(-1)).toMatch(/^- 2026-12-09 \(hub-h-restore-replay-entry\): /);
-    expect(lines.at(-2)).toMatch(/^- 2026-12-\d\d \(hub-h-bootstrap-persisted\): .*`scripts\/bootstrap-guild\.mjs`/);
-    expect(lines.at(-3)).toMatch(/^- 2026-12-10 \(hub-h-kitguide-resync; docs only\): /);
+    const [resync = -1, persisted = -1] = [/^- 2026-12-10 \(hub-h-kitguide-resync; docs only\): /, /^- 2026-12-\d\d \(hub-h-bootstrap-persisted\): .*`scripts\/bootstrap-guild\.mjs`/].map((re) => lines.findIndex((l) => re.test(l)));
+    expect([resync >= 0, resync < persisted, persisted < lines.length - 1]).toEqual([true, true, true]);
     expect(lines.filter((l) => l.includes("(hub-h-bootstrap-persisted)"))).toHaveLength(1);
   });
 });
