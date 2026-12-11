@@ -152,6 +152,24 @@ unset DISCORD_BOT_TOKEN
 
 The dry run (the default) checks everything, makes no network call and prints the method, host, scope, command name and the sha256 of the request body. `--send` makes one request, Discord's bulk overwrite (`PUT`) for that guild: it replaces this application's commands there with the file's list, and only `/kit` exists, so a re-run changes nothing. It prints only the status and `kit`, never an id, the token or Discord's reply. Exit codes: `0` dry run printed or registered; `1` refused (environment, gate, command file); `2` Discord or the network refused (the status, or `network`); `64` usage (including any token-like argument or a host flag). It has never been run against live Discord: unverified, an H-11 line item. Synthetic or the operator's own test account only until G0 and the three volunteers (MODULE rule 18).
 
+### Rehearsal client (operator)
+
+`scripts/rehearsal-client.mjs` pairs one synthetic member in each of two rehearsal guilds and confirms both. Only the operator runs it, against a rehearsal hub; the tests and CI never do, and it is not a route. Each guild gets a fresh device key held in memory only, so nothing is written to any file. Both guilds are paired first, then `GET /v1/devices/me` confirms each device. It never retries: a refused or lost pair spends its code, so read new codes and run again.
+
+`HUB_REHEARSAL_GUILD_A` and `HUB_REHEARSAL_GUILD_B` are the hub guild ids from the bootstrap output. `HUB_REHEARSAL_PAIRING_CODE_A` and `HUB_REHEARSAL_PAIRING_CODE_B` are the codes the callback page shows. A code lives 10 minutes, so set all four and run at once. Never type a code on a command line:
+
+```sh
+read -rs HUB_REHEARSAL_GUILD_A
+read -rs HUB_REHEARSAL_GUILD_B
+read -rs HUB_REHEARSAL_PAIRING_CODE_A
+read -rs HUB_REHEARSAL_PAIRING_CODE_B
+export HUB_REHEARSAL_GUILD_A HUB_REHEARSAL_GUILD_B HUB_REHEARSAL_PAIRING_CODE_A HUB_REHEARSAL_PAIRING_CODE_B
+node scripts/rehearsal-client.mjs --base-url https://<hub-host> --phase pair
+unset HUB_REHEARSAL_PAIRING_CODE_A HUB_REHEARSAL_PAIRING_CODE_B
+```
+
+It prints one JSON object. For each guild it gives the guild id, device id, member id, `created`, `active` and the member status. On a refusal it gives the step, the HTTP status and the hub's error code. It never prints a code, a key or a reply. Exit codes: `0` both paired and confirmed; `1` the hub refused or answered an unexpected shape; `2` network; `64` usage or environment (including a code or id given as an argument). It is unverified until the H-11 rehearsal. Synthetic members only (MODULE rule 18).
+
 ## 7. Budget watch
 
 - Free limits: 5,000,000 rows read and 100,000 rows written per day (D1), 100,000 requests per day (Workers); they reset at 00:00 UTC. Sources, assumptions and results: `docs/budget.md`.

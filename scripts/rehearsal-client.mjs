@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+// Operator rehearsal client (docs/runbook.md section 6; usage in USAGE). Not a route: only the operator runs it, against a
+// rehearsal hub (MODULE rule 18); tests inject the fetch. PHASES: one entry and one function per phase. `pair`: a fresh
+// in-memory key per guild, both paired first (codes live 10 minutes), then GET /v1/devices/me each; no retry, no file.
+import { fileURLToPath } from "node:url";
+import { newDevice } from "./rehearsal/signing.mjs";
+const [TIMEOUT_MS, READ_CAP] = [15000, 4096];
+const [ID, CODE, WORD, MEMBER] = [/^[0-9a-f]{32}$/, /^[0-9A-Za-z][0-9A-Za-z -]{0,31}$/, /^[a-z][a-z_]{0,63}$/, /^(pending|active|suspended)$/];
+const SECRETISH = /^-[\w-]*(code|token|key|secret|password|passwd|authori[sz]ation)[\w-]*(=|$)/i;
+const VARS = ["HUB_REHEARSAL_GUILD_A", "HUB_REHEARSAL_GUILD_B", "HUB_REHEARSAL_PAIRING_CODE_A", "HUB_REHEARSAL_PAIRING_CODE_B"];
+const USAGE = `usage: node scripts/rehearsal-client.mjs --base-url https://<hub-host> --phase pair
+env: ${VARS.join(", ")} (never arguments); rehearsal guilds only
+exit: 0 paired and confirmed, 1 the hub refused or answered an unexpected shape, 2 network, 64 usage or environment`;
+export const EXIT = Object.freeze({ ok: 0, refused: 1, network: 2, usage: 64 });
+
+/** A refusal: a guild label, a step, an HTTP status (or "network") and a stable code; never a value. */
+class Refused extends Error {
+  /** @param {string} guild @param {string} step @param {number | string} status @param {string} [error] */
+  constructor(guild, step, status, error) { super("refused"); this.info = { guild, step, status, error }; }
+}
+/** Pure, never echoes a value. A secret-like argument (a flag named like a code, token, key, secret or password; 40 or more
+ * characters or two dots, except the --base-url value) is refused first. @param {string[]} argv @returns {{ origin: string, phase: string } | { error: string }} */
+export function parseArgs(argv) {
+  const bad = argv.findIndex((a, i) => SECRETISH.test(a) || (argv[i - 1] !== "--base-url" && (a.length >= 40 || /\..*\./.test(a))));
+  if (bad >= 0) return { error: `argument ${bad + 1} refused: guild ids and pairing codes come from the environment only` };
+  const got = new Map();
+  for (let i = 0; i < argv.length; i += 2) {
+    if (!["--base-url", "--phase"].includes(argv[i] ?? "") || got.has(argv[i]) || argv[i + 1] === undefined) return { error: `unknown, repeated or incomplete argument ${i + 1}` };
+    got.set(argv[i], argv[i + 1]);
+  }
+  const [raw, phase] = [got.get("--base-url") ?? "", got.get("--phase") ?? ""];
+  const u = URL.parse(raw);
+  if (!u || u.protocol !== "https:" || !u.hostname || u.username || u.password || u.pathname !== "/" || /[?#@\s\\]/.test(raw)) return { error: "--base-url must be one https origin (https://host or https://host:port)" };
+  return Object.hasOwn(PHASES, phase) ? { origin: u.origin, phase } : { error: `--phase must be one of: ${Object.keys(PHASES).join(", ")}` };
+}
+/** Pure: the two guilds, or { error } naming variables only. @param {Record<string, string | undefined>} env @returns {{ guilds: Guild[] } | { error: string }} */
+export function parseEnv(env) {
+  const bad = VARS.filter((v, i) => !(i < 2 ? ID : CODE).test(env[v] ?? ""));
+  if (bad.length > 0) return { error: `missing or malformed: ${bad.join(", ")} (guild ids: 32 lower-case hex; codes as shown)` };
+  if (env["HUB_REHEARSAL_GUILD_A"] === env["HUB_REHEARSAL_GUILD_B"]) return { error: "HUB_REHEARSAL_GUILD_A and HUB_REHEARSAL_GUILD_B must differ" };
+  return { guilds: ["A", "B"].map((label) => ({ label, guildId: env[`HUB_REHEARSAL_GUILD_${label}`] ?? "", code: env[`HUB_REHEARSAL_PAIRING_CODE_${label}`] ?? "" })) };
+}
+/** The body as text, or null past READ_CAP bytes. @param {Response} res */
+async function readCapped(res) {
+  const [reader, parts] = [res.body?.getReader(), /** @type {Uint8Array[]} */ ([])];
+  for (let n = 0, r = await reader?.read(); r && !r.done; r = await reader?.read()) {
+    if ((n += r.value.byteLength) > READ_CAP) return (await reader?.cancel().catch(() => null), null);
+    parts.push(r.value);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+/** @param {string | null} t @returns {any} */
+const parseJson = (t) => { try { return JSON.parse(t ?? ""); } catch { return null; } };
+const pick = (/** @type {unknown} */ v, /** @type {RegExp} */ re) => (typeof v === "string" && re.test(v) ? v : null);
+/**
+ * @typedef {{ label: string, guildId: string, code: string }} Guild
+ * @typedef {Awaited<ReturnType<typeof newDevice>>} Device
+ * @typedef {{ http: number, deviceId: string | null, memberId: string | null, memberStatus: string | null, deviceStatus: string | null }} Reply
+ * @typedef {{ guilds: Guild[], report: Record<string, string>[], send: (g: Guild, step: string, dev: Device, method: string, path: string, expect: number, body?: object) => Promise<Reply> }} Ctx
+ */
+/** @param {Ctx} ctx */
+async function pair(ctx) {
+  const devices = [];
+  for (const g of ctx.guilds) {
+    const dev = await newDevice(g.guildId);
+    const r = await ctx.send(g, "pair", dev, "POST", "/v1/devices/pair", 201, { public_key: dev.publicKey, pairing_code: g.code });
+    if (r.memberId === null || r.memberStatus === null) throw new Refused(g.label, "pair", r.http, "unexpected_shape");
+    if (r.deviceId !== dev.deviceId) throw new Refused(g.label, "pair", r.http, "device_id_mismatch");
+    ctx.report.push({ guild: g.label, guild_id: g.guildId, device_id: dev.deviceId, member_id: r.memberId, pair: "created" });
+    devices.push(dev);
+  }
+  for (const [i, g] of ctx.guilds.entries()) {
+    const r = await ctx.send(g, "me", /** @type {Device} */ (devices[i]), "GET", "/v1/devices/me", 200);
+    if (r.deviceStatus !== "active" || r.memberStatus === null) throw new Refused(g.label, "me", r.http, "unexpected_shape");
+    Object.assign(ctx.report[i] ?? {}, { device: "active", member: r.memberStatus });
+  }
+}
+/** @type {Readonly<Record<string, (ctx: Ctx) => Promise<void>>>} */
+export const PHASES = Object.freeze({ pair });
+/**
+ * @param {string[]} argv @param {Record<string, string | undefined>} env @returns {Promise<number>} the exit code
+ * @param {{ fetch: (url: string, init: RequestInit) => Promise<Response>, now: () => number, out: (line: string) => void, err: (line: string) => void }} io
+ */
+export async function main(argv, env, io) {
+  const args = parseArgs(argv);
+  const vars = "error" in args ? args : parseEnv(env);
+  if ("error" in args || "error" in vars) return (io.err(`rehearsal-client: ${"error" in vars ? vars.error : ""}\n${USAGE}`), EXIT.usage);
+  /** @type {Ctx["send"]} */
+  const send = async (g, step, dev, method, path, expect, body) => {
+    const signed = await dev.signed(method, path, body === undefined ? "" : JSON.stringify(body), io.now());
+    const init = body === undefined ? { headers: signed.headers } : { headers: { ...signed.headers, "Content-Type": "application/json" }, body: signed.body };
+    let res, text;
+    try {
+      res = await io.fetch(`${args.origin}${path}`, { method, ...init, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) });
+      text = await readCapped(res);
+    } catch { throw new Refused(g.label, step, "network"); }
+    const j = parseJson(text);
+    if (res.status !== expect || j?.ok !== true) throw new Refused(g.label, step, res.status, (res.status !== expect && pick(j?.error, WORD)) || "unexpected_shape");
+    return { http: res.status, deviceId: pick(j.device_id, ID), memberId: pick(j.member_id, ID), memberStatus: pick(j.member?.status ?? j.status, MEMBER), deviceStatus: pick(j.device?.status, /^(active|revoked)$/) };
+  };
+  const ctx = /** @type {Ctx} */ ({ guilds: vars.guilds, report: [], send });
+  const refused = await PHASES[args.phase]?.(ctx).then(() => null, (e) => (e instanceof Refused ? e.info : { guild: "", step: args.phase, status: "client", error: "internal" }));
+  io.out(JSON.stringify({ ok: !refused, phase: args.phase, guilds: ctx.report, ...(refused ? { refused } : {}) }));
+  return !refused ? EXIT.ok : refused.status === "network" ? EXIT.network : EXIT.refused;
+}
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2), process.env, { fetch: globalThis.fetch, now: Date.now, out: (l) => console.log(l), err: (l) => console.error(l) });
+}
