@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { CLOCK_WINDOW_MS, deviceIdFor } from "../../src/auth/device-key.ts";
 import { newPairingCode } from "../../src/auth/invite.ts";
 import { LIMITS } from "../../src/auth/rate-limit.ts";
-import { EXIT, main, PHASES } from "../../scripts/rehearsal-client.mjs";
+import { EXIT, main, parseArgs, PHASES } from "../../scripts/rehearsal-client.mjs";
 import { newDevice } from "../../scripts/rehearsal/signing.mjs";
 import { scanText } from "../../scripts/secret-scan.mjs";
 import { fakeSnowflake } from "../fake-discord.ts";
@@ -23,6 +23,7 @@ const base = (u: string) => ["--base-url", u, "--phase", "pair"];
 type Env = Record<string, string | undefined>;
 type G = { guildId: string; code: string };
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+type Row = [Fetch, number, object];
 type Sent = { url: string; method: string; headers: Record<string, string>; body: string; init: RequestInit };
 type Run = { code: number; out: string[]; err: string[] };
 type Out = { ok: boolean; phase: string; guilds: Record<string, string>[]; refused?: Record<string, unknown> };
@@ -63,6 +64,14 @@ const toHub = (addr = `198.51.100.${(++ip % 200) + 1}`, edit?: (s: Sent, res: Re
   const res = await hub.call(new Request(url, { ...init, headers: { ...s.headers, "CF-Connecting-IP": addr } }));
   return edit ? edit(s, res) : res;
 };
+const [PAIR_OK, ME_OK] = [{ ok: true, device_id: "@dev", member_id: newId(), status: "pending" }, { ok: true, device: { status: "active" }, member: { status: "active" } }];
+/** A stand-in hub: pair answers `pb` ("@dev" becomes the signing device's id) with `ps`, devices/me `mb` with `ms`. `variants`: each key
+ * missing, an extra key, ok not true, an array, null, a string. */
+const fake = (pb: unknown, ps = 201, mb: unknown = ME_OK, ms = 200): Fetch => async (url, init) => {
+  const [s, isPair] = [record(url, init), url.endsWith(PAIR)];
+  return new Response(JSON.stringify(isPair ? pb : mb).replaceAll("@dev", s.headers["Kitguide-Device"] ?? ""), { status: isPair ? ps : ms });
+};
+const variants = (g: Record<string, unknown>) => [...Object.keys(g).map((k) => Object.fromEntries(Object.entries(g).filter(([x]) => x !== k))), { ...g, extra: 1 }, { ...g, ok: 1 }, { ...g, ok: "true" }, [g], null, "x"];
 const reply = (status: number, body: unknown): Fetch => async (url, init) => (record(url, init), new Response(typeof body === "string" ? body : JSON.stringify(body), { status }));
 
 async function run(argv: string[], e: Env, fetch: Fetch = async () => Promise.reject(new Error("unused"))): Promise<Run> {
@@ -123,14 +132,27 @@ describe("C: a refusal ends the run at once (exit 1: step, status and the stable
     ["a code already used", async () => { const [a, b] = await two(); await run(ARGS, env(a, b), toHub()); return [env(a, b), toHub()]; }, 0, R("A", "pair", 403, "pairing_invalid")],
     ["a frozen guild", async () => { const [a, b] = await two(); await hub.raw("UPDATE guild SET status = 'frozen' WHERE guild_id = ?", b.guildId); return [env(a, b), toHub()]; }, 1, R("B", "pair", 403, "guild_frozen")],
     ["an unknown guild", async () => [env(await guildWithCode(), synthetic()), toHub()], 1, R("B", "pair", 404, "guild_not_found")],
-    ["an unexpected 200 shape", async () => [env(synthetic(), synthetic()), reply(200, { ok: true })], 0, R("A", "pair", 200, "unexpected_shape")],
     ["another device id", async () => [env(synthetic(), synthetic()), reply(201, { ok: true, device_id: newId(), member_id: newId(), status: "pending" })], 0, R("A", "pair", 201, "device_id_mismatch")],
-    ["a revoked device at devices/me", async () => [env(...(await two())), toHub(undefined, (s, res) => (s.url.endsWith(ME) ? Response.json({ ok: true, device: { status: "revoked" } }) : res))], 2, R("A", "me", 200, "unexpected_shape")],
-    ["devices/me with a top-level status and no member", async () => [env(...(await two())), toHub(undefined, (s, res) => (s.url.endsWith(ME) ? Response.json({ ok: true, device: { status: "active" }, status: "pending" }) : res))], 2, R("A", "me", 200, "unexpected_shape")],
-    ["a pair with a nested member.status and no top-level status", async () => [env(synthetic(), synthetic()), reply(201, { ok: true, device_id: newId(), member_id: newId(), member: { status: "pending" } })], 0, R("A", "pair", 201, "unexpected_shape")],
+    ["a revoked device at devices/me (real hub, reply swapped)", async () => [env(...(await two())), toHub(undefined, (s, res) => (s.url.endsWith(ME) ? Response.json({ ok: true, device: { status: "revoked" } }) : res))], 2, R("A", "me", 200, "unexpected_shape")],
   ])("%s", async (_name, setup, paired, refused) => {
     const [e, fetch] = await setup();
     refusal(await run(ARGS, e, fetch), paired, refused);
+  });
+  // Exact shapes per route, a closed error list; else unexpected_shape, never echoed (not even the operator's code lower-cased).
+  const [U, EC] = ["unexpected_shape", newPairingCode()];
+  it.each<Row>([
+    [fake(PAIR_OK), -1, {}], [fake({ ok: false, error: "pairing_invalid" }, 403), 0, R("A", "pair", 403, "pairing_invalid")],
+    ...[...variants(PAIR_OK), { ...PAIR_OK, device_id: 7 }, { ...PAIR_OK, member_id: newId().toUpperCase() }, { ...PAIR_OK, status: "revoked" }, ME_OK].map((b): Row => [fake(b), 0, R("A", "pair", 201, U)]),
+    [fake(PAIR_OK, 200), 0, R("A", "pair", 200, U)], [fake({ ok: false, error: "pairing_invalid" }), 0, R("A", "pair", 201, U)],
+    ...[...variants(ME_OK), { ...ME_OK, device: { status: "active", x: 1 } }, { ...ME_OK, member: { status: "active", x: 1 } }, { ...ME_OK, device: { status: "revoked" } }, { ...ME_OK, device: ["active"] },
+      { ...ME_OK, member: { status: "gone" } }, { ...ME_OK, member: { status: 1 } }, { ...ME_OK, member: null }, PAIR_OK].map((b): Row => [fake(PAIR_OK, 201, b), 2, R("A", "me", 200, U)]),
+    [fake(PAIR_OK, 201, ME_OK, 201), 2, R("A", "me", 201, U)],
+    ...[{ ok: false, error: "not_a_hub_code" }, { ok: true, error: "pairing_invalid" }, { ok: false, error: "pairing_invalid", x: 1 }, { error: "pairing_invalid" }, { ok: false, error: ["pairing_invalid"] }, { ok: false, error: EC.toLowerCase() }].map((b): Row => [fake(b, 403), 0, R("A", "pair", 403, U)]),
+  ])("reply shape %#", async (fetch, paired, refused) => {
+    needles.push(EC, EC.toLowerCase());
+    const r = await run(ARGS, env({ ...synthetic(), code: EC }, synthetic()), fetch);
+    if (paired < 0) expect([r.code, json(r).guilds.map((g) => g["member"])]).toEqual([EXIT.ok, ["active", "active"]]);
+    else refusal(r, paired, refused);
   });
   it("a rate limit: after the client's failed pairs in one window, the next is 429 rate_limited; nothing retries", async () => {
     const [a, b] = await two();
@@ -177,18 +199,24 @@ describe("E: usage and environment refused first (exit 64, no request, no value 
     base("http://hub.invalid"), base("ftp://hub.invalid"), base(`https://${randomAlnum(8)}@hub.invalid`), base(`https://u:${randomAlnum(8)}@hub.invalid`), base("https://hub.invalid/v1"),
     base("https://hub.invalid/?"), base("https://hub.invalid?x=1"), base("https://hub.invalid#"), base("https://hub.invalid/#f"), base(C), base("https://:443"),
     [...ARGS, "--phase", "pair"], [...ARGS, "--verbose"], [...ARGS, `--code=${C}`], [...ARGS, "--code", C], [...ARGS, "--pairing-code", C], [...ARGS, C], [...ARGS, newId()],
+    ...["https://hub.invalid/", "https://hub.invalid/.", "https://hub.invalid/%2e", "https:hub.invalid", "https:/hub.invalid", "https:///hub.invalid", "HTTPS://hub.invalid", "https://HUB.invalid",
+      "https://%68ub.invalid", "https://2130706433", "https://127.0.0.1", "https://[::1]", "https://localhost", "https://hub", "https://hub.invalid.", "https://hub.invalid:443", "https://hub.invalid:08443",
+      "https://hub.invalid:0", "https://hub.invalid:", "https://hub.invalid:99999", "https://-hub.invalid", "https://hub-.invalid", "https://h_b.invalid", "https://hub..invalid", "https://hüb.invalid",
+      "https://hub.invalid\\x", " https://hub.invalid", "https://hub.invalid ", "https://hub.invalid\n", "https://hub.invalid\t", `https://${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(60)}.invalid`].map(base),
     [...ARGS, randomAlnum(40)], [...ARGS, `${randomAlnum(8)}.${randomAlnum(8)}.${randomAlnum(8)}`], ["--token", randomAlnum(12), ...ARGS],
   ])("argv %#", async (...argv) => {
     needles.push(...argv.filter((a) => !a.startsWith("--") && a !== HOST && a !== "pair"));
     const r = await run(argv, env(synthetic(), synthetic()));
     expect([r.code, r.out, sent.length, r.err.join("").includes("usage:")]).toEqual([EXIT.usage, [], 0, true]);
   });
+  it.each(["https://hub.invalid", "https://hub.invalid:8443", "https://a.b-c.hub.invalid", "https://xn--bcher-kva.invalid"])("accepted origin %s is used exactly as given", (u) => expect(parseArgs(base(u))).toEqual({ origin: u, phase: "pair" }));
   const [g1, g2] = [synthetic(), synthetic()];
   it.each<[string, Env]>([
     ["HUB_REHEARSAL_GUILD_A", { HUB_REHEARSAL_GUILD_A: undefined }], ["HUB_REHEARSAL_GUILD_B", { HUB_REHEARSAL_GUILD_B: g2.guildId.toUpperCase() }],
     ["HUB_REHEARSAL_GUILD_A", { HUB_REHEARSAL_GUILD_A: g1.guildId.slice(1) }], ["HUB_REHEARSAL_PAIRING_CODE_A", { HUB_REHEARSAL_PAIRING_CODE_A: "" }],
     ["HUB_REHEARSAL_PAIRING_CODE_B", { HUB_REHEARSAL_PAIRING_CODE_B: undefined }], ["HUB_REHEARSAL_PAIRING_CODE_B", { HUB_REHEARSAL_PAIRING_CODE_B: `${g2.code}!` }],
     ["HUB_REHEARSAL_PAIRING_CODE_A", { HUB_REHEARSAL_PAIRING_CODE_A: randomAlnum(33) }], ["differ", { HUB_REHEARSAL_GUILD_B: g1.guildId }],
+    ["CODE_A and HUB_REHEARSAL_PAIRING_CODE_B must differ", { HUB_REHEARSAL_PAIRING_CODE_B: g1.code.toLowerCase().replace(/-/g, " ") }],
   ])("env: %s", async (name, over) => {
     needles.push(g1.guildId, g2.guildId, g1.code, g2.code, ...Object.values(over).filter((v) => v !== undefined));
     const r = await run(ARGS, { ...env(g1, g2), ...over });
@@ -216,7 +244,7 @@ describe("G to J: memory only, never live, one phase, docs pinned by order and p
     const text = ["scripts/rehearsal-client.mjs", "scripts/rehearsal/signing.mjs"].map(read).join("\n");
     expect(text.match(/\b(writeFile|appendFile|createWriteStream|open|mkdir|mkdtemp|rename|copyFile|cp|unlink|rm|rmdir|symlink|truncate|spawn|exec|execFile|fork|homedir)(Sync)?\s*\(/g)).toBeNull();
     expect(text.match(/node:(fs|child_process|http|https|net|tls|dgram|os)\b|(stringify|keys|values|entries)\((process\.)?env\)|\.\.\.(process\.)?env\b|import\(/g)).toBeNull();
-    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "../src/auth/invite.ts"', 'from "../../src/auth/device-key.ts"']);
+    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "../src/auth/invite.ts"', 'from "../src/db/tenant.ts"', 'from "../../src/auth/device-key.ts"']);
   });
   it("H and G: the spawned CLI (usage errors only, a no-network preload, no hub variables) exits 64 and leaves its working directory empty", async () => {
     const [cwd, code] = [tempDir(), newPairingCode()];

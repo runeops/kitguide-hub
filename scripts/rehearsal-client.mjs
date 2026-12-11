@@ -5,8 +5,10 @@
 import { fileURLToPath } from "node:url";
 import { newDevice } from "./rehearsal/signing.mjs";
 import { normalisePairingCode } from "../src/auth/invite.ts";
-const [TIMEOUT_MS, READ_CAP] = [15000, 4096];
-const [ID, WORD, MEMBER] = [/^[0-9a-f]{32}$/, /^[a-z][a-z_]{0,63}$/, /^(pending|active|suspended)$/];
+import { ID_RE } from "../src/db/tenant.ts";
+const [TIMEOUT_MS, READ_CAP, MEMBER] = [15000, 4096, /^(pending|active|suspended)$/];
+const ORIGIN = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[1-9][0-9]{0,4})?$/;
+const ERRORS = new Set("bad_request auth_missing auth_stale auth_invalid auth_replayed guild_not_found guild_frozen guild_closed rate_limited pairing_invalid member_suspended device_key_reused body_too_large internal_error hub_not_configured".split(" "));
 const SECRETISH = /^-[\w-]*(code|token|key|secret|password|passwd|authori[sz]ation)[\w-]*(=|$)/i;
 const VARS = ["HUB_REHEARSAL_GUILD_A", "HUB_REHEARSAL_GUILD_B", "HUB_REHEARSAL_PAIRING_CODE_A", "HUB_REHEARSAL_PAIRING_CODE_B"];
 const USAGE = `usage: node scripts/rehearsal-client.mjs --base-url https://<hub-host> --phase pair
@@ -30,17 +32,18 @@ export function parseArgs(argv) {
     got.set(argv[i], argv[i + 1]);
   }
   const [raw, phase] = [got.get("--base-url") ?? "", got.get("--phase") ?? ""];
-  const u = URL.parse(raw);
-  if (!u || u.protocol !== "https:" || !u.hostname || u.username || u.password || u.pathname !== "/" || /[?#@\s\\]/.test(raw)) return { error: "--base-url must be one https origin (https://host or https://host:port)" };
-  return Object.hasOwn(PHASES, phase) ? { origin: u.origin, phase } : { error: `--phase must be one of: ${Object.keys(PHASES).join(", ")}` };
+  // Closed grammar (a lower-case DNS name, an optional port) and the raw string is its own parsed origin: no path, "/.", "/%2e", :443.
+  if (raw.length > 255 || !ORIGIN.test(raw) || URL.parse(raw)?.origin !== raw) return { error: "--base-url must be exactly https://host or https://host:port (lower case, no trailing /)" };
+  return Object.hasOwn(PHASES, phase) ? { origin: raw, phase } : { error: `--phase must be one of: ${Object.keys(PHASES).join(", ")}` };
 }
-/** Pure: the two guilds, or { error } naming variables only. @param {Record<string, string | undefined>} env @returns {{ guilds: Guild[] } | { error: string }} */
+/** Pure: the two guilds, or { error } naming variables only. Ids by the hub's ID_RE; a code as the pair route checks it (at most 32
+ * characters, then normalisePairingCode). @param {Record<string, string | undefined>} env @returns {{ guilds: Guild[] } | { error: string }} */
 export function parseEnv(env) {
-  // A code is checked as the pair route checks it (at most 32 characters, then normalisePairingCode), so a malformed one never reaches a request.
-  const ok = (/** @type {string} */ v, /** @type {number} */ i) => (i < 2 ? ID.test(v) : v.length <= 32 && normalisePairingCode(v) !== null);
+  const ok = (/** @type {string} */ v, /** @type {number} */ i) => (i < 2 ? ID_RE.test(v) : v.length <= 32 && normalisePairingCode(v) !== null);
   const bad = VARS.filter((v, i) => !ok(env[v] ?? "", i));
   if (bad.length > 0) return { error: `missing or malformed: ${bad.join(", ")} (guild ids: 32 lower-case hex; codes: the 12 characters shown)` };
   if (env["HUB_REHEARSAL_GUILD_A"] === env["HUB_REHEARSAL_GUILD_B"]) return { error: "HUB_REHEARSAL_GUILD_A and HUB_REHEARSAL_GUILD_B must differ" };
+  if (normalisePairingCode(env["HUB_REHEARSAL_PAIRING_CODE_A"] ?? "") === normalisePairingCode(env["HUB_REHEARSAL_PAIRING_CODE_B"] ?? "")) return { error: "HUB_REHEARSAL_PAIRING_CODE_A and HUB_REHEARSAL_PAIRING_CODE_B must differ" };
   return { guilds: ["A", "B"].map((label) => ({ label, guildId: env[`HUB_REHEARSAL_GUILD_${label}`] ?? "", code: env[`HUB_REHEARSAL_PAIRING_CODE_${label}`] ?? "" })) };
 }
 /** The body as text, or null past READ_CAP bytes. @param {Response} res */
@@ -54,12 +57,19 @@ async function readCapped(res) {
 }
 /** @param {string | null} t @returns {any} */
 const parseJson = (t) => { try { return JSON.parse(t ?? ""); } catch { return null; } };
-const pick = (/** @type {unknown} */ v, /** @type {RegExp} */ re) => (typeof v === "string" && re.test(v) ? v : null);
+const is = (/** @type {unknown} */ v, /** @type {RegExp} */ re) => typeof v === "string" && re.test(v);
+/** A plain object whose own keys are exactly `keys` (sorted, comma-joined). @param {any} v @param {string} keys @returns {boolean} */
+const exact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).sort().join() === keys;
+/** Each route's exact success reply (src/routes/pair.ts, src/routes/devices-me.ts). Any other status must be exactly
+ * { ok: false, error } with a listed code; anything else is unexpected_shape, never echoed. @type {Record<string, (j: any) => boolean>} */
+const SHAPES = {
+  pair: (j) => exact(j, "device_id,member_id,ok,status") && j.ok === true && is(j.device_id, ID_RE) && is(j.member_id, ID_RE) && is(j.status, MEMBER),
+  me: (j) => exact(j, "device,member,ok") && j.ok === true && exact(j.device, "status") && j.device.status === "active" && exact(j.member, "status") && is(j.member.status, MEMBER),
+};
 /**
  * @typedef {{ label: string, guildId: string, code: string }} Guild
  * @typedef {Awaited<ReturnType<typeof newDevice>>} Device
- * @typedef {{ http: number, deviceId: string | null, memberId: string | null, status: string | null, memberStatus: string | null, deviceStatus: string | null }} Reply
- * @typedef {{ guilds: Guild[], report: Record<string, string>[], send: (g: Guild, step: string, dev: Device, method: string, path: string, expect: number, body?: object) => Promise<Reply> }} Ctx
+ * @typedef {{ guilds: Guild[], report: Record<string, string>[], send: (g: Guild, step: string, dev: Device, method: string, path: string, expect: number, body?: object) => Promise<any> }} Ctx
  */
 /** @param {Ctx} ctx */
 async function pair(ctx) {
@@ -67,15 +77,13 @@ async function pair(ctx) {
   for (const g of ctx.guilds) {
     const dev = await newDevice(g.guildId);
     const r = await ctx.send(g, "pair", dev, "POST", "/v1/devices/pair", 201, { public_key: dev.publicKey, pairing_code: g.code });
-    if (r.memberId === null || r.status === null) throw new Refused(g.label, "pair", r.http, "unexpected_shape");
-    if (r.deviceId !== dev.deviceId) throw new Refused(g.label, "pair", r.http, "device_id_mismatch");
-    ctx.report.push({ guild: g.label, guild_id: g.guildId, device_id: dev.deviceId, member_id: r.memberId, pair: "created" });
+    if (r.device_id !== dev.deviceId) throw new Refused(g.label, "pair", 201, "device_id_mismatch");
+    ctx.report.push({ guild: g.label, guild_id: g.guildId, device_id: dev.deviceId, member_id: r.member_id, pair: "created" });
     devices.push(dev);
   }
   for (const [i, g] of ctx.guilds.entries()) {
     const r = await ctx.send(g, "me", /** @type {Device} */ (devices[i]), "GET", "/v1/devices/me", 200);
-    if (r.deviceStatus !== "active" || r.memberStatus === null) throw new Refused(g.label, "me", r.http, "unexpected_shape");
-    Object.assign(ctx.report[i] ?? {}, { device: "active", member: r.memberStatus });
+    Object.assign(ctx.report[i] ?? {}, { device: "active", member: r.member.status });
   }
 }
 /** @type {Readonly<Record<string, (ctx: Ctx) => Promise<void>>>} */
@@ -98,9 +106,8 @@ export async function main(argv, env, io) {
       text = await readCapped(res);
     } catch { throw new Refused(g.label, step, "network"); }
     const j = parseJson(text);
-    if (res.status !== expect || j?.ok !== true) throw new Refused(g.label, step, res.status, (res.status !== expect && pick(j?.error, WORD)) || "unexpected_shape");
-    // Each route's own shape only: pair answers a top-level status, devices/me a nested member.status; never one for the other.
-    return { http: res.status, deviceId: pick(j.device_id, ID), memberId: pick(j.member_id, ID), status: pick(j.status, MEMBER), memberStatus: pick(j.member?.status, MEMBER), deviceStatus: pick(j.device?.status, /^(active|revoked)$/) };
+    if (res.status === expect && SHAPES[step]?.(j)) return j;
+    throw new Refused(g.label, step, res.status, res.status !== expect && exact(j, "error,ok") && j.ok === false && ERRORS.has(j.error) ? j.error : "unexpected_shape");
   };
   const ctx = /** @type {Ctx} */ ({ guilds: vars.guilds, report: [], send });
   const refused = await PHASES[args.phase]?.(ctx).then(() => null, (e) => (e instanceof Refused ? e.info : { guild: "", step: args.phase, status: "client", error: "internal" }));

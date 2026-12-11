@@ -168,7 +168,7 @@ node scripts/rehearsal-client.mjs --base-url https://<hub-host> --phase pair
 unset HUB_REHEARSAL_PAIRING_CODE_A HUB_REHEARSAL_PAIRING_CODE_B
 ```
 
-It prints one JSON object. For each guild it gives the guild id, device id, member id, `created`, `active` and the member status. On a refusal it gives the step, the HTTP status and the hub's error code. It never prints a code, a key or a reply. Exit codes: `0` both paired and confirmed; `1` the hub refused or answered an unexpected shape; `2` network; `64` usage or environment (including a code or id given as an argument). It is unverified until the H-11 rehearsal. Synthetic members only (MODULE rule 18).
+`--base-url` is exactly `https://<hub-host>` or `https://<hub-host>:<port>`: a lower-case DNS name, no trailing `/`, path, query or user; anything else is exit `64`. It prints one JSON object. For each guild it gives the guild id, device id, member id, `created`, `active` and the member status. On a refusal it gives the step, the HTTP status and the hub's error code. It never prints a code, a key or a reply. Exit codes: `0` both paired and confirmed; `1` the hub refused or answered an unexpected shape; `2` network; `64` usage or environment (including a code or id given as an argument). It is unverified until the H-11 rehearsal. Synthetic members only (MODULE rule 18).
 
 ## 7. Budget watch
 
