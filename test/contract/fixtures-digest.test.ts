@@ -3,7 +3,7 @@
 import { appendFileSync, cpSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CONFIG_TREE, DIGESTS, TREE, TREES, checkDigests, listTree, renderDigests } from "../../scripts/fixtures-digest.mjs";
+import { CONFIG_TREE, DIGESTS, TREE, TREES, VERIFY_TREE, checkDigests, listTree, renderDigests } from "../../scripts/fixtures-digest.mjs";
 import { ROOT, runScript, tempDir } from "../helpers.ts";
 
 const REAL = join(ROOT, TREE);
@@ -66,10 +66,10 @@ const CONFIG_BAD: Mutation[] = [
 ];
 
 describe("fixtures-digest", () => {
-  it("publishes exactly two trees, the share tree first, and keeps TREE as the share tree", () => {
+  it("publishes exactly three trees, the share tree first, and keeps TREE as the share tree", () => {
     expect(TREE).toBe("formats/guildhub/v1");
     expect(CONFIG_TREE).toBe("formats/guildhub-config/v1");
-    expect(TREES).toEqual([TREE, CONFIG_TREE]);
+    expect(TREES).toEqual([TREE, CONFIG_TREE, VERIFY_TREE]);
     expect(Object.isFrozen(TREES)).toBe(true);
     // Siblings, not nested: neither tree's listing holds the other's files.
     expect(CONFIG_TREE.startsWith(`${TREE}/`)).toBe(false);

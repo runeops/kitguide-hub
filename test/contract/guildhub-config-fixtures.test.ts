@@ -93,7 +93,7 @@ function objectSchemas(s: unknown, out: Obj[] = []): Obj[] {
 describe("tree layout", () => {
   it("is its own sibling tree of formats/guildhub/v1, and both are published", () => {
     expect(CONFIG_TREE).toBe("formats/guildhub-config/v1");
-    expect(TREES).toEqual(["formats/guildhub/v1", "formats/guildhub-config/v1"]);
+    expect(TREES).toEqual(["formats/guildhub/v1", "formats/guildhub-config/v1", "formats/guildhub-verify/v1"]);
     expect(TREE).toBe("formats/guildhub/v1");
   });
 

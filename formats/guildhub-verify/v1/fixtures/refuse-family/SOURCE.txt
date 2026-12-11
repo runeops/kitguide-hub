@@ -1,0 +1,8 @@
+Byte-for-byte copies of two files already in this repo, plus one hand-made stub:
+  addon-checks.json    <- formats/guildhub/v1/fixtures/refuse-family/addon-checks.json  (an exchange-family document;
+                          itself a byte copy of a kitguide-data example, see that folder's SOURCE.txt): wrong_family
+  guildhub-config.json <- formats/guildhub-config/v1/fixtures/valid/config.json  (a guildhub-config payload): unknown_format
+  guildhub-share.json     hand-made one-line stub, {"format": "guildhub-share", "schema_version": 1}: unknown_format
+Never edit these files. test/contract/guildhub-verify.test.ts checks the copies still equal their sources.
+Each is refused by validateClaim and validateDecide with its code at the pointer /format, except that addon-checks.json
+(1298 bytes) is over decide's 1024-byte cap, so validateDecide answers too_large first; EXPECTED.json feeds it to the claim reader only.

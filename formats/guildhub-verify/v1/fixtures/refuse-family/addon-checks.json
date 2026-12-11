@@ -1,0 +1,46 @@
+{
+  "format": "addon-checks",
+  "schema_version": 1,
+  "generated_by": "waypoint",
+  "generated_at": "2026-11-23T15:40:00Z",
+  "checks": [
+    {
+      "id": "dbm.raids_vanilla_present",
+      "kind": "presence",
+      "addon": {
+        "url": "https://www.curseforge.com/wow/addons/dbm-vanilla",
+        "name": "DBM Forever and Vanilla",
+        "folders": [
+          "DBM-Raids-Vanilla"
+        ]
+      },
+      "character": "*",
+      "feature": "raid_timers",
+      "expect": "installed",
+      "observed": "missing",
+      "evidence": "not in the 2026-11-23 09:19 CT Addonwell collection",
+      "status": "fail",
+      "why": "The December 9 raids need DBM-Raids-Vanilla.",
+      "deadline": "2026-12-09"
+    },
+    {
+      "id": "sonah.buff_reminders_off",
+      "kind": "setting",
+      "addon": {
+        "url": "https://www.curseforge.com/wow/addons/sonah-forever",
+        "name": "Sonah Forever",
+        "folders": [
+          "Sonah"
+        ]
+      },
+      "character": "*",
+      "feature": "buff_reminders",
+      "expect": "off",
+      "observed": "unknown",
+      "evidence": "sv:Sonah.profile.showBuffReminder (key unverified)",
+      "status": "manual",
+      "why": "EllesmereUI AuraBuff Reminders owns buffs, food, imbues and shields.",
+      "deadline": null
+    }
+  ]
+}

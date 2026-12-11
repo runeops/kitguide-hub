@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Published formats tree digests (H-02; H-08-docs adds the second tree). Each tree in TREES
-// (formats/guildhub/v1 and formats/guildhub-config/v1) has its own DIGESTS.txt holding one sha256sum-format line,
+// (formats/guildhub/v1, formats/guildhub-config/v1 and formats/guildhub-verify/v1) has its own DIGESTS.txt holding one sha256sum-format line,
 // "<64 lowercase hex>  <path relative to that tree>", for every file in the tree except itself, sorted by path.
 // Any added, removed or changed file in any tree without its DIGESTS.txt update fails the check.
 //   node scripts/fixtures-digest.mjs [root]          rewrite every tree's DIGESTS.txt
@@ -14,8 +14,10 @@ import { fileURLToPath } from "node:url";
 export const TREE = "formats/guildhub/v1";
 /** The signed narrowing-config tree (guildhub-config v1, H-08-docs). */
 export const CONFIG_TREE = "formats/guildhub-config/v1";
+/** The character-verify tree (guildhub-verify v1, hub-v-format-verify). */
+export const VERIFY_TREE = "formats/guildhub-verify/v1";
 /** Every published formats tree, in the order the CLI checks and writes them. */
-export const TREES = Object.freeze([TREE, CONFIG_TREE]);
+export const TREES = Object.freeze([TREE, CONFIG_TREE, VERIFY_TREE]);
 export const DIGESTS = "DIGESTS.txt";
 const LINE = /^([0-9a-f]{64}) {2}([A-Za-z0-9._/-]{1,200})$/;
 

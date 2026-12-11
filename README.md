@@ -70,10 +70,10 @@ npm run check-bindings      # wrangler.jsonc: D1 members + forget_log only, no i
 npm run check-kitguide-pin  # docs/KITGUIDE.md matches docs/KITGUIDE.pin
 npm run check-tokens        # web/tokens.css matches web/TOKENS.sha256
 npm run check-schema        # formats/guildhub/v1/envelope.schema.json is what catalog.json generates
-npm run check-digests       # formats/guildhub/v1/DIGESTS.txt and formats/guildhub-config/v1/DIGESTS.txt each match every file in their tree
+npm run check-digests       # formats/guildhub/v1, formats/guildhub-config/v1 and formats/guildhub-verify/v1: each DIGESTS.txt matches every file in its tree
 npm run check-forget-manifest  # every member-D1 table and Discord column is in src/forget/manifest.ts (local D1)
 npm run check-bundle-deps   # the Worker's import graph is relative-only; no runtime dependencies (miniflare stays test-only)
 npm run apply-migrations    # apply migrations/ to fresh in-memory local D1s (miniflare)
 ```
 
-After editing `formats/guildhub/v1/` (catalog, fixtures or README), run `npm run gen-schema` and then `npm run gen-digests`. After editing `formats/guildhub-config/v1/` (schemas, fixtures or README), run `npm run gen-digests` only: that tree's schemas are hand-written, never generated. `npm run gen-digests` rewrites the DIGESTS.txt of both trees, formats/guildhub/v1 and formats/guildhub-config/v1.
+After editing `formats/guildhub/v1/` (catalog, fixtures or README), run `npm run gen-schema` and then `npm run gen-digests`. After editing `formats/guildhub-config/v1/` or `formats/guildhub-verify/v1/` (schemas, fixtures or README), run `npm run gen-digests` only: those trees' schemas are hand-written, never generated. `npm run gen-digests` rewrites the DIGESTS.txt of all three trees, formats/guildhub/v1, formats/guildhub-config/v1 and formats/guildhub-verify/v1.

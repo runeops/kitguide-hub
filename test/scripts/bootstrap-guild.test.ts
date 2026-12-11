@@ -384,7 +384,7 @@ describe("scripts/bootstrap-guild.mjs: refusals, usage, never creates a D1, priv
     const [resync = -1, persisted = -1] = [/^- 2026-12-10 \(hub-h-kitguide-resync; docs only\): /, /^- 2026-12-\d\d \(hub-h-bootstrap-persisted\): .*`scripts\/bootstrap-guild\.mjs`/].map((re) => lines.findIndex((l) => re.test(l)));
     expect([resync >= 0, resync < persisted, persisted < lines.length - 1]).toEqual([true, true, true]);
     expect(lines.filter((l) => l.includes("(hub-h-bootstrap-persisted)"))).toHaveLength(1);
-    expect([lines.at(-2), lines.filter((l) => l.includes("(hub-h-bootstrap-persisted-emit)")).length]).toEqual([expect.stringMatching(/^- 2026-12-11 \(hub-h-bootstrap-persisted-emit\): `scripts\/bootstrap-guild\.mjs --emit-sql <file>`.*Unverified live until H-11.*No rule changed\.$/), 1]);
+    expect([lines.findIndex((l) => l.includes("(hub-h-bootstrap-persisted-emit)")) < lines.length - 1, lines.filter((l) => l.includes("(hub-h-bootstrap-persisted-emit)"))]).toEqual([true, [expect.stringMatching(/^- 2026-12-11 \(hub-h-bootstrap-persisted-emit\): `scripts\/bootstrap-guild\.mjs --emit-sql <file>`.*Unverified live until H-11.*No rule changed\.$/)]]);
   });
 });
 
