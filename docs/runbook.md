@@ -92,6 +92,23 @@ npx wrangler@4.171.1 d1 migrations list forget_log --remote --config wrangler.de
    - `curl -si https://<hub-host>/consent/` and `curl -si https://<hub-host>/tokens.css` answer 200 with the CSP (`default-src 'self'`) and `X-Content-Type-Options: nosniff` headers.
    - `curl -si https://<hub-host>/v1/me` (no signature) answers 401.
    - No real member and no real data before G0 (MODULE rule 18); synthetic only.
+
+### First guild and owner (the operator)
+
+`scripts/bootstrap-guild.mjs` creates the first guild and its owner in a local members D1 that miniflare persists under `<persist-root>`, already migrated. It is not a route, applies no migration and never creates one: a root without the members D1 is refused and left as it was. It writes only that local D1, in one batch: the guild (active), the owner (role owner, status active, the keyed login hash only, no raw Discord ID) and two audit rows. At most 2 guilds: a second, for the H-11 rehearsal, only with `--allow-additional-guild`.
+
+`HUB_LOOKUP_KEY` must be set in the environment. Set the owner's Discord ID without it reaching the shell history (never type the ID on a command line), then run:
+
+```sh
+read -rs HUB_BOOTSTRAP_OWNER_DISCORD_ID
+export HUB_BOOTSTRAP_OWNER_DISCORD_ID
+node scripts/bootstrap-guild.mjs --persist-root <persist-root> [--label <label>] [--allow-additional-guild]
+```
+
+It prints one JSON object: `mode`, `created`, `guildId` (the hub guild id), `ownerMemberId`, `guildStatus`, `guilds`; never the label, a key, a hash or the Discord ID. Exit codes: `0` created or unchanged (a re-run writes nothing); `2` refused because of existing guilds, another owner, or a forgotten owner for this label (stop and ask); `64` usage (including a Discord ID given as an argument); `1` any other refusal (key or ID missing or malformed, no members D1, not migrated, the write failed). A refusal writes nothing.
+
+The owner then signs in through the normal login (login start for `guildId`, then the callback), gets a pairing code and uses it to pair a device in the App. Synthetic IDs or the operator's own test account only until G0 and the three volunteers (MODULE rule 18).
+
 4. Only when every check passes, redeploy with uploads on:
 
    ```sh
