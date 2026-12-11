@@ -17,7 +17,8 @@
 // H-09: GET and HEAD /consent/, /oauth-callback/ and /tokens.css serve the static pages and tokens (src/web.ts), like
 // /health reading no env, secret or clock, before any /v1 lookup. GET /v1/oauth/callback answers JSON, or for a GET
 // whose Accept prefers text/html the server-rendered page, errors included (src/callback-page.ts; Kitguide Lead ruling
-// 2026-12-08 14:24 (Q3a)); every other response stays JSON.
+// 2026-12-08 14:24 (Q3a)); every other response stays JSON. hub-h-browser-begin: the GET begin routes' errors take the
+// same choice; their success is a bodyless 302 (src/routes/begin.ts).
 import { handleInteraction } from "../discord/index.ts";
 import { parseKitBinding } from "../discord/kit/kit.ts";
 import { discordVerifier, type SignatureVerifier } from "../discord/verify.ts";
@@ -30,6 +31,7 @@ import type { Env, WorkerEnv } from "./env.ts";
 import { error, failClosed, failure, json } from "./http.ts";
 import { callbackErrorPage, prefersHtml } from "./callback-page.ts";
 import { approveMember, createInvite, freezeGuild, unfreezeGuild } from "./routes/admin.ts";
+import { beginEnroll, beginLogin } from "./routes/begin.ts";
 import { grantConsent, revokeConsent } from "./routes/consent.ts";
 import type { HubDeps, HubRoute } from "./routes/deps.ts";
 import { startEnroll, startLogin } from "./routes/enroll.ts";
@@ -96,6 +98,12 @@ export const START_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>>
   "/v1/login/start": ["POST", startLogin],
 };
 
+/** hub-h-browser-begin: the browser entry to the starts, a 302 to Discord (src/routes/begin.ts); same functions, no new write. An error answers the callback's fixed-message page for Accept text/html, else JSON. */
+export const BEGIN_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
+  "/v1/enroll/begin": ["GET", beginEnroll],
+  "/v1/login/begin": ["GET", beginLogin],
+};
+
 /**
  * The OAuth callback (H-04d): one state take (the W1 exception before the Discord call) and one write batch guarded
  * by member migration 0005's triggers (test/integration/oauth-callback.test.ts). Every response on this path, success
@@ -128,7 +136,7 @@ export const SIGNED_READ_ROUTES: Readonly<Record<string, readonly [string, HubRo
   "/v1/guild/addons": ["GET", readGuildAddons],
 };
 
-const ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = { ...SIGNED_ROUTES, ...START_ROUTES, ...CALLBACK_ROUTES, ...PAIR_ROUTES, ...SIGNED_READ_ROUTES };
+const ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = { ...SIGNED_ROUTES, ...START_ROUTES, ...BEGIN_ROUTES, ...CALLBACK_ROUTES, ...PAIR_ROUTES, ...SIGNED_READ_ROUTES };
 
 async function runHubRoute(request: Request, route: HubRoute, deps: Deps, fail: (e: unknown) => Response = failClosed): Promise<Response> {
   try {
@@ -165,7 +173,7 @@ export async function handle(request: Request, deps: Deps = {}): Promise<Respons
   if (route) {
     const [method, handler] = route;
     const isCallback = Object.hasOwn(CALLBACK_ROUTES, pathname);
-    const fail = isCallback && request.method === "GET" && prefersHtml(request) ? errorPage : failClosed;
+    const fail = (isCallback || Object.hasOwn(BEGIN_ROUTES, pathname)) && request.method === "GET" && prefersHtml(request) ? errorPage : failClosed;
     const res = request.method !== method ? error(405, "method not allowed", { Allow: method }) : await runHubRoute(request, handler, deps, fail);
     if (isCallback) res.headers.set("Set-Cookie", CLEAR_STATE_COOKIE);
     return res;

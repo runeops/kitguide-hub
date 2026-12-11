@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { purgeCalls, PURGE_STATEMENTS } from "../../src/forget/purge.ts";
-import { CALLBACK_ROUTES, PAIR_ROUTES, SIGNED_READ_ROUTES, SIGNED_ROUTES, START_ROUTES } from "../../src/index.ts";
+import { BEGIN_ROUTES, CALLBACK_ROUTES, PAIR_ROUTES, SIGNED_READ_ROUTES, SIGNED_ROUTES, START_ROUTES } from "../../src/index.ts";
 import { STATIC_ASSETS } from "../../src/web.ts";
 import { ROOT } from "../helpers.ts";
 
@@ -88,6 +88,8 @@ const PRICE: Readonly<Record<string, readonly string[]>> = {
   "POST /v1/admin/unfreeze": [UNTHROTTLED, "signed_writes/unfreeze/request"],
   "POST /v1/enroll/start": [ADMITTED, "oauth_starts/enroll_start/request", ATTACK],
   "POST /v1/login/start": [ADMITTED, "oauth_starts/login_start/request", ATTACK],
+  "GET /v1/enroll/begin": [ADMITTED, "oauth_starts/enroll_start/request", ATTACK],
+  "GET /v1/login/begin": [ADMITTED, "oauth_starts/login_start/request", ATTACK],
   "GET /v1/oauth/callback": ["throttled: login day", LOGIN_CALLBACK, "oauth_callbacks/enroll_linked_roles/request"],
   "POST /v1/devices/pair": [ADMITTED, "device_pairs/replace_device/request", ATTACK],
   "GET /v1/devices/me": ["reads only", "device_me/active"],
@@ -124,7 +126,7 @@ describe("budget guard (Free tier: D1 Free and Workers Free only)", () => {
   });
 
   it("no mounted route without a price: the PRICE map is exactly the mounted routes, and every cited path resolves", () => {
-    const tables = [SIGNED_ROUTES, START_ROUTES, CALLBACK_ROUTES, PAIR_ROUTES, SIGNED_READ_ROUTES];
+    const tables = [SIGNED_ROUTES, START_ROUTES, BEGIN_ROUTES, CALLBACK_ROUTES, PAIR_ROUTES, SIGNED_READ_ROUTES];
     const mounted = [...tables.flatMap((t) => Object.entries(t).map(([p, [m]]) => `${m} ${p}`)), "GET /health", "POST /discord/interactions", ...Object.keys(STATIC_ASSETS).map((p) => `GET ${p}`)];
     expect(Object.keys(PRICE).sort()).toEqual(mounted.sort());
     for (const [route, [how, ...paths]] of Object.entries(PRICE)) {

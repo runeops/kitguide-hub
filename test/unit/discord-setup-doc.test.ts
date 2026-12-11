@@ -29,7 +29,7 @@ describe("docs/runbook.md section 13: Discord application setup (the operator)",
     expect([eight.includes("/kit"), eight.includes("not enrolled"), eight.includes("shares")]).toEqual([true, true, true]);
   });
   it("is honest that the local bootstrap does not create the deployed guild: step 1 says so; step 8's enrolled check is blocked until persisted-emit lands; the not-enrolled check stays live", () => { const [one, four, [live = "", blocked = ""]] = [sec.slice(step(1), step(2)), sec.slice(step(4), step(5)), sec.slice(step(8)).split("blocked until persisted-emit lands")];
-    expect([one.includes("the local bootstrap does not create the guild in the deployed hub"), /guild exists|guildId` \(section 6\)\.\n/.test(one), four.includes("not yet in the deployed hub"), live.includes("not enrolled gets the one not-available reply"), live.includes("their own data"), blocked.includes("an enrolled caller who shares gets the reply with their own data"), module.at(-2)?.includes("enrolled-caller check is blocked until persisted-emit lands")]).toEqual([true, false, true, true, false, true, true]);
+    expect([one.includes("the local bootstrap does not create the guild in the deployed hub"), /guild exists|guildId` \(section 6\)\.\n/.test(one), four.includes("not yet in the deployed hub"), live.includes("not enrolled gets the one not-available reply"), live.includes("their own data"), blocked.includes("an enrolled caller who shares gets the reply with their own data"), module.find((l) => l.includes("(hub-h-discord-setup-runbook;"))?.includes("enrolled-caller check is blocked until persisted-emit lands")]).toEqual([true, false, true, true, false, true, true]);
   });
   it("holds no value: no 17+ digit run, no 32+ hex run, only the <hub-host> and <NAME> placeholders, no 'hidden' claim, nothing the secret scan matches", () => {
     expect([sec.match(/\d{17,}/g), sec.match(/[0-9a-f]{32,}/gi), [...new Set(sec.match(/<[^>\s]+>/g))].sort(), /hidden/i.test(sec), scanText(sec, "docs/runbook.md")]).toEqual([null, null, ["<NAME>", "<hub-host>"], false, []]);
@@ -37,8 +37,8 @@ describe("docs/runbook.md section 13: Discord application setup (the operator)",
   it("the stale pointers are gone: section 5 points to section 13; the last section no longer lists the Discord application", () => {
     expect([doc.includes("which is not in this runbook (section 13)"), doc.includes("The Discord application and its secrets."), doc.includes("belong to the Discord application; its setup is section 13.")]).toEqual([false, false, true]);
   });
-  it("docs/MODULE.md gains exactly one Changes line, directly above the restore-replay entry, which stays last, after the kit-register line", () => {
+  it("docs/MODULE.md gains exactly one Changes line, above the restore-replay entry, which stays last, after the kit-register line", () => {
     const mine = module.flatMap((l, i) => (/^- 2026-12-\d\d \(hub-h-discord-setup-runbook; docs only\): .*section 13/.test(l) ? [i] : []));
-    expect([mine, module.findIndex((l) => l.includes("(hub-h-kit-register-script)")) < (mine[0] ?? -1), /^- 2026-12-09 \(hub-h-restore-replay-entry\): /.test(module.at(-1) ?? "")]).toEqual([[module.length - 2], true, true]);
+    expect([mine.length, module.findIndex((l) => l.includes("(hub-h-kit-register-script)")) < (mine[0] ?? -1), (mine[0] ?? Infinity) < module.length - 1, /^- 2026-12-09 \(hub-h-restore-replay-entry\): /.test(module.at(-1) ?? "")]).toEqual([1, true, true, true]);
   });
 });
