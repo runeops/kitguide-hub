@@ -4,8 +4,9 @@
 // in-memory key per guild, both paired first (codes live 10 minutes), then GET /v1/devices/me each; no retry, no file.
 import { fileURLToPath } from "node:url";
 import { newDevice } from "./rehearsal/signing.mjs";
+import { normalisePairingCode } from "../src/auth/invite.ts";
 const [TIMEOUT_MS, READ_CAP] = [15000, 4096];
-const [ID, CODE, WORD, MEMBER] = [/^[0-9a-f]{32}$/, /^[0-9A-Za-z][0-9A-Za-z -]{0,31}$/, /^[a-z][a-z_]{0,63}$/, /^(pending|active|suspended)$/];
+const [ID, WORD, MEMBER] = [/^[0-9a-f]{32}$/, /^[a-z][a-z_]{0,63}$/, /^(pending|active|suspended)$/];
 const SECRETISH = /^-[\w-]*(code|token|key|secret|password|passwd|authori[sz]ation)[\w-]*(=|$)/i;
 const VARS = ["HUB_REHEARSAL_GUILD_A", "HUB_REHEARSAL_GUILD_B", "HUB_REHEARSAL_PAIRING_CODE_A", "HUB_REHEARSAL_PAIRING_CODE_B"];
 const USAGE = `usage: node scripts/rehearsal-client.mjs --base-url https://<hub-host> --phase pair
@@ -35,8 +36,10 @@ export function parseArgs(argv) {
 }
 /** Pure: the two guilds, or { error } naming variables only. @param {Record<string, string | undefined>} env @returns {{ guilds: Guild[] } | { error: string }} */
 export function parseEnv(env) {
-  const bad = VARS.filter((v, i) => !(i < 2 ? ID : CODE).test(env[v] ?? ""));
-  if (bad.length > 0) return { error: `missing or malformed: ${bad.join(", ")} (guild ids: 32 lower-case hex; codes as shown)` };
+  // A code is checked as the pair route checks it (at most 32 characters, then normalisePairingCode), so a malformed one never reaches a request.
+  const ok = (/** @type {string} */ v, /** @type {number} */ i) => (i < 2 ? ID.test(v) : v.length <= 32 && normalisePairingCode(v) !== null);
+  const bad = VARS.filter((v, i) => !ok(env[v] ?? "", i));
+  if (bad.length > 0) return { error: `missing or malformed: ${bad.join(", ")} (guild ids: 32 lower-case hex; codes: the 12 characters shown)` };
   if (env["HUB_REHEARSAL_GUILD_A"] === env["HUB_REHEARSAL_GUILD_B"]) return { error: "HUB_REHEARSAL_GUILD_A and HUB_REHEARSAL_GUILD_B must differ" };
   return { guilds: ["A", "B"].map((label) => ({ label, guildId: env[`HUB_REHEARSAL_GUILD_${label}`] ?? "", code: env[`HUB_REHEARSAL_PAIRING_CODE_${label}`] ?? "" })) };
 }

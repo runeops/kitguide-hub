@@ -185,6 +185,21 @@ describe("E: usage and environment refused first (exit 64, no request, no value 
     const r = await run(ARGS, { ...env(g1, g2), ...over });
     expect([r.code, r.out, sent.length, r.err.join("").includes(name)]).toEqual([EXIT.usage, [], 0, true]);
   });
+  // R-S1: a code is valid only if the pair route's own normalisePairingCode accepts it (after its 32-character cap); else exit 64, no fetch.
+  it.each<[string, string]>([
+    ["one character", "X"], ["11 characters", g1.code.replace(/-/g, "").slice(1)], ["13 characters", `${g1.code}7`], ["a letter outside Crockford", `I${g1.code.slice(1)}`],
+    ["U outside Crockford", `${g1.code.slice(0, -1)}U`], ["valid once normalised, but over 32 characters", `${g1.code}${"-".repeat(19)}`],
+  ])("a malformed pairing code (%s) is exit 64 and calls no fetch", async (_, code) => {
+    let calls = 0;
+    needles.push(g1.code, g2.code, code);
+    const r = await run(ARGS, { ...env(g1, g2), HUB_REHEARSAL_PAIRING_CODE_A: code }, async () => (calls++, Promise.reject(new Error("unused"))));
+    expect([r.code, r.out, calls, r.err.join("").includes("HUB_REHEARSAL_PAIRING_CODE_A")]).toEqual([EXIT.usage, [], 0, true]);
+  });
+  it("a code as typed (lower case, spaces) is accepted, as the pair route normalises it", async () => {
+    const [a, b] = await two();
+    const r = await run(ARGS, env({ ...a, code: a.code.toLowerCase().replace(/-/g, " ") }, b), toHub());
+    expect([r.code, json(r).ok]).toEqual([EXIT.ok, true]);
+  });
 });
 describe("G to J: memory only, never live, one phase, docs pinned by order and presence", () => {
   const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
@@ -192,7 +207,7 @@ describe("G to J: memory only, never live, one phase, docs pinned by order and p
     const text = ["scripts/rehearsal-client.mjs", "scripts/rehearsal/signing.mjs"].map(read).join("\n");
     expect(text.match(/\b(writeFile|appendFile|createWriteStream|open|mkdir|mkdtemp|rename|copyFile|cp|unlink|rm|rmdir|symlink|truncate|spawn|exec|execFile|fork|homedir)(Sync)?\s*\(/g)).toBeNull();
     expect(text.match(/node:(fs|child_process|http|https|net|tls|dgram|os)\b|(stringify|keys|values|entries)\((process\.)?env\)|\.\.\.(process\.)?env\b|import\(/g)).toBeNull();
-    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "../../src/auth/device-key.ts"']);
+    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "../src/auth/invite.ts"', 'from "../../src/auth/device-key.ts"']);
   });
   it("H and G: the spawned CLI (usage errors only, a no-network preload, no hub variables) exits 64 and leaves its working directory empty", async () => {
     const [cwd, code] = [tempDir(), newPairingCode()];
