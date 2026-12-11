@@ -124,6 +124,23 @@ The owner then signs in through the normal login (login start for `guildId`, the
 
 Every later deploy restates the var (`--var HUB_UPLOAD_FREEZE:off`, or `:on` to stay frozen). Wrangler deletes vars the deploy does not give (unless `--keep-vars`), so a deploy that omits it leaves the var unset and uploads frozen (fail closed, MODULE rule 19). Secrets are never deleted by a deploy.
 
+### Register `/kit` (operator)
+
+`scripts/register-kit-command.mjs` registers `discord/kit/command.json` with Discord for one guild. Only the operator runs it; CI and the tests never call Discord, and it is not a route. Run it only after the Discord application, the Worker's secrets and the interactions endpoint are set up (the application setup checklist, a later section). It refuses unless `docs/privacy-note.md` and `web/consent/index.html` both name `/kit` (the 2026-12-06 gate) and `command.json` keeps its pinned shape.
+
+Set `DISCORD_APPLICATION_ID` (the same value as `DISCORD_CLIENT_ID`) and `DISCORD_BOT_TOKEN` (the bot token; not a Worker secret) so they stay out of the shell history; never paste them anywhere or give them as arguments. A dry run first, then `--send`:
+
+```sh
+read -rs DISCORD_APPLICATION_ID
+read -rs DISCORD_BOT_TOKEN
+export DISCORD_APPLICATION_ID DISCORD_BOT_TOKEN
+node scripts/register-kit-command.mjs --discord-guild <guild-id>
+node scripts/register-kit-command.mjs --discord-guild <guild-id> --send
+unset DISCORD_BOT_TOKEN
+```
+
+The dry run (the default) checks everything, makes no network call and prints the method, host, scope, command name and the sha256 of the request body. `--send` makes one request, Discord's bulk overwrite (`PUT`) for that guild: it replaces this application's commands there with the file's list, and only `/kit` exists, so a re-run changes nothing. It prints only the status and `kit`, never an id, the token or Discord's reply. Exit codes: `0` dry run printed or registered; `1` refused (environment, gate, command file); `2` Discord or the network refused (the status, or `network`); `64` usage (including any token-like argument or a host flag). It has never been run against live Discord: unverified, an H-11 line item. Synthetic or the operator's own test account only until G0 and the three volunteers (MODULE rule 18).
+
 ## 7. Budget watch
 
 - Free limits: 5,000,000 rows read and 100,000 rows written per day (D1), 100,000 requests per day (Workers); they reset at 00:00 UTC. Sources, assumptions and results: `docs/budget.md`.

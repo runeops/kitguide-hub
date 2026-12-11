@@ -69,7 +69,7 @@ Because the reply is the same, it cannot be used to tell whether someone is enro
 
 ## Command definition
 
-`discord/kit/command.json` is the static definition: name `kit`, type 1 (chat input), a description, no options, `contexts: [0]` (guild only), `integration_types: [0]`. It has no id. Nothing in this repo registers it.
+`discord/kit/command.json` is the static definition: name `kit`, type 1 (chat input), a description, no options, `contexts: [0]` (guild only), `integration_types: [0]`. It has no id. Only the operator registers it, for one guild, with `scripts/register-kit-command.mjs` (a dry run by default; `docs/runbook.md` section 6); that has never been run against live Discord: unverified until H-11.
 
 ## Out of scope (H-12)
 
@@ -77,7 +77,7 @@ The following are not part of H-12:
 
 * the board, linked roles, DMs and any other command;
 * multi-guild binding, a route to set the binding, and any migration or new query;
-* command registration, any real Discord call, and the Nathan-run application setup;
+* any real Discord call and the operator's application setup (the operator-run registration script came later and is unverified until H-11);
 * throttling this route (H-10);
 * the D-022 core-revision next-step text: done in F1 (the core line above); the App's paired Today card is the App's slice;
 * D-027;
