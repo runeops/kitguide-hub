@@ -15,6 +15,8 @@ import { fakeSnowflake } from "../fake-discord.ts";
 import { newId } from "../helpers-d1.ts";
 import { callbackRequest, createInvite, findLeaks, HOST, openHub, seedGuild, startFlow, type Hub } from "../helpers-hub.ts";
 import { randomAlnum, ROOT, tempDir } from "../helpers.ts";
+import fixture from "../../formats/guildhub/v1/fixtures/valid/share.json" with { type: "json" };
+import { CATALOG } from "../../src/validate/catalog.ts";
 
 const NO_NET = "data:text/javascript,globalThis.fetch=()=>{throw new Error('no network in tests')}";
 const [PAIR, ME, TS] = ["/v1/devices/pair", "/v1/devices/me", "Kitguide-Timestamp"];
@@ -195,7 +197,7 @@ describe("D and F: network, odd replies and sentinels: nothing from a reply is e
 describe("E: usage and environment refused first (exit 64, no request, no value echoed)", () => {
   const C = newPairingCode();
   it.each<string[]>([
-    [], ["--phase", "pair"], ["--base-url", HOST], ["--base-url", HOST, "--phase"], ["--base-url", HOST, "--phase", "share"], [`--base-url=${HOST}`, "--phase", "pair"],
+    [], ["--phase", "pair"], ["--base-url", HOST], ["--base-url", HOST, "--phase"], ["--base-url", HOST, "--phase", "nope"], [`--base-url=${HOST}`, "--phase", "pair"],
     base("http://hub.invalid"), base("ftp://hub.invalid"), base(`https://${randomAlnum(8)}@hub.invalid`), base(`https://u:${randomAlnum(8)}@hub.invalid`), base("https://hub.invalid/v1"),
     base("https://hub.invalid/?"), base("https://hub.invalid?x=1"), base("https://hub.invalid#"), base("https://hub.invalid/#f"), base(C), base("https://:443"),
     [...ARGS, "--phase", "pair"], [...ARGS, "--verbose"], [...ARGS, `--code=${C}`], [...ARGS, "--code", C], [...ARGS, "--pairing-code", C], [...ARGS, C], [...ARGS, newId()],
@@ -241,10 +243,10 @@ describe("E: usage and environment refused first (exit 64, no request, no value 
 describe("G to J: memory only, never live, one phase, docs pinned by order and presence", () => {
   const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
   it("G: neither source writes, opens, spawns or opens a socket, dumps the environment or imports more than the pinned modules", () => {
-    const text = ["scripts/rehearsal-client.mjs", "scripts/rehearsal/signing.mjs"].map(read).join("\n");
+    const text = ["scripts/rehearsal-client.mjs", "scripts/rehearsal/signing.mjs", "scripts/rehearsal/share.mjs"].map(read).join("\n");
     expect(text.match(/\b(writeFile|appendFile|createWriteStream|open|mkdir|mkdtemp|rename|copyFile|cp|unlink|rm|rmdir|symlink|truncate|spawn|exec|execFile|fork|homedir)(Sync)?\s*\(/g)).toBeNull();
     expect(text.match(/node:(fs|child_process|http|https|net|tls|dgram|os)\b|(stringify|keys|values|entries)\((process\.)?env\)|\.\.\.(process\.)?env\b|import\(/g)).toBeNull();
-    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "../src/auth/invite.ts"', 'from "../src/db/tenant.ts"', 'from "../../src/auth/device-key.ts"']);
+    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "./rehearsal/share.mjs"', 'from "../src/auth/invite.ts"', 'from "../src/db/tenant.ts"', 'from "../../src/auth/device-key.ts"', 'from "../../formats/guildhub/v1/fixtures/valid/share.json"', 'from "../../src/validate/catalog.ts"']);
   });
   it("H and G: the spawned CLI (usage errors only, a no-network preload, no hub variables) exits 64 and leaves its working directory empty", async () => {
     const [cwd, code] = [tempDir(), newPairingCode()];
@@ -259,7 +261,7 @@ describe("G to J: memory only, never live, one phase, docs pinned by order and p
     }
     expect(readdirSync(cwd)).toEqual([]);
   });
-  it("I: PHASES is a table with exactly the one phase pair", () => expect(Object.keys(PHASES)).toEqual(["pair"]));
+  it("I: PHASES is a table with exactly the phases pair and share", () => expect(Object.keys(PHASES)).toEqual(["pair", "share"]));
   it("J: the runbook subsection ends section 6, after Register /kit, names the script, variables and exits, and runs no wrangler", () => {
     const doc = read("docs/runbook.md");
     const six = doc.slice(doc.indexOf("## 6. First deploy, frozen"), doc.indexOf("## 7."));
@@ -275,5 +277,180 @@ describe("G to J: memory only, never live, one phase, docs pinned by order and p
     const prev = lines.findIndex((l) => l.includes("(hub-v-format-verify)"));
     const last = lines.findIndex((l) => /^- 2026-12-09 \(hub-h-restore-replay-entry\): /.test(l));
     expect([mine.length, prev < (mine[0] ?? -1), (mine[0] ?? 1e9) < last, last === lines.length - 1, lines[mine[0] ?? 0]?.includes("No rule changed.")]).toEqual([1, true, true, true, true]);
+  });
+});
+
+// ---- S5: phase share (scripts/rehearsal/share.mjs): pair, then per guild grant, upload the synthetic fixture, GET /v1/me, the matrix ----
+const SHARE = ["--base-url", HOST, "--phase", "share"];
+const [GRANT, UPLOAD, MINE, MATRIX, KIND, U] = ["/v1/consent/grant", "/v1/upload", "/v1/me", "/v1/guild/addons", "addons.inventory", "unexpected_shape"];
+const STEPS: Record<string, [string, number]> = { [GRANT]: ["grant", 0], [UPLOAD]: ["upload", 1], [MINE]: ["mine", 2], [MATRIX]: ["matrix", 3] };
+const [CV, SV, T] = [CATALOG.catalog_version, CATALOG.sections.find((s) => s.consent_group === KIND)?.section_version ?? 0, Date.UTC(2027, 0, 1)];
+const stamp = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+const ENTRIES = fixture.sections[0]?.entries ?? [];
+const [KEYS, WORDS] = [["guild", "guild_id", "device_id", "member_id", "pair", "device", "member", "consent", "upload", "mine", "matrix"], { consent: "granted", upload: "stored", mine: "ok", matrix: "self_listed" }];
+/** A guild whose invite-enrolled member the test approves in D1 (as an owner who logged in is active), with its pairing code; `again` logs that member in again for a fresh code. */
+async function activeWithCode() {
+  const [g, user] = [await seedGuild(hub), fakeSnowflake()];
+  const login = async (inviteCode?: string) => {
+    const s = await startFlow(hub, g.guildId, inviteCode === undefined ? {} : { inviteCode });
+    const cb = await hub.call(callbackRequest({ code: hub.idp.consent(user, "identify").code, state: s.state }, s.cookie));
+    const code = String(((await cb.json()) as Record<string, unknown>)["pairing_code"]);
+    return (needles.push(code), code);
+  };
+  const code = await login((await createInvite(hub, g)).code);
+  await hub.raw("UPDATE member SET status = 'active' WHERE guild_id = ?", g.guildId);
+  return { ...g, code, again: () => login() };
+}
+const active2 = async () => [await activeWithCode(), await activeWithCode()] as const;
+const CELL = { kind: KIND, consent_group: KIND, catalog_version: CV, section_version: SV, audience: "guild", source: "addon_files", confidence: "verified", observed_at: stamp(T), age_ms: 5000, received_at: T, refreshed_at: T, stale_band: "fresh", expires_at: T + 1, data: { entries: ENTRIES } };
+const CONSENT = { consent_group: KIND, audience: "guild", catalog_version: CV, section_version: SV, granted_at: T };
+const [UP, SH] = [{ kind: KIND, result: "stored", expires_at: T }, { member_id: newId(), is_self: true, sections: [CELL] }];
+const OK: Record<string, Record<string, unknown>> = {
+  [GRANT]: { ok: true, ...CONSENT }, [UPLOAD]: { ok: true, received_at: T, sections: [UP] }, [MATRIX]: { ok: true, served_at: T, viewer: { role: "member" }, sharers: [SH] },
+  [MINE]: { ok: true, served_at: T, member: { status: "active", role: "member" }, discord_linked: false, sections: [CELL], consents: [CONSENT], contact: [] },
+};
+/** A stand-in hub for share: pair and devices/me as S4's fake, every new route its OK reply unless `over` names its path. */
+const shareFake = (over: Record<string, [number, unknown]> = {}): Fetch => async (url, init) => {
+  const [s, p] = [record(url, init), new URL(url).pathname];
+  const [status, body] = over[p] ?? (p === PAIR ? [201, PAIR_OK] : [200, p === ME ? ME_OK : OK[p]]);
+  return new Response(typeof body === "string" ? body : JSON.stringify(body).replaceAll("@dev", s.headers["Kitguide-Device"] ?? ""), { status });
+};
+/** A nested level's variants: each key dropped, one extra key. */
+const inner = (o: Record<string, unknown>) => [...Object.keys(o).map((k) => Object.fromEntries(Object.entries(o).filter(([x]) => x !== k))), { ...o, extra: 1 }];
+const rowsOf = (r: Run) => json(r).guilds.map((g) => Object.keys(g).length);
+describe("S5 A to C: --phase share through the real handle()", () => {
+  it("A and B: exit 0, the rows gain the four words, the hub's rows agree; requests in order, each signed by its own guild's device, bodies exact", async () => {
+    const [a, b] = await active2();
+    const r = await run(SHARE, env(a, b), toHub());
+    const j = json(r);
+    expect([r.code, r.err, j.ok, j.phase]).toEqual([EXIT.ok, [], true, "share"]);
+    for (const [i, g] of [a, b].entries()) {
+      const row = j.guilds[i] ?? {};
+      expect([Object.keys(row), row]).toEqual([KEYS, expect.objectContaining({ guild: "AB"[i], guild_id: g.guildId, pair: "created", device: "active", member: "active", ...WORDS })]);
+      const m = [g.guildId, row["member_id"] ?? ""];
+      expect([await hub.count("SELECT count(*) AS n FROM consent WHERE guild_id = ? AND member_id = ? AND consent_group = ? AND catalog_version = ? AND section_version = ? AND revoked_at IS NULL", ...m, KIND, CV, SV),
+        await hub.count("SELECT count(*) AS n FROM section WHERE guild_id = ? AND member_id = ? AND kind = ?", ...m, KIND), await hub.count("SELECT count(*) AS n FROM section WHERE guild_id = ?", g.guildId)]).toEqual([1, 1, 1]);
+      const seen = (await (await hub.signed(g.owner.device, g.guildId, "GET", MATRIX)).json()) as { sharers: { member_id: string; is_self: boolean }[] };
+      expect(seen.sharers.map((s) => [s.member_id, s.is_self])).toEqual([[row["member_id"], false]]); // the owner sees the one sharer, not as self
+    }
+    const dev = (i: number) => j.guilds[i]?.["device_id"];
+    const order: [string, number][] = [[PAIR, 0], [PAIR, 1], [ME, 0], [ME, 1], ...[0, 1].flatMap((i) => [GRANT, UPLOAD, MINE, MATRIX].map((p): [string, number] => [p, i]))];
+    expect(sent.map((s) => `${s.method} ${new URL(s.url).pathname} ${s.headers["Kitguide-Guild"]} ${s.headers["Kitguide-Device"]}`)).toEqual(
+      order.map(([p, i]) => `${[ME, MINE, MATRIX].includes(p) ? "GET" : "POST"} ${p} ${[a, b][i]?.guildId} ${dev(i)}`));
+    for (const i of [0, 1]) {
+      const ts = sent.filter((s) => s.headers["Kitguide-Device"] === dev(i)).map((s) => s.headers[TS] ?? "");
+      expect([ts.length, ts.every((t) => /^[0-9]{13}$/.test(t)), ts.every((t, k) => k === 0 || Number(t) > Number(ts[k - 1]))]).toEqual([6, true, true]);
+    }
+    const body = JSON.stringify({ ...fixture, generated_at: stamp(hub.now - 1000), sections: fixture.sections.map((s) => ({ ...s, observed_at: stamp(hub.now - 5000) })) });
+    const grant = JSON.stringify({ consent_group: KIND, catalog_version: CV, section_version: SV });
+    expect(sent.slice(4).map((s) => s.init.body)).toEqual([grant, body, undefined, undefined, grant, body, undefined, undefined]);
+    expect([/"generated_at":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"/.test(body), body.includes(fixture.generated_at)]).toEqual([true, false]);
+  });
+  it("C: the fixture's own stamps would be refused future_stamp at this clock; the reset lets the upload through; the fixture is unchanged", async () => {
+    const [file, t0] = [readFileSync(join(ROOT, "formats/guildhub/v1/fixtures/valid/share.json"), "utf8"), hub.now];
+    hub.now = Date.parse(fixture.generated_at) - 86_400_000;
+    try {
+      const [a, b] = await active2();
+      expect((await hub.signed(a.owner.device, a.guildId, "POST", GRANT, { consent_group: KIND, catalog_version: CV, section_version: SV })).status).toBe(200);
+      const raw = await hub.signed(a.owner.device, a.guildId, "POST", UPLOAD, fixture);
+      expect([raw.status, await raw.json()]).toEqual([422, { ok: false, error: "future_stamp" }]);
+      const r = await run(SHARE, env(a, b), toHub());
+      expect([r.code, json(r).guilds.map((g) => g["upload"])]).toEqual([EXIT.ok, ["stored", "stored"]]);
+    } finally { hub.now = t0; }
+    expect([fixture, readFileSync(join(ROOT, "formats/guildhub/v1/fixtures/valid/share.json"), "utf8")]).toEqual([JSON.parse(file), file]);
+  });
+  it("C: the grant body and the grant check follow the catalog's versions, never a literal", async () => {
+    vi.resetModules();
+    vi.doMock("../../src/validate/catalog.ts", () => ({ CATALOG: { ...CATALOG, catalog_version: CV + 6, sections: CATALOG.sections.map((s) => ({ ...s, section_version: s.section_version + 4 })) } }));
+    const m = await import("../../scripts/rehearsal/share.mjs");
+    vi.doUnmock("../../src/validate/catalog.ts");
+    const exact = (v: Record<string, unknown>, k: string) => Object.keys(v).sort().join() === k;
+    expect([m.grantBody(), m.shapes(exact)["grant"]?.({ ...OK[GRANT], catalog_version: CV + 6, section_version: SV + 4 }), m.shapes(exact)["grant"]?.(OK[GRANT])]).toEqual([{ consent_group: KIND, catalog_version: CV + 6, section_version: SV + 4 }, true, false]);
+  });
+});
+describe("S5 D: a refusal stops the share run at once (exit 1: step, status, stable code; what completed; no retry)", () => {
+  it.each<[string, () => Promise<[Env, Fetch]>, number, number[], object]>([
+    ["a pending (invite-enrolled, unapproved) member, at the grant", async () => [env(...(await two())), toHub()], 5, [7, 7], R("A", "grant", 403, "member_pending")],
+    ["uploads frozen on the hub", async () => ((hub.uploadFreeze = "on"), [env(...(await active2())), toHub()]), 6, [7, 7], R("A", "upload", 503, "upload_frozen")],
+    ["an upload without a grant (the grant answered by a stand-in)", async () => { const f = toHub(); return [env(...(await active2())), async (u, i) => (u.endsWith(GRANT) ? (record(u, i), Response.json(OK[GRANT])) : f(u, i))]; }, 6, [7, 7], R("A", "upload", 403, "consent_required")],
+    ["a second run by the same members within 15 minutes", async () => {
+      const [a, b] = await active2();
+      expect((await run(SHARE, env(a, b), toHub())).code).toBe(EXIT.ok);
+      return [env({ ...a, code: await a.again() }, { ...b, code: await b.again() }), toHub()];
+    }, 6, [7, 7], R("A", "upload", 429, "upload_throttled")],
+    ["guild B frozen after A shared", async () => {
+      const [[a, b], f] = [await active2(), toHub()];
+      let n = 0;
+      return [env(a, b), async (u, i) => (++n === 9 && (await hub.raw("UPDATE guild SET status = 'frozen' WHERE guild_id = ?", b.guildId)), f(u, i))];
+    }, 9, [11, 7], R("B", "grant", 403, "guild_frozen")],
+  ])("%s", async (_name, setup, requests, rows, refused) => {
+    const [e, fetch] = await setup();
+    const from = sent.length;
+    const r = await run(SHARE, e, fetch);
+    hub.uploadFreeze = "off";
+    refusal(r, 2, refused);
+    expect([sent.length - from, rowsOf(r)]).toEqual([requests, rows]);
+  });
+});
+describe("S5 E and F: exact reply shapes and the nine new codes; anything else is unexpected_shape, never echoed", () => {
+  const SENT: string[] = [];
+  const Z = () => (SENT.push(`Zq${randomAlnum(14)}`), SENT.at(-1) ?? "");
+  const at = (p: string, o: object) => ({ ...OK[p], ...o });
+  const cells = [...inner(CELL), ...inner(CELL.data).map((data) => ({ ...CELL, data })), ...["kind", "source", "confidence"].map((k) => ({ ...CELL, [k]: Z() })), { ...CELL, age_ms: 1.5 }, { ...CELL, age_ms: "5" },
+    { ...CELL, data: { entries: [...ENTRIES].reverse() } }, { ...CELL, data: { entries: ENTRIES.slice(1) } }, { ...CELL, data: { entries: Z() } }, { ...CELL, data: null }, null, [CELL]];
+  const lists = (p: string, k: string, el: unknown, els: unknown[]) => [[], [el, el], "x", null, ...els.map((e) => [e])].map((v) => at(p, { [k]: v }));
+  type Case = [string, number, unknown, string?];
+  const shapesFor = (p: string, other: string, nested: object[]) => [...variants(OK[p] ?? {}), ...nested, OK[other]].map((b): Case => [p, 200, b]).concat([[p, 201, OK[p]]]);
+  it.each<Case>([
+    ...shapesFor(GRANT, UPLOAD, [at(GRANT, { consent_group: Z() }), at(GRANT, { catalog_version: CV + 1 }), at(GRANT, { section_version: SV + 1 })]),
+    ...shapesFor(UPLOAD, GRANT, lists(UPLOAD, "sections", UP, [...inner(UP), { ...UP, result: Z() }, { ...UP, result: ["stored"] }, { ...UP, kind: Z() }])),
+    ...shapesFor(MINE, MATRIX, [...inner(OK[MINE]?.["member"] as Record<string, unknown>).map((member) => at(MINE, { member })), at(MINE, { member: { status: "pending", role: "member" } }), at(MINE, { member: null }),
+      ...lists(MINE, "consents", CONSENT, [...inner(CONSENT), { ...CONSENT, consent_group: Z() }]), ...lists(MINE, "sections", CELL, cells)]),
+    ...shapesFor(MATRIX, MINE, [...inner({ role: "member" }).map((viewer) => at(MATRIX, { viewer })), at(MATRIX, { viewer: null }),
+      ...lists(MATRIX, "sharers", SH, [...inner(SH), { ...SH, is_self: false }, { ...SH, is_self: "true" }, ...[[], [CELL, CELL], ...cells.map((c) => [c])].map((sections) => ({ ...SH, sections }))])]),
+    ...([[GRANT, 403, "member_pending"], [GRANT, 422, "unknown_consent_group"], [GRANT, 409, "consent_version_mismatch"], [UPLOAD, 403, "consent_required"], [UPLOAD, 429, "upload_throttled"],
+      [UPLOAD, 503, "upload_frozen"], [UPLOAD, 422, "implausible_stamp"], [UPLOAD, 422, "future_stamp"], [MATRIX, 500, "matrix_too_large"], [MINE, 403, "member_pending"]] as const).map(([p, s, e]): Case => [p, s, { ok: false, error: e }, e]),
+    [UPLOAD, 422, { ok: false, error: "invalid_share", reasons: [Z()] }], [GRANT, 403, { ok: false, error: Z() }], [UPLOAD, 503, { ok: true, error: "upload_frozen" }],
+    [MINE, 403, { ok: false, error: "member_pending", x: 1 }], [MATRIX, 500, { ok: false, error: Z().toLowerCase() }], [MATRIX, 500, { ok: false, error: "MATRIX_TOO_LARGE" }],
+  ])("%s %d reply %#", async (p, status, body, error = U) => {
+    needles.push(...SENT, ...SENT.map((s) => s.toLowerCase()));
+    const [step, k] = STEPS[p] ?? ["", -1];
+    const r = await run(SHARE, env(synthetic(), synthetic()), shareFake({ [p]: [status, body] }));
+    refusal(r, 2, R("A", step, status, error));
+    expect(sent.length).toBe(5 + k); // the run stops at the first refusal: no retry, no later step
+  });
+  it("F: sentinels in every reply field the client does not check, and in the codes: exit 0, only ids and the fixed words reach the output", async () => {
+    const S = () => (needles.push(`Zq${randomAlnum(14)}`), needles.at(-1) ?? "");
+    const [a, b] = [synthetic(), synthetic()];
+    needles.push(a.code, b.code, ...ENTRIES.flatMap((e) => Object.values(e)).filter((v): v is string => typeof v === "string"));
+    const cell = { ...CELL, ...Object.fromEntries(["consent_group", "catalog_version", "section_version", "audience", "observed_at", "received_at", "refreshed_at", "stale_band", "expires_at"].map((k) => [k, S()])),
+      data: { entries: ENTRIES.map((e) => ({ ...Object.fromEntries(Object.keys(e).map((k) => [k, S()])), family: e.family })) } };
+    const consent = { consent_group: KIND, audience: S(), catalog_version: S(), section_version: S(), granted_at: S() };
+    const r = await run(SHARE, env(a, b), shareFake({
+      [GRANT]: [200, { ok: true, consent_group: KIND, catalog_version: CV, section_version: SV, audience: S(), granted_at: S() }], [UPLOAD]: [200, { ok: true, received_at: S(), sections: [{ kind: KIND, result: "kept_newer", expires_at: S() }] }],
+      [MINE]: [200, { ok: true, served_at: S(), member: { status: "active", role: S() }, discord_linked: S(), sections: [cell], consents: [consent], contact: [S()] }],
+      [MATRIX]: [200, { ok: true, served_at: S(), viewer: { role: S() }, sharers: [{ member_id: S(), is_self: true, sections: [cell] }] }],
+    }));
+    expect([r.code, r.err, Object.keys(json(r)), json(r).guilds.map((g) => [Object.keys(g), g["consent"], g["upload"], g["mine"], g["matrix"]])]).toEqual(
+      [EXIT.ok, [], ["ok", "phase", "guilds"], [0, 1].map(() => [KEYS, "granted", "kept_newer", "ok", "self_listed"])]);
+  });
+});
+describe("S5 I and J: the share phase is accepted; docs pinned by order and presence", () => {
+  const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
+  it("I: parseArgs accepts --phase share and nothing else changes", () => expect([parseArgs(SHARE), parseArgs(ARGS)]).toEqual([{ origin: HOST, phase: "share" }, { origin: HOST, phase: "pair" }]));
+  it("J: the runbook's share paragraph ends the Rehearsal client subsection and names the phase, fresh codes, active members, unfrozen uploads, the slot and the words", () => {
+    const doc = read("docs/runbook.md");
+    const sub = doc.slice(doc.indexOf("### Rehearsal client (operator)"), doc.indexOf("## 7."));
+    const para = sub.slice(sub.indexOf("`--phase share`"));
+    expect([sub.trimEnd().lastIndexOf("\n\n") < sub.indexOf("`--phase share`"), para.includes("wrangler"), scanText(para, "docs/runbook.md")]).toEqual([true, false, []]);
+    for (const s of ["`--phase share`", "fresh", "spent", "active", "unfrozen", "15 minutes", "`upload_throttled`", "`granted`", "`stored`", "`kept_newer`", "`ok`", "`self_listed`", "unverified", "H-11"]) expect([s, para.includes(s)]).toEqual([s, true]);
+  });
+  it("J: one MODULE line for share, after the hub-h-rehearsal-pair line and before the restore-replay entry, which stays last", () => {
+    const lines = read("docs/MODULE.md").trimEnd().split("\n");
+    const mine = lines.flatMap((l, i) => (l.startsWith("- 2026-12-11 (hub-h-rehearsal-share): ") ? [i] : []));
+    const prev = lines.findIndex((l) => l.startsWith("- 2026-12-11 (hub-h-rehearsal-pair): "));
+    const last = lines.findIndex((l) => /^- 2026-12-09 \(hub-h-restore-replay-entry\): /.test(l));
+    expect([mine.length, prev >= 0 && prev < (mine[0] ?? -1), (mine[0] ?? 1e9) < last, last === lines.length - 1, ...["operator", "memory", "H-11", "No rule changed."].map((s) => lines[mine[0] ?? 0]?.includes(s))])
+      .toEqual([1, true, true, true, true, true, true, true]);
   });
 });

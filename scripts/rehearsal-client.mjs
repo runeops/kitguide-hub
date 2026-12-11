@@ -4,14 +4,15 @@
 // in-memory key per guild, both paired first (codes live 10 minutes), then GET /v1/devices/me each; no retry, no file.
 import { fileURLToPath } from "node:url";
 import { newDevice } from "./rehearsal/signing.mjs";
+import { grantBody, shapes, shareBody } from "./rehearsal/share.mjs";
 import { normalisePairingCode } from "../src/auth/invite.ts";
 import { ID_RE } from "../src/db/tenant.ts";
 const [TIMEOUT_MS, READ_CAP, MEMBER] = [15000, 4096, /^(pending|active|suspended)$/];
 const ORIGIN = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[1-9][0-9]{0,4})?$/;
-const ERRORS = new Set("bad_request auth_missing auth_stale auth_invalid auth_replayed guild_not_found guild_frozen guild_closed rate_limited pairing_invalid member_suspended device_key_reused body_too_large internal_error hub_not_configured".split(" "));
+const ERRORS = new Set("bad_request auth_missing auth_stale auth_invalid auth_replayed guild_not_found guild_frozen guild_closed member_pending unknown_consent_group consent_version_mismatch consent_required upload_throttled upload_frozen implausible_stamp future_stamp matrix_too_large rate_limited pairing_invalid member_suspended device_key_reused body_too_large internal_error hub_not_configured".split(" "));
 const SECRETISH = /^-[\w-]*(code|token|key|secret|password|passwd|authori[sz]ation)[\w-]*(=|$)/i;
 const VARS = ["HUB_REHEARSAL_GUILD_A", "HUB_REHEARSAL_GUILD_B", "HUB_REHEARSAL_PAIRING_CODE_A", "HUB_REHEARSAL_PAIRING_CODE_B"];
-const USAGE = `usage: node scripts/rehearsal-client.mjs --base-url https://<hub-host> --phase pair
+const USAGE = `usage: node scripts/rehearsal-client.mjs --base-url https://<hub-host> --phase pair|share
 env: ${VARS.join(", ")} (never arguments); rehearsal guilds only
 exit: 0 paired and confirmed, 1 the hub refused or answered an unexpected shape, 2 network, 64 usage or environment`;
 export const EXIT = Object.freeze({ ok: 0, refused: 1, network: 2, usage: 64 });
@@ -65,11 +66,12 @@ const exact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray
 const SHAPES = {
   pair: (j) => exact(j, "device_id,member_id,ok,status") && j.ok === true && is(j.device_id, ID_RE) && is(j.member_id, ID_RE) && is(j.status, MEMBER),
   me: (j) => exact(j, "device,member,ok") && j.ok === true && exact(j.device, "status") && j.device.status === "active" && exact(j.member, "status") && is(j.member.status, MEMBER),
+  ...shapes(exact),
 };
 /**
  * @typedef {{ label: string, guildId: string, code: string }} Guild
  * @typedef {Awaited<ReturnType<typeof newDevice>>} Device
- * @typedef {{ guilds: Guild[], report: Record<string, string>[], send: (g: Guild, step: string, dev: Device, method: string, path: string, expect: number, body?: object) => Promise<any> }} Ctx
+ * @typedef {{ guilds: Guild[], report: Record<string, string>[], now: () => number, send: (g: Guild, step: string, dev: Device, method: string, path: string, expect: number, body?: object) => Promise<any> }} Ctx
  */
 /** @param {Ctx} ctx */
 async function pair(ctx) {
@@ -85,9 +87,22 @@ async function pair(ctx) {
     const r = await ctx.send(g, "me", /** @type {Device} */ (devices[i]), "GET", "/v1/devices/me", 200);
     Object.assign(ctx.report[i] ?? {}, { device: "active", member: r.member.status });
   }
+  return devices;
 }
-/** @type {Readonly<Record<string, (ctx: Ctx) => Promise<void>>>} */
-export const PHASES = Object.freeze({ pair });
+/** `share` (scripts/rehearsal/share.mjs): pair, then for A and then B with its own device: grant, upload, GET /v1/me, the matrix. @param {Ctx} ctx */
+async function share(ctx) {
+  const devices = await pair(ctx);
+  for (const [i, g] of ctx.guilds.entries()) {
+    const dev = /** @type {Device} */ (devices[i]);
+    await ctx.send(g, "grant", dev, "POST", "/v1/consent/grant", 200, grantBody());
+    const up = await ctx.send(g, "upload", dev, "POST", "/v1/upload", 200, shareBody(ctx.now()));
+    await ctx.send(g, "mine", dev, "GET", "/v1/me", 200);
+    await ctx.send(g, "matrix", dev, "GET", "/v1/guild/addons", 200);
+    Object.assign(ctx.report[i] ?? {}, { consent: "granted", upload: up.sections[0].result, mine: "ok", matrix: "self_listed" });
+  }
+}
+/** @type {Readonly<Record<string, (ctx: Ctx) => Promise<unknown>>>} */
+export const PHASES = Object.freeze({ pair, share });
 /**
  * @param {string[]} argv @param {Record<string, string | undefined>} env @returns {Promise<number>} the exit code
  * @param {{ fetch: (url: string, init: RequestInit) => Promise<Response>, now: () => number, out: (line: string) => void, err: (line: string) => void }} io
@@ -109,7 +124,7 @@ export async function main(argv, env, io) {
     if (res.status === expect && SHAPES[step]?.(j)) return j;
     throw new Refused(g.label, step, res.status, res.status !== expect && exact(j, "error,ok") && j.ok === false && ERRORS.has(j.error) ? j.error : "unexpected_shape");
   };
-  const ctx = /** @type {Ctx} */ ({ guilds: vars.guilds, report: [], send });
+  const ctx = /** @type {Ctx} */ ({ guilds: vars.guilds, report: [], now: io.now, send });
   const refused = await PHASES[args.phase]?.(ctx).then(() => null, (e) => (e instanceof Refused ? e.info : { guild: "", step: args.phase, status: "client", error: "internal" }));
   io.out(JSON.stringify({ ok: !refused, phase: args.phase, guilds: ctx.report, ...(refused ? { refused } : {}) }));
   return !refused ? EXIT.ok : refused.status === "network" ? EXIT.network : EXIT.refused;
