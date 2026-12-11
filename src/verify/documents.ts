@@ -2,7 +2,7 @@
 // README.md). Pure; nothing is mounted. First failure answers, in the README's order. A refusal is a stable code and a
 // JSON Pointer built from fixed member names and indexes, never a value.
 import { countParsedMembers, countRawMembers } from "../validate/envelope.ts";
-import { canonicalKey } from "./names.ts";
+import { canonicalKey, latinKeyShape } from "./names.ts";
 
 export const VERIFY_CODES = ["malformed", "too_large", "wrong_family", "unknown_format", "schema_version", "wrong_kind", "schema", "too_many_characters", "duplicate_character", "key_invalid", "key_not_canonical"] as const;
 export type VerifyCode = (typeof VERIFY_CODES)[number];
@@ -33,8 +33,8 @@ function open(input: unknown, max: number, kind: string, members: readonly strin
 /** The key as sent when it is canonical; a refusal otherwise (never silently fixed). */
 function key(v: unknown, path: string): string | Refusal {
   if (typeof v !== "string") return no("schema", path);
-  const k = canonicalKey(v);
-  return k === null ? no("key_invalid", path) : k === v ? k : no("key_not_canonical", path);
+  const k = canonicalKey(v); // a Latin key outside the canonical range (U+024F) is not canonical: fail closed
+  return k === v ? k : no(k !== null || latinKeyShape(v) ? "key_not_canonical" : "key_invalid", path);
 }
 
 export function validateClaim(input: string | Uint8Array): { ok: true; characters: readonly string[] } | Refusal {

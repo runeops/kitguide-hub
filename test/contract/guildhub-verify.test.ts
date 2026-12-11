@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { CONFIG_TREE, DIGESTS, TREE, TREES, VERIFY_TREE, checkDigests, listTree, renderDigests } from "../../scripts/fixtures-digest.mjs";
 import { scanFiles } from "../../scripts/secret-scan.mjs";
 import { MAX_CLAIM_BYTES, MAX_DECIDE_BYTES, VERIFY_CODES, validateClaim, validateDecide } from "../../src/verify/documents.ts";
+import { KEY_PATTERN, canonicalKey } from "../../src/verify/names.ts";
 import { ROOT, runScript, tempDir } from "../helpers.ts";
 import { keywords, makeValidator } from "./mini-schema.ts";
 
@@ -80,7 +81,37 @@ describe("hand-written closed schemas (C, F)", () => {
     const names = KINDS.flatMap((k) => objectSchemas(SCHEMAS[k]).flatMap((o) => Object.keys((o.properties ?? {}) as Obj)));
     expect(names.filter((n) => /^(name|surname|realm|region|account|path|token|code|battletag|class)$/.test(n))).toEqual([]);
     const keys = KINDS.flatMap((k) => objectSchemas(SCHEMAS[k]).map((o) => (o.properties as Record<string, Obj>).key?.pattern).filter(Boolean));
-    expect([keys.length, [...new Set(keys)]]).toEqual([4, ["^[a-z\\u00df-\\u00f6\\u00f8-\\u024f]{2,24}-[a-z\\u00df-\\u00f6\\u00f8-\\u024f]{2,24}$"]]);
+    expect([keys.length, [...new Set(keys)], KEY_PATTERN]).toEqual([4, [KEY_PATTERN], "^[a-z\\u00df-\\u00f6\\u00f8-\\u024f]{2,24}-[a-z\\u00df-\\u00f6\\u00f8-\\u024f]{2,24}$"]);
+  });
+});
+
+describe("one key pattern: both readers and the four key-bearing schemas agree (F)", () => {
+  const base = (n: string): Obj => parsed(`valid/${n}.json`) as Obj;
+  const first = (n: string, m: string): Obj => (base(n)[m] as Obj[])[0] as Obj;
+  const verdicts = (k: string) => {
+    const docs: Record<string, Obj> = { claim: { ...base("claim_one"), characters: [{ key: k }] }, decide: { ...base("decide_approve"), key: k },
+      characters: { ...base("characters_states"), characters: [{ ...first("characters_states", "characters"), key: k }] }, queue: { ...base("queue_truncated"), claims: [{ ...first("queue_truncated", "claims"), key: k }] } };
+    const readers = [validateClaim, validateDecide].map((r, i) => r(JSON.stringify(docs[i ? "decide" : "claim"]))).map((r) => (r.ok ? "ok" : r.code));
+    return { schemas: ["claim", "decide", "characters", "queue"].map((n) => ACCEPTS[n]?.(docs[n])), readers };
+  };
+  it.each([
+    ["a-z", "zorvik-plenth", "ok", true], ["sharp s and o slash", "qua\u00dfel-\u00f8rvel", "ok", true], ["U+024F, the last canonical letter", "\u0142orvel-ash\u024f", "ok", true],
+    ["24 and 2 letters", `${"z".repeat(24)}-qa`, "ok", true], ["U+1E01 (beyond the range)", "\u1e01\u1e01-aa", "key_not_canonical", false], ["U+0250 (beyond the range)", "\u0250\u0250-aa", "key_not_canonical", false],
+    ["U+00AA, a Latin letter below the range", "\u00aa\u00aa-aa", "key_not_canonical", false], ["an astral Latin letter", "zo-\u{1DF00}\u{1DF00}", "key_not_canonical", false],
+    ["upper case a-z", "Zorvik-plenth", "key_not_canonical", false], ["upper case in U+0100 to U+024F (the schemas cannot see case there)", "\u0141orvel-ashpok", "key_not_canonical", true],
+    ["NFD", "zorvi\u0301k-plenth", "key_not_canonical", false], ["U+00F7", "\u00f7\u00f7-aa", "key_invalid", false], ["Cyrillic", "z\u043ervik-plenth", "key_invalid", false],
+    ["fullwidth", "\uff5a\uff4f-plenth", "key_invalid", false], ["modifier letter", "zor\u02b0ik-plenth", "key_invalid", false], ["digit", "zorvik-plenth2", "key_invalid", false], ["25 letters", `zorvik-${"p".repeat(25)}`, "key_invalid", false],
+  ] as const)("%s", (_n, k, want, schemaOk) => {
+    expect(verdicts(k)).toEqual({ schemas: [schemaOk, schemaOk, schemaOk, schemaOk], readers: [want, want] });
+    expect(canonicalKey(k) === k).toBe(want === "ok");
+  });
+  it("for every code point to U+02FF and a sample beyond: the schemas accept every key the readers accept, exactly agree on keys already NFC and lower case, and accept no other key the readers call anything but key_not_canonical", () => {
+    for (const c of [...Array(0x300).keys(), 0x1e01, 0x1e9e, 0x2c65, 0xa730, 0xab30, 0xff41, 0x1df00, 0x212a, 0x0430]) {
+      const k = `${String.fromCodePoint(c).repeat(2)}-aa`, { schemas, readers } = verdicts(k), ok = readers[0] === "ok";
+      expect([c, new Set(schemas).size, readers[1]]).toEqual([c, 1, readers[0]]);
+      if (ok || k === k.normalize("NFC").toLowerCase()) expect([c, schemas[0]]).toEqual([c, ok]);
+      else if (schemas[0]) expect([c, readers[0]]).toEqual([c, "key_not_canonical"]);
+    }
   });
 });
 

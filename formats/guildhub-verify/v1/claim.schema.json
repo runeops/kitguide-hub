@@ -19,7 +19,7 @@
         "additionalProperties": false,
         "required": ["key"],
         "properties": {
-          "key": { "description": "The opaque character key: two parts of 2 to 24 lower-case Latin letters joined by one hyphen.", "type": "string", "pattern": "^[a-z\\u00df-\\u00f6\\u00f8-\\u024f]{2,24}-[a-z\\u00df-\\u00f6\\u00f8-\\u024f]{2,24}$" }
+          "key": { "description": "The opaque character key: two parts of 2 to 24 lower-case letters (a-z and U+00DF to U+024F except U+00F7) joined by one hyphen. The same pattern as KEY_PATTERN in src/verify/names.ts, which canonicalKey also applies; widening the range is a new format version.", "type": "string", "pattern": "^[a-z\\u00df-\\u00f6\\u00f8-\\u024f]{2,24}-[a-z\\u00df-\\u00f6\\u00f8-\\u024f]{2,24}$" }
         }
       }
     }
