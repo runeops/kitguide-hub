@@ -1,14 +1,14 @@
 Byte-for-byte copies of runeops/kitguide-data contract/v1 schemas
-Source: kitguide-data@99b67869fa777f28fb70196b2df151ccb6dda702 (origin/build/integration, 2026-12-02 02:38 CST).
+Source: kitguide-data@bd34e4486688981458ed70c6b7c722a1ca90e1d2 (origin/build/integration, 2026-12-11 19:32 CST).
 Never edit these files. Re-copy only from a new pinned kitguide-data SHA, as a paired change.
 Used only by test/contract/exchange-family.test.ts (the minimal reverse family check).
 
 sha256 of the source files (verbatim copy of the staged SOURCE-SHA256.txt; this folder holds the schemas/ files):
 501b480d21fdedd021fd6ad1db673a2a753462b9395aa5135740446f3d8b43c0  examples/addon-checks.json
-86844762fe35608198763b9adbf6aa0ec2752c34ff51c904b14ed01eae6f55ce  examples/feature-owner-map.json
-6ab3b5ccaab36bd7178417a87a66dcc8341f0d0a7647565f09ea654cff1119b5  examples/feature-plan-proposals.json
-44ca9f582815ccc5e2838bf4ad92f8c6b273ff1159496746a908097e85fd050e  examples/waypoint-suggestions.json
-7fec6a90503d81dbacfee0ceaaa8b7afef55f51563678574b660be3e751130d8  schemas/addon-checks.schema.json
+2f984abe136be5bbb74b9b8293bcda58e1d07e5c64f606c2024636b4cf9cb42f  examples/feature-owner-map.json
+eba2dae382661e75e13dca82d9d2b41bc8b5e4810ba4b5387d40cf37227d2c55  examples/feature-plan-proposals.json
+e49e8af1231ea6e368270b18cea264dc763f6f81f7d0a7f7c3790ede914157c7  examples/waypoint-suggestions.json
+c2acabf7073fd9b556b22309b02a4bf40bc6f4353ac3bf2b2124e4f4f3e1591d  schemas/addon-checks.schema.json
 bfc454a124307ad4a1bcf9dcfea9e792bd42e9efe6fb01b11a4da712eff61260  schemas/feature-owner-map.schema.json
 6bd2b46b512cb688df8d1512420536018fe93c11edd792818f347f79d3ca20a1  schemas/feature-plan-proposals.schema.json
-6e2035b53d1b5bea91bd92887d441d2b1bad43143bdfaa79d40d85bcb9ccf285  schemas/waypoint-suggestions.schema.json
+698edb936caec735af4ab74bb1be5888816abcf0e5cf5c68e842f50b7f388c23  schemas/waypoint-suggestions.schema.json

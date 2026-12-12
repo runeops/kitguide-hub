@@ -67,7 +67,7 @@
           },
           "character": {
             "type": "string",
-            "description": "'*' for all tracked characters, or a character name (e.g. Runestorm).",
+            "description": "'*' for all tracked characters, or a character name (e.g. Testchar).",
             "maxLength": 80
           },
           "feature": {

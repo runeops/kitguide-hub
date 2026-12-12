@@ -44,10 +44,10 @@ const guildhubFixtures = ["valid", "invalid", "canary"].flatMap((d) =>
 );
 const exchangeExamples = readdirSync(join(FIX, "refuse-family")).filter((f) => f.endsWith(".json")).sort();
 
-describe("exchange family (kitguide-data contract/v1 @99b6786)", () => {
+describe("exchange family (kitguide-data contract/v1 @bd34e44)", () => {
   it("vendored schemas are byte copies matching SOURCE.txt, and name the four exchange formats", () => {
     const source = readFileSync(join(EX, "SOURCE.txt"), "utf8");
-    expect(source).toContain("kitguide-data@99b67869fa777f28fb70196b2df151ccb6dda702");
+    expect(source).toContain("kitguide-data@bd34e4486688981458ed70c6b7c722a1ca90e1d2");
     const lines = [...source.matchAll(/^([0-9a-f]{64}) {2}schemas\/([a-z-]+\.schema\.json)$/gm)];
     expect(lines.map((m) => m[2]).sort()).toEqual(SCHEMA_FILES);
     for (const m of lines) {

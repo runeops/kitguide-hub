@@ -625,7 +625,7 @@
         },
         "supports": []
       },
-      "reason": "Nathan chose EllesmereUI Bags: Alts and cut Syndicator. Leave Mastercraft's Alts page unopened; Bags: Alts owns the alt browser. Do not add Alts Forever.",
+      "reason": "The player chose EllesmereUI Bags: Alts and cut Syndicator. Leave Mastercraft's Alts page unopened; Bags: Alts owns the alt browser. Do not add Alts Forever.",
       "evidence": [
         {
           "kind": "files",
@@ -1055,7 +1055,7 @@
       "expect_before": null,
       "after": {
         "name": "Chronicle",
-        "scope": "Nathan's own character memories and companion (Emberkeep / Wayfarer).",
+        "scope": "The player's own character memories and companion (Emberkeep / Wayfarer).",
         "owner": {
           "name": "Wayfarer",
           "folders": [
@@ -1066,7 +1066,7 @@
         "supports": [],
         "protected": true
       },
-      "reason": "Wayfarer (Emberkeep) is Nathan's protected addon, installed outside Addonwell. Seed it as a protected feature so the plan records the owner. Never propose a later change, cut, or replacement.",
+      "reason": "Wayfarer (Emberkeep) is the player's protected addon, installed outside Addonwell. Seed it as a protected feature so the plan records the owner. Never propose a later change, cut, or replacement.",
       "evidence": [
         {
           "kind": "files",

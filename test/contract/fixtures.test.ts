@@ -165,7 +165,7 @@ describe("fixtures", () => {
   it("refuse-family holds the four exchange examples, byte copies matching SOURCE.txt, each refused as wrong_family", () => {
     expect(fixtureFiles("refuse-family")).toEqual(EXCHANGE_EXAMPLES);
     const source = readFileSync(join(FIX, "refuse-family/SOURCE.txt"), "utf8");
-    expect(source).toContain("kitguide-data@99b67869fa777f28fb70196b2df151ccb6dda702");
+    expect(source).toContain("kitguide-data@bd34e4486688981458ed70c6b7c722a1ca90e1d2");
     const lines = [...source.matchAll(/^([0-9a-f]{64}) {2}examples\/([a-z-]+\.json)$/gm)].map((m) => [m[2], m[1]]);
     expect(lines.map(([name]) => name).sort()).toEqual(EXCHANGE_EXAMPLES);
     for (const [name, hex] of lines) {

@@ -17,7 +17,7 @@
         "url": "https://www.curseforge.com/wow/addons/deadly-boss-mods",
         "external": false
       },
-      "reason": "DBM is gone from the Addonwell collection, including Core. Nathan plans to add the Forever files plus the dungeon and raid packs before December 9. This is the core package; it does nothing without the dungeon and Vanilla/Forever raid modules. Do not also add BigWigs. After install, leave retail dungeon and raid modules disabled.",
+      "reason": "DBM is gone from the Addonwell collection, including Core. The player plans to add the Forever files plus the dungeon and raid packs before December 9. This is the core package; it does nothing without the dungeon and Vanilla/Forever raid modules. Do not also add BigWigs. After install, leave retail dungeon and raid modules disabled.",
       "recommendation": "add",
       "version_seen": "12.1.25",
       "forever_file_verified": true,
@@ -165,7 +165,7 @@
         "url": "https://www.curseforge.com/wow/addons/sonah-forever",
         "external": false
       },
-      "reason": "The only spell advisor whose code names EllesmereUI action bars. It already has Forever shaman changes (Lava Burst removed, Riptide, Call of Thunder) for Elemental and Resto, and it covers priest specs for Soulmender. Turn off Suggest buffs and pets and Buff reminder text, because EUI owns those. Optional: turn off Sonah Users sharing, and turn off Group Sync once DBM is back so interrupt alerts are not doubled.",
+      "reason": "The only spell advisor whose code names EllesmereUI action bars. It already has Forever shaman changes (Lava Burst removed, Riptide, Call of Thunder) for Elemental and Resto, and it covers priest specs for Testchar. Turn off Suggest buffs and pets and Buff reminder text, because EUI owns those. Optional: turn off Sonah Users sharing, and turn off Group Sync once DBM is back so interrupt alerts are not doubled.",
       "recommendation": "add",
       "version_seen": "1.2.9",
       "forever_file_verified": true,

@@ -99,7 +99,7 @@
     {
       "feature": "chronicle",
       "name": "Chronicle",
-      "scope": "Nathan's own character memories and companion (Emberkeep / Wayfarer).",
+      "scope": "The player's own character memories and companion (Emberkeep / Wayfarer).",
       "owner": {
         "name": "Wayfarer",
         "folders": [

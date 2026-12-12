@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://waypoint.local/contract/v1/waypoint-suggestions.schema.json",
   "title": "waypoint-suggestions",
-  "description": "Install candidates Waypoint proposes. Nathan installs them himself in Addonwell, or ignores them. Max 30 suggestions and 256 KiB per file.",
+  "description": "Install candidates Waypoint proposes. The player installs them himself in Addonwell, or ignores them. Max 30 suggestions and 256 KiB per file.",
   "type": "object",
   "additionalProperties": true,
   "required": [
