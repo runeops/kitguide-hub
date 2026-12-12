@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AUDIENCES, COLUMNS, HUB_CONFIG_TABLES, RETENTION_MS, type ColumnSpec } from "../../src/db/columns.ts";
+import { AUDIENCES, COLUMNS, HUB_CONFIG_TABLES, RETENTION_MS, TEXT_CLASSES, type ColumnSpec } from "../../src/db/columns.ts";
 import { CATALOG_KEY_RE } from "../../src/db/tenant.ts";
 import { bytes, localD1s, newId, schemaOf, sqlError, type LocalD1s, type Schema } from "../helpers-d1.ts";
 import { allowlistFindings, discordFindings, strictFindings, tenantFindings } from "../helpers-schema.ts";
@@ -63,7 +63,7 @@ const insert = (table: string, row: Record<string, string | number | null | Uint
 
 describe("member D1 schema", () => {
   it("has the H-03 tables, H-04b's, H-04c's, H-04d's, H-04e's, H-05b1's and H-07c's (the forget manifest is checked separately)", () => {
-    expect(members.tables.map((t) => t.name).sort()).toEqual(["attempt", "attempt_counter", "audit", "character_claim", "consent", "contact_consent", "device", "guard_policy", "guild", "invite", "member", "oauth_state", "pair_claim", "pairing", "replay_cursor", "request_nonce", "section", "tombstone", "upload_claim"]);
+    expect(members.tables.map((t) => t.name).sort()).toEqual(Object.keys(MEMBERS).sort());
   });
 
   it("every tenant table has guild_id NOT NULL and an index leading with it", () => {
@@ -151,6 +151,65 @@ describe("member D1 schema", () => {
     for (const bad of BAD_TEXT) {
       const err = await probe(table, col, bad);
       expect([bad, err]).toEqual([bad, expect.stringMatching(/CHECK constraint failed/)]);
+    }
+  });
+
+  // hub-hardening-migrations (ADR 0001, "The NUL blind spot"): length() and GLOB stop at a NUL byte. Every TEXT column, derived from
+  // the allowlist, takes a NUL first, middle, last, appended and appended with junk. A table outside NUL_BLIND_TABLES (the closed set of
+  // member 0001-0010 and forget_log 0001-0002, whose landed CHECKs are never edited) refuses all five, on INSERT and UPDATE; the blind
+  // set accepts exactly its class's pinned variants, so a fix fails the pin and shrinks it. The tenant layer: test/unit/nul-bind.test.ts.
+  const nulVariants = (v: string): [string, string][] => [["first", "\0" + v.slice(1)], ["middle", v.slice(0, v.length >> 1) + "\0" + v.slice((v.length >> 1) + 1)], ["last", v.slice(0, -1) + "\0"], ["appended", v + "\0"], ["appended with junk", v + "\0C:/Users/x"]];
+  const NUL_BLIND_TABLES = ["attempt", "attempt_counter", "audit", "consent", "contact_consent", "device", "forget_event", "guard_policy", "guild", "invite", "member", "oauth_state", "pair_claim", "pairing", "replay_cursor", "request_nonce", "section", "tombstone", "upload_claim"];
+  const TAIL = ["appended", "appended with junk"];
+  const NUL_BLIND_VARIANTS: Partial<Record<ColumnSpec["class"], string[]>> = { id: TAIL, code_enum: ["middle", "last", ...TAIL], catalog_key: ["middle", "last", ...TAIL], section_json: TAIL };
+  const accepted = (table: string, spec: ColumnSpec) => (NUL_BLIND_TABLES.includes(table) ? NUL_BLIND_VARIANTS[spec.class] ?? [] : []);
+  const REFUSED = /CHECK constraint failed|kg_nul_/;
+  const nulColumns = Object.entries(MEMBERS).flatMap(([t, cols]) => Object.entries(cols).filter(([, s]) => TEXT_CLASSES.includes(s.class)).map(([c]) => [t, c] as const));
+
+  it("the NUL-blind table set is closed: the tables of migrations 0001-0010 and forget_log 0001-0002; every other table is character_claim", () => {
+    expect([NUL_BLIND_TABLES.length, NUL_BLIND_TABLES.filter((t) => !(t in MEMBERS) && !(t in FORGET))]).toEqual([19, []]);
+    expect([...Object.keys(MEMBERS), ...Object.keys(FORGET)].filter((t) => !NUL_BLIND_TABLES.includes(t)).sort()).toEqual(["character_claim"]);
+  });
+
+  // A pinned variant must really insert (review 1): each probe row hangs off fresh parents (guild, member, device, invite) keyed by the probed
+  // value where the column is such a key, and the probed table's guard triggers are off by ADR 0001's procedure (a spare version 65535
+  // enabled first, restored after), so only the CHECKs and foreign keys answer. A kg_nul_ trigger (the fix) is never switched off.
+  const guardsOff = async <T>(table: string, fn: () => Promise<T>): Promise<T> => {
+    const sqls = (await d1.members.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql NOT LIKE '%kg_nul_%'").bind(table).all<{ sql: string }>()).results;
+    const pairs = [...new Set(sqls.flatMap((t) => [...t.sql.matchAll(/guard_policy WHERE policy = '(\w+)' AND version = (\d+)/g)].map((m) => `${m[1]}:${m[2]}`)))].map((k) => k.split(":") as [string, string]);
+    const set = (p: string, v: string | number, st: string) => d1.members.prepare("UPDATE guard_policy SET state = ? WHERE policy = ? AND version = ?").bind(st, p, v).run();
+    const on = (await d1.members.prepare("SELECT policy, version FROM guard_policy WHERE state = 'enabled'").all<{ policy: string; version: number }>()).results;
+    const live = pairs.filter(([p, v]) => on.some((r) => r.policy === p && String(r.version) === v));
+    for (const [p, v] of live) { await d1.members.prepare("INSERT OR IGNORE INTO guard_policy (policy, version, state) VALUES (?, 65535, 'enabled')").bind(p).run(); await set(p, 65535, "enabled"); await set(p, v, "disabled"); }
+    try { return await fn(); } finally { for (const [p, v] of live) { await set(p, v, "enabled"); await set(p, 65535, "disabled"); } }
+  };
+  const nulRow = async (table: string, col: string, bad: string) => {
+    const keys: Record<string, string> = { guild_id: newId(), member_id: newId(), device_id: newId(), invite_id: newId() };
+    if (col in keys) keys[col] = bad;
+    const own = (t: string) => Object.fromEntries(Object.entries(keys).filter(([c]) => c in (MEMBERS[t] ?? {})));
+    for (const parent of ["guild", "member", "device", "invite"].filter((t) => t !== table)) await insert(parent, { ...validRow(parent), ...own(parent) });
+    return { ...validRow(table), ...own(table), ...(table === "invite" && col === "redeemed_by" ? { redeemed_at: T0 } : {}), [col]: bad }; // a row CHECK ties redeemed_by to redeemed_at
+  };
+
+  it.each(nulColumns)("%s.%s refuses a NUL byte, but for the pinned blind variants of migrations 0001-0010", async (table, col) => {
+    const blind = accepted(table, MEMBERS[table]?.[col] as ColumnSpec);
+    const valid = String(validRow(table)[col] ?? newId()); // a nullable column (an id) is NULL in validRow
+    for (const [at, bad] of nulVariants(valid)) {
+      const err = await guardsOff(table, async () => insert(table, await nulRow(table, col, bad)));
+      expect([at, err]).toEqual([at, blind.includes(at) ? null : expect.stringMatching(REFUSED)]);
+    }
+    if (blind.length) return; // a blind column would take the UPDATE and change the rows the later tests use
+    await guardOff(table, () => insert(table, validRow(table))); // a row to UPDATE (a key clash only means one is there already)
+    for (const [at, bad] of nulVariants(valid)) expect([at, await guardOff(table, () => sqlError(d1.members, `UPDATE ${table} SET ${col} = ?`, bad))]).toEqual([at, expect.stringMatching(REFUSED)]);
+  });
+
+  // forget_event is insert-only (forget_event_no_update), so only the INSERT path exists.
+  it.each(Object.entries(FORGET.forget_event ?? {}).filter(([, s]) => TEXT_CLASSES.includes(s.class)).map(([c]) => c))("forget_event.%s refuses a NUL byte, but for the pinned blind variants of forget_log 0001-0002", async (col) => {
+    const row: Record<string, string | number | null | Uint8Array> = { receipt_id: newId(), guild_key_hash: bytes(32), member_key_hash: bytes(32), action: "requested", at: T0, consent_group: "addons.inventory" };
+    const blind = accepted("forget_event", FORGET.forget_event?.[col] as ColumnSpec);
+    for (const [at, bad] of nulVariants(String(row[col]))) {
+      const r = { ...row, [col]: bad };
+      expect([at, await sqlError(d1.forgetLog, insertSql("forget_event", r), ...Object.values(r))]).toEqual([at, blind.includes(at) ? null : expect.stringMatching(REFUSED)]);
     }
   });
 
