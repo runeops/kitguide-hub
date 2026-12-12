@@ -259,6 +259,19 @@ Do these in order:
 
 ## 14. What is not here
 
-- The live rehearsal (H-11; the operator runs it).
+- The live rehearsal itself (H-11; the operator runs it, by section 15).
 - The board and DMs (H-13).
 - Anything that needs a paid plan.
+
+## 15. H-11 rehearsal (operator)
+
+The operator runs the H-11 rehearsal by hand, against a rehearsal hub, with synthetic data and the operator's own test Discord account only (MODULE rule 18). This lane, CI, bots and the pipeline never run it, and every step here is unverified until the operator has done it and filled the sheet. Fill in a copy of `docs/rehearsal-evidence.md` kept outside the repository as you go; never write an id, code, key or output into the repository. Before you start: the hub deployed frozen (section 6), the secrets (section 5), the Discord application and `/kit` (section 13). Two hub guilds, A and B, are used.
+
+1. **Create the two guilds.** Run `scripts/bootstrap-guild.mjs` with `--emit-sql` (the deployed-hub path of section 6) for guild A with its own `--label`, then for guild B with another `--label` and `--allow-additional-guild`. Apply each file by hand and check the guild count is `2`, both as section 6 says. Note both `guildId` values. The plan is that the one test Discord account owns both guilds; that is unverified until H-11.
+2. **Uploads on.** Redeploy with uploads on (section 6, step 4): `share`, and so `tenancy` and `forget`, need an unfrozen hub.
+3. **Log in to each guild in a browser,** A then B: open `https://<hub-host>/v1/login/begin?guild_id=<guild-id>` (the browser entry, which answers `302` to Discord; not an API call), approve as the test account and read the pairing code the callback page shows. A code lives 10 minutes and works once, so read both and go straight to the next step.
+4. **Pair (smoke).** `node scripts/rehearsal-client.mjs --base-url https://<hub-host> --phase pair`, with the guild ids and codes set as "Rehearsal client (operator)" (section 6) says: exit `0`. Each run spends both codes, so log in to both guilds again for fresh codes before every later run.
+5. **The evidence run.** With fresh codes, `--phase forget`: it runs `share` and `tenancy` first (22 checks), then member B leaves and forgets themselves. Evidence is exit `0`, `ok` true and 29 checks, every one `pass`. Keep the JSON object it prints in your copy of the sheet. If you ran `tenancy` on its own first, its uploads hold the 15-minute upload slot: wait 15 minutes and log in again before `forget`. The client's `forget` is evidence only for what a client can see.
+6. **Forget is one shot per rehearsal hub.** Member B, the owner of guild B, is now forgotten: `scripts/bootstrap-guild.mjs` refuses that label (exit `2`) and a third guild (at most two), and the client needs one sharer in each guild. Repeating `forget` needs a fresh rehearsal hub. `pair`, `share` and `tenancy` can be repeated with fresh codes, minding the 15-minute slot.
+7. **Hub-close and restore-replay: manual and unverified.** The client cannot check this step. Close the hub (section 10, step 1; how is itself an H-11 line item), take a drill copy of both D1s under `<persist-root>` as section 10 says, then run `node scripts/restore-replay.mjs --persist-root <persist-root> --hub closed --check-only`. exit `0`: `canReopen` true; exit `3`: keep the hub closed; exit `5`: stop and ask. Write the exit code, `canReopen` and the counts in the sheet, and reopen only on `canReopen` true (section 10).
+8. **Close the sheet.** Mark each line `pass`, `fail` or `not run`, with the date. Nothing in this section is verified until the operator has filled that sheet.
