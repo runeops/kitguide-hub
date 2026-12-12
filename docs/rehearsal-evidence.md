@@ -17,7 +17,7 @@ Result for each line: `pass`, `fail` or `not run`.
 | 3 | `/kit` registered: dry run, then the operator's own send (section 6) | ____ | ____ |
 | 4 | `/kit` smoke check in the test guild (section 13) | ____ | ____ |
 | 5 | Uploads on after the redeploy (section 6, step 4) | ____ | ____ |
-| 6 | Browser login to guild A and guild B shows a pairing code (section 15, step 3) | ____ | ____ |
+| 6 | Browser login to guild A and guild B shows a pairing code (section 15, step 4) | ____ | ____ |
 | 7 | `--phase pair`: exit `0` | ____ | ____ |
 | 8 | `--phase forget`: exit `0`, `ok` true, 29 checks, every one `pass` | ____ | ____ |
 | 9 | The refused check, if any: step, guild, status and error code | ____ | ____ |
