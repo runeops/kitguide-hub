@@ -15,6 +15,7 @@ import { UPLOAD_FREEZE_VAR, uploadsFrozen } from "../../src/killswitch/freeze.ts
 import { FakeDiscordIdP } from "../fake-discord.ts";
 import { ROOT } from "../helpers.ts";
 import { FAIL_CLOSED_STRINGS } from "../helpers-hub.ts";
+import { LANDED_FORGET_LOG_MIGRATIONS, LANDED_MEMBER_MIGRATIONS, migrationNames } from "../helpers-migrations.ts";
 
 const FREEZE_SRC = "src/killswitch/freeze.ts";
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
@@ -91,12 +92,9 @@ describe("storage: an env var, not a secret, not a binding, not a D1 row", () =>
     }
   });
 
-  it("adds no migration (the migration files are the pre-H-08b set)", () => {
-    expect(readdirSync(join(ROOT, "migrations/members")).sort()).toEqual([
-      "0001_init.sql", "0002_consent_drops_sections.sql", "0003_signed_writes.sql", "0004_oauth_start.sql", "0005_oauth_callback.sql",
-      "0006_device_pair.sql", "0007_upload.sql", "0008_forget_guard_v2.sql", "0009_replay_cursor.sql", "0010_login_throttle.sql", "0011_character_claim.sql",
-    ]);
-    expect(readdirSync(join(ROOT, "migrations/forget-log")).sort()).toEqual(["0001_init.sql", "0002_consent_group.sql"]);
+  it("adds no migration for H-08b: the landed migration files are unchanged (a later migration appends)", () => {
+    expect(migrationNames(join(ROOT, "migrations/members")).slice(0, LANDED_MEMBER_MIGRATIONS.length)).toEqual([...LANDED_MEMBER_MIGRATIONS]);
+    expect(migrationNames(join(ROOT, "migrations/forget-log")).slice(0, LANDED_FORGET_LOG_MIGRATIONS.length)).toEqual([...LANDED_FORGET_LOG_MIGRATIONS]);
   });
 
   it("mounts no new route but the per-guild freeze pair (hub-h-guild-freeze-routes): no other path names a freeze, kill or meta", () => {

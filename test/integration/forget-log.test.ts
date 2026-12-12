@@ -13,6 +13,7 @@ import { assertCompletedNotBeforeRequest, healAt, ORPHAN_GRACE_MS, planCycles, R
 import { fakeSnowflake } from "../fake-discord.ts";
 import { bytes, localD1s, newId, sqlError, type LocalD1s } from "../helpers-d1.ts";
 import { tempDir } from "../helpers.ts";
+import { migrationsAfter } from "../helpers-migrations.ts";
 
 let d1: LocalD1s;
 const receiptId = newId();
@@ -184,7 +185,7 @@ describe("forget_log migration 0002: consent_group (H-07a)", () => {
   it("is additive: a forget_log at 0001 with events takes 0002; every earlier event survives unchanged with consent_group NULL, and the append-only triggers still hold", async () => {
     const only0001 = tempDir();
     cpSync(MIGRATION_DIRS.forget_log, only0001, { recursive: true });
-    rmSync(join(only0001, "0002_consent_group.sql"));
+    for (const name of migrationsAfter(MIGRATION_DIRS.forget_log, 1)) rmSync(join(only0001, name));
     const fresh = await localD1s(false);
     try {
       expect(await applyMigrations(fresh.forgetLog as never, only0001)).toEqual(["0001_init.sql"]);
@@ -192,7 +193,7 @@ describe("forget_log migration 0002: consent_group (H-07a)", () => {
       for (const [action, at] of [["requested", 1], ["completed", 2], ["verified", 3]] as const) await fresh.forgetLog.prepare(old).bind(newId(), bytes(32), bytes(32), action, at).run();
       const cols = "event_id, receipt_id, hex(guild_key_hash) AS g, hex(member_key_hash) AS m, action, at";
       const before = (await fresh.forgetLog.prepare(`SELECT ${cols} FROM forget_event ORDER BY event_id`).all()).results;
-      expect(await applyMigrations(fresh.forgetLog as never, MIGRATION_DIRS.forget_log)).toEqual(["0002_consent_group.sql"]);
+      expect(await applyMigrations(fresh.forgetLog as never, MIGRATION_DIRS.forget_log)).toEqual(migrationsAfter(MIGRATION_DIRS.forget_log, 1));
       const after = (await fresh.forgetLog.prepare(`SELECT ${cols}, consent_group FROM forget_event ORDER BY event_id`).all()).results;
       expect(after).toEqual(before.map((r) => ({ ...r, consent_group: null })));
       expect(await sqlError(fresh.forgetLog, "UPDATE forget_event SET consent_group = 'addons.inventory'")).toMatch(/forget_log is append-only/);

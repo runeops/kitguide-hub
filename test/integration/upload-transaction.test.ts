@@ -19,6 +19,7 @@ import { commitHeartbeat, commitUpload, UPLOAD_SLOT_MS, UploadThrottled, type Up
 import { compareStamps, parseStamp } from "../../src/validate/stamp.ts";
 import { localD1s, newId, sqlError } from "../helpers-d1.ts";
 import { ROOT, tempDir } from "../helpers.ts";
+import { migrationsAfter } from "../helpers-migrations.ts";
 import { addMember, MIN, openHub, recordingD1, seedGuild, T0, TestDevice, type Hub, type TestMember } from "../helpers-hub.ts";
 
 let hub: Hub;
@@ -721,11 +722,7 @@ describe("member migration 0007", () => {
   it("applies on top of 0006 with data: existing rows keep their values; new columns default to 0 (the slot: never taken, free) / NULL (the device mark); the claim table is empty", async () => {
     const dir = tempDir();
     cpSync(MIGRATION_DIRS.members, dir, { recursive: true });
-    rmSync(join(dir, "0007_upload.sql"));
-    rmSync(join(dir, "0008_forget_guard_v2.sql")); // H-07b: later migrations go too (numbered with no gaps)
-    rmSync(join(dir, "0009_replay_cursor.sql")); // H-07c
-    rmSync(join(dir, "0010_login_throttle.sql")); // H-10a
-    rmSync(join(dir, "0011_character_claim.sql")); // hub-v-claim-data
+    for (const name of migrationsAfter(MIGRATION_DIRS.members, 6)) rmSync(join(dir, name)); // 0007 and every later migration (numbered with no gaps)
     const d1 = await localD1s(false);
     try {
       expect(await applyMigrations(d1.members as never, dir)).toHaveLength(6);
@@ -736,7 +733,7 @@ describe("member migration 0007", () => {
       await run("INSERT INTO member (guild_id, member_id, role, status, last_upload_at, created_at, updated_at) VALUES (?, ?, 'member', 'active', ?, ?, ?)", g, mm, T0, T0, T0);
       await run("INSERT INTO device (guild_id, member_id, device_id, key_alg, public_key, created_at) VALUES (?, ?, ?, 'ed25519', ?, ?)", g, mm, newId(), new Uint8Array(32), T0);
       await run("INSERT INTO section (guild_id, member_id, kind, section_version, catalog_version, consent_group, observed_at, received_at, refreshed_at, expires_at, content_hash, body) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, '{}')", g, mm, KIND, KIND, T0, T0, T0, T0 + 1000, new Uint8Array(32));
-      expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual(["0007_upload.sql", "0008_forget_guard_v2.sql", "0009_replay_cursor.sql", "0010_login_throttle.sql", "0011_character_claim.sql"]);
+      expect(await applyMigrations(d1.members as never, MIGRATION_DIRS.members)).toEqual(migrationsAfter(MIGRATION_DIRS.members, 6));
       const one = async (sql: string) => (await d1.members.prepare(sql).all()).results;
       expect(await one("SELECT observed_at, observed_sub_ns FROM section")).toEqual([{ observed_at: T0, observed_sub_ns: 0 }]);
       // A member carried forward from 0006 has never taken a slot: 0, which is free (review round 1; never NULL).
