@@ -236,6 +236,8 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     ["characterClaimPut", "claims: record one claim (new row)", M3, { char_key: "ōrin-vael", state: "claimed", claimed_at: T0 }],
     ["characterClaimList", "claims: the member's own rows (2, set up just before)", M2, {}, () => seedClaims(M2)],
     ["characterClaimForget", "forget: the member's claims (2, set up just before)", M2, {}, () => seedClaims(M2)],
+    // hub-v-claim-routes (appended): drop one unticked key of the claim set.
+    ["characterClaimDrop", "claims: drop one unticked key (2 set up just before)", M2, { char_key: "kelvan-doru" }, () => seedClaims(M2)],
   ];
 }
 

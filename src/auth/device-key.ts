@@ -111,6 +111,10 @@ export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   member_remove: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
   /** hub-h-guild-freeze-routes: an active officer or owner sets the guild frozen (Kitguide Lead R-F2 a, R-F3 a). */
   freeze: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
+  /** hub-v-claim-routes: an active member sets their own character claim set (refused while frozen; Lead Q3 a). */
+  character_claim: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
+  /** hub-v-claim-routes: any live member deletes all their own claims, also while frozen (Lead Q2 a, like self_forget). */
+  character_unlink: { minRole: "member", memberStatuses: "active_pending_suspended", onFreeze: "allow" },
 };
 
 export interface SignedParts {

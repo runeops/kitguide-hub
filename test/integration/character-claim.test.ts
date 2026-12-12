@@ -133,7 +133,7 @@ describe("character_claim: the key alphabet agrees with the reader (src/verify/n
 describe("character_claim: the three statements", () => {
   it("are exactly put (insert or ignore), list and forget, member-scoped", () => {
     const names = Object.keys(QUERIES).filter((n) => /characterclaim/i.test(n) || QUERIES[n as keyof typeof QUERIES].sql.includes("character_claim"));
-    expect(names.sort()).toEqual(["characterClaimForget", "characterClaimList", "characterClaimPut"]);
+    expect(names.sort()).toEqual(["characterClaimDrop", "characterClaimForget", "characterClaimList", "characterClaimPut"]);
     for (const n of names) expect(QUERIES[n as keyof typeof QUERIES].scope).toBe("member");
   });
 
@@ -223,6 +223,6 @@ describe("character_claim: no clock, no cron, tick budget 47", () => {
   it("nothing in the Worker names the table or its statements but the allowlist, their declaration and the forget wiring", () => {
     const files = readdirSync(join(ROOT, "src"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
     const naming = files.filter((f) => /characterClaim|character_claim/.test(readFileSync(join(ROOT, "src", f), "utf8")));
-    expect(naming.map((f) => f.replaceAll("\\", "/")).sort()).toEqual(["db/columns.ts", "db/queries.ts", "forget/manifest.ts", "forget/member.ts"]);
+    expect(naming.map((f) => f.replaceAll("\\", "/")).sort()).toEqual(["auth/device-key.ts", "db/columns.ts", "db/queries.ts", "forget/manifest.ts", "forget/member.ts", "routes/characters.ts"]);
   });
 });

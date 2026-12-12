@@ -103,9 +103,10 @@ describe("storage: an env var, not a secret, not a binding, not a D1 row", () =>
     expect(Object.entries(SIGNED_ROUTES).map(([p, [m]]) => `${m} ${p}`)).toEqual([
       "POST /v1/admin/invites", "POST /v1/admin/approve", "POST /v1/upload", "POST /v1/consent/grant", "POST /v1/heartbeat",
       "POST /v1/consent/revoke", "POST /v1/me/forget", "POST /v1/admin/members/remove", "POST /v1/admin/freeze", "POST /v1/admin/unfreeze",
+      "POST /v1/verify/bnet/claim", "POST /v1/verify/bnet/unlink",
     ]);
     const all = [SIGNED_ROUTES, START_ROUTES, CALLBACK_ROUTES, PAIR_ROUTES, SIGNED_READ_ROUTES].flatMap((t) => Object.keys(t));
-    expect(all.length).toBe(17);
+    expect(all.length).toBe(20);
     expect(all.filter((p) => /freeze|kill|meta/i.test(p))).toEqual(["/v1/admin/freeze", "/v1/admin/unfreeze"]);
   });
 });

@@ -426,9 +426,19 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 
 Refusals on the way: a used, revoked or expired invite `403 invite_invalid`; a bad pairing code `403 pairing_invalid`; too many failed invite codes, starts or pairs from one client `429 rate_limited` with `Retry-After`. End-to-end acceptance: `test/integration/enroll-e2e.test.ts`.
 
+## Character claims (hub-v-claim-routes)
+
+The member's own claim of which characters are theirs (format `guildhub-verify` v1, `formats/guildhub-verify/v1/README.md`). A key is the whole character folder name, normalised; it is opaque. Nothing here calls Blizzard or anything else outside the hub.
+
+- **`POST /v1/verify/bnet/claim`** (signed write, action `character_claim`). Body: a `claim` document, 0 to 20 keys. The list is the member's whole claim set: a new key is stored as `claimed`, a stored key no longer listed is deleted (whatever its state), a stored key still listed is kept as it is. An unchanged list writes only the replay row, so a replay is still `401 auth_replayed`. Only an `active` member may claim (pending `403 member_pending`); refused while the guild is frozen or closed. Answer: `200 {"ok":true,"added":<n>,"removed":<n>}`. A document the reader refuses is `422 invalid_claim` with `reasons: [{code, path}]` (a reader code and a JSON Pointer, never a value); nothing is written. A body over 4096 bytes is `413 body_too_large` first.
+- **`POST /v1/verify/bnet/unlink`** (signed write, action `character_unlink`). Body exactly `{}` (else `400 bad_request`). Deletes every claim of the member and writes one audit row `character_unlink` (actor and subject: the member, so a forget deletes it). Any live member (active, pending or suspended); allowed while the guild is frozen; a closed guild refuses it (leave with `POST /v1/me/forget`). Answer: `200 {"ok":true,"removed":<n>}`.
+- **`GET /v1/me/characters`** (signed read, no body, no query; writes nothing). The member's own rows as the `characters` document: `served_at` and each `{key, state, claimed_at, verified_at}`, keys sorted, instants as whole-second UTC strings (truncated), `verified_at` null unless the state is `verified`. A closed guild is `403 guild_closed`; a frozen one still answers. Another guild's header is `401 auth_invalid`.
+- The 20-key cap is the reader's, per request. Two claims in flight at once (Lead Q5) can both read the old set and each add its own keys, so the member may hold more than 20 rows, and this read may list them, until the next claim, which deletes every key it does not list. The cap is not enforced inside the claim batch: the statement dialect (`src/db/tenant.ts`) allows no count sub-select, and an insert that copies the tenant keys from the member's own claims cannot write the first one. V7's trigger (member migration 0012) is the in-database cap.
+- A claim row ends only when the member drops it from a later claim, unlinks, or is forgotten (`POST /v1/me/forget` and an officer's removal delete it with the rest). There is no expiry.
+
 ## Freeze
 
-While the guild is frozen, every signed write is refused with `403 guild_frozen` (the consent revoke, H-07a, included), except a member's own forget (H-07b) and an officer's unfreeze (H-08). Pending and suspended members may still forget themselves. Each refused request leaves one audit row (action, actor member id, time; no device id, body or Discord ID), and a replay of that request adds no second row. A refused upload (H-05b2) or heartbeat (H-05c) is audited at most once per device per 15-minute window of the hub clock (:00, :15, :30, :45 UTC), uploads and heartbeats together: the window's later refusals from that device are refused the same way and add no row. A `closed` guild refuses every signed write with `403 guild_closed` except a member's own forget (H-07b: `POST /v1/me/forget`, for active, pending and suspended members alike).
+While the guild is frozen, every signed write is refused with `403 guild_frozen` (the consent revoke, H-07a, included), except a member's own forget (H-07b), a member's character unlink (hub-v-claim-routes, Lead Q2) and an officer's unfreeze (H-08). Pending and suspended members may still forget themselves. Each refused request leaves one audit row (action, actor member id, time; no device id, body or Discord ID), and a replay of that request adds no second row. A refused upload (H-05b2) or heartbeat (H-05c) is audited at most once per device per 15-minute window of the hub clock (:00, :15, :30, :45 UTC), uploads and heartbeats together: the window's later refusals from that device are refused the same way and add no row. A `closed` guild refuses every signed write with `403 guild_closed` except a member's own forget (H-07b: `POST /v1/me/forget`, for active, pending and suspended members alike).
 
 ## Error codes
 
@@ -445,7 +455,7 @@ Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value fro
 | 403 | `member_suspended` | The signer is suspended (also when suspended while the write was in flight; `GET /v1/guild/addons` included). Pair: the code's member is suspended. Callback (login): the member is suspended (also while the callback was in flight); no pairing code |
 | 403 | `forbidden_role` | The route needs an officer, or the owner for officer invites (also when demoted in flight). (H-07b) Removal: an officer naming an officer or an owner, or an owner naming another owner (also when the subject was promoted in flight) |
 | 403 | `forbidden_self` | Removal (H-07b): the subject is the signer; leave with `POST /v1/me/forget` |
-| 403 | `guild_frozen` | The guild is frozen; only self-forget and unfreeze pass. The refusal is audited. The OAuth starts and the callback are refused too (not audited) |
+| 403 | `guild_frozen` | The guild is frozen; only self-forget, character unlink and unfreeze pass. The refusal is audited. The OAuth starts and the callback are refused too (not audited) |
 | 403 | `guild_closed` | The guild is closed (`GET /v1/me` and `GET /v1/guild/addons` included; a frozen guild still answers them). Only `POST /v1/me/forget` passes a closed guild (H-07b) |
 | 400 | `oauth_state_invalid` | Callback: no state or cookie, a malformed one, a state without its own cookie, or a state that is unknown, expired or already used |
 | 400 | `oauth_denied` | Callback: Discord sent back an error (the member declined) or no code; the state is used up |
@@ -467,6 +477,7 @@ Every error body is `{"ok":false,"error":"<code>"}`. It never echoes a value fro
 | 422 | `future_stamp` | Upload: a stamp more than 10 minutes after the hub clock (at full precision) |
 | 422 | `implausible_stamp` | Upload: a stamp that does not parse or is before 2026-01-01 |
 | 403 | `consent_required` | Upload: a section without the member's active consent at its versions; nothing stored |
+| 422 | `invalid_claim` | Character claim: the document fails the `guildhub-verify` claim reader; `reasons` holds one `{code, path}` (a code and a JSON Pointer only); nothing written |
 | 422 | `unknown_consent_group` | Consent grant or revoke: the group is not one the hub's catalog names; nothing written |
 | 409 | `consent_version_mismatch` | Consent grant or revoke: the catalog or section version is not the hub's current one; nothing written |
 | 404 | `consent_not_granted` | Consent revoke (H-07a): the member never granted this group; nothing written |

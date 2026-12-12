@@ -43,6 +43,7 @@ import { readMe } from "./routes/me.ts";
 import { pairDevice } from "./routes/pair.ts";
 import { readGuildAddons } from "./routes/read.ts";
 import { uploadShare } from "./routes/upload.ts";
+import { claimCharacters, readCharacters, unlinkCharacters } from "./routes/characters.ts";
 import { scheduledTick, type TickResult } from "./forget/purge.ts";
 import { outboundFetch, systemClock } from "./runtime.ts";
 import type { Clock } from "./time.ts";
@@ -87,6 +88,9 @@ export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>
   /** hub-h-guild-freeze-routes: an active officer or owner freezes / unfreezes their own guild (last, in this order). */
   "/v1/admin/freeze": ["POST", freezeGuild],
   "/v1/admin/unfreeze": ["POST", unfreezeGuild],
+  /** hub-v-claim-routes: the member's own character claim set, then unlink (src/routes/characters.ts; after unfreeze). */
+  "/v1/verify/bnet/claim": ["POST", claimCharacters],
+  "/v1/verify/bnet/unlink": ["POST", unlinkCharacters],
 };
 
 /**
@@ -134,6 +138,8 @@ export const SIGNED_READ_ROUTES: Readonly<Record<string, readonly [string, HubRo
   "/v1/me": ["GET", readMe],
   /** H-06b: the guild addon matrix, the live, covered sections of the guild's active sharers that the viewer may see. */
   "/v1/guild/addons": ["GET", readGuildAddons],
+  /** hub-v-claim-routes: the member's own character claims as the guildhub-verify characters document. */
+  "/v1/me/characters": ["GET", readCharacters],
 };
 
 const ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = { ...SIGNED_ROUTES, ...START_ROUTES, ...BEGIN_ROUTES, ...CALLBACK_ROUTES, ...PAIR_ROUTES, ...SIGNED_READ_ROUTES };

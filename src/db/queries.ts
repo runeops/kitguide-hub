@@ -86,7 +86,8 @@
 //     section only). request_nonce is never system scope (its backlog purge is H-10's).
 // Character claims (hub-v-claim-data; member migration 0011): characterClaimPut (insert or ignore: it never overwrites a
 // row), characterClaimList (the member's own rows) and characterClaimForget (in memberForgetCalls). Nothing else calls
-// them yet; the claim route, its transitions and the officer reads come with the slices that use them.
+// them yet; the claim route, its transitions and the officer reads come with the slices that use them. hub-v-claim-routes:
+// src/routes/characters.ts adds characterClaimDrop (one unlisted key) and calls Put, List and Forget (unlink).
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member" | "system";
@@ -345,6 +346,12 @@ export const QUERIES = {
     scope: "member",
     sql: "INSERT INTO character_claim (guild_id, member_id, char_key, state, claimed_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (guild_id, member_id, char_key) DO NOTHING",
     binds: ["guild_id", "member_id", "char_key", "state", "claimed_at"],
+  },
+  /** hub-v-claim-routes: one stored key the member no longer lists (any state), in the claim batch. */
+  characterClaimDrop: {
+    scope: "member",
+    sql: "DELETE FROM character_claim WHERE guild_id = ? AND member_id = ? AND char_key = ?",
+    binds: ["guild_id", "member_id", "char_key"],
   },
   characterClaimList: {
     scope: "member",

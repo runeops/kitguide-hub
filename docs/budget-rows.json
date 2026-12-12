@@ -463,6 +463,11 @@
       "rows_read": 4,
       "rows_written": 2
     },
+    "members.characterClaimDrop": {
+      "case": "claims: drop one unticked key (2 set up just before)",
+      "rows_read": 1,
+      "rows_written": 1
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,

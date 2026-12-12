@@ -86,6 +86,8 @@ const PRICE: Readonly<Record<string, readonly string[]>> = {
   "POST /v1/admin/members/remove": [UNTHROTTLED, "statements/members.memberForget", "statements/forget_log.appendForgetEvent"],
   "POST /v1/admin/freeze": [UNTHROTTLED, "signed_writes/freeze/request"],
   "POST /v1/admin/unfreeze": [UNTHROTTLED, "signed_writes/unfreeze/request"],
+  "POST /v1/verify/bnet/claim": [UNTHROTTLED, "signed_writes/approve/request", "statements/members.characterClaimPut", "statements/members.characterClaimDrop"],
+  "POST /v1/verify/bnet/unlink": [UNTHROTTLED, "signed_writes/approve/request", "statements/members.characterClaimForget"],
   "POST /v1/enroll/start": [ADMITTED, "oauth_starts/enroll_start/request", ATTACK],
   "POST /v1/login/start": [ADMITTED, "oauth_starts/login_start/request", ATTACK],
   "GET /v1/enroll/begin": [ADMITTED, "oauth_starts/enroll_start/request", ATTACK],
@@ -95,6 +97,7 @@ const PRICE: Readonly<Record<string, readonly string[]>> = {
   "GET /v1/devices/me": ["reads only", "device_me/active"],
   "GET /v1/me": ["reads only", "me/one_section"],
   "GET /v1/guild/addons": ["reads only", "guild_addons/five_sharers"],
+  "GET /v1/me/characters": ["reads only", "statements/members.guildGet", "statements/members.memberGet", "statements/members.characterClaimList"],
   "POST /discord/interactions": ["reads only", ...KIT_STATEMENTS.map((s) => `statements/members.${s}`)],
   "GET /health": ["no-d1"], "GET /consent/": ["no-d1"], "GET /oauth-callback/": ["no-d1"], "GET /tokens.css": ["no-d1"],
 };

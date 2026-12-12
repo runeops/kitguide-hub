@@ -121,15 +121,18 @@ export const AUDIT_ACTIONS = [
   /** hub-h-guild-freeze-routes: an officer or owner froze / unfroze the guild (actor = the officer; no subject). */
   "guild_freeze",
   "guild_unfreeze",
+  /** hub-v-claim-routes: the member unlinked every character claim (actor = subject = the member, so forget deletes it). */
+  "character_unlink",
 ] as const;
 /**
  * Signed-write action kinds (H-04b; request_nonce.action, a code_enum: a new kind needs no migration). Their guard
  * requirements live in src/auth/device-key.ts SIGNED_ACTIONS. freeze and unfreeze are POST /v1/admin/freeze and
  * /v1/admin/unfreeze (hub-h-guild-freeze-routes). upload is POST
  * /v1/upload (H-05b2), heartbeat POST /v1/heartbeat and consent_grant POST /v1/consent/grant (H-05c), consent_revoke POST
- * /v1/consent/revoke (H-07a), self_forget POST /v1/me/forget and member_remove POST /v1/admin/members/remove (H-07b).
+ * /v1/consent/revoke (H-07a), self_forget POST /v1/me/forget and member_remove POST /v1/admin/members/remove (H-07b),
+ * character_claim POST /v1/verify/bnet/claim and character_unlink POST /v1/verify/bnet/unlink (hub-v-claim-routes).
  */
-export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat", "consent_grant", "consent_revoke", "member_remove", "freeze"] as const;
+export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat", "consent_grant", "consent_revoke", "member_remove", "freeze", "character_claim", "character_unlink"] as const;
 /** Allowed signer statuses for a signed write (request_nonce.member_statuses): statuses joined by "_". */
 export const MEMBER_STATUS_SETS = ["active", "active_pending_suspended", "active_pending"] as const;
 /**

@@ -118,8 +118,10 @@ describe("guard requirements (Kitguide Lead ruling 2026-12-03 #3)", () => {
       consent_revoke: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
       member_remove: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
       freeze: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
+      character_claim: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
+      character_unlink: { minRole: "member", memberStatuses: "active_pending_suspended", onFreeze: "allow" },
     });
-    expect(Object.entries(SIGNED_ACTIONS).filter(([, r]) => r.onFreeze === "allow").map(([a]) => a).sort()).toEqual(["self_forget", "unfreeze"]);
+    expect(Object.entries(SIGNED_ACTIONS).filter(([, r]) => r.onFreeze === "allow").map(([a]) => a).sort()).toEqual(["character_unlink", "self_forget", "unfreeze"]);
     for (const r of Object.values(SIGNED_ACTIONS)) expect(MEMBER_STATUS_SETS).toContain(r.memberStatuses);
   });
 });

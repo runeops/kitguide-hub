@@ -51,6 +51,9 @@ const FIXTURES: Record<string, () => Promise<unknown>> = {
   // hub-h-guild-freeze-routes: mounted last, freeze then unfreeze, so the shared guild ends active.
   "/v1/admin/freeze": () => Promise.resolve({}),
   "/v1/admin/unfreeze": () => Promise.resolve({}),
+  // hub-v-claim-routes: the owner claims one character, then unlinks.
+  "/v1/verify/bnet/claim": () => Promise.resolve({ format: "guildhub-verify", schema_version: 1, kind: "claim", characters: [{ key: "kelvan-doru" }] }),
+  "/v1/verify/bnet/unlink": () => Promise.resolve({}),
 };
 
 /** H-07b: who signs a route's fixture when it is not the owner (a self-forget must not forget the owner the other tests use). */

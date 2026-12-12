@@ -40,7 +40,7 @@ describe("declared statements", () => {
 
   it("declares no DELETE but the expiry trims, the OAuth state take, the pair batch's code take and claim clear, the upload batch's claim clear and (H-07b) the full-member forget's deletes (purge is H-07c), and never selects Discord ciphertext outside memberGetDiscord", () => {
     expect(entries.filter(([, s]) => s.sql.startsWith("DELETE")).map(([n]) => n)).toEqual([
-      "requestNonceTrim", "attemptCountTrim", "oauthStateTake", "oauthStateTrim", "pairingTake", "pairClaimClear", "uploadClaimClear",
+      "characterClaimDrop", "requestNonceTrim", "attemptCountTrim", "oauthStateTake", "oauthStateTrim", "pairingTake", "pairClaimClear", "uploadClaimClear",
       "sectionForget", "consentForget", "contactForget", "characterClaimForget", "pairingForget", "inviteForgetCreator", "inviteForgetRedeemer", "auditForgetActor", "auditForgetSubject", "requestNonceForget", "deviceForget", "memberForget",
       // H-07c: the expiry purge (src/forget/purge.ts).
       "tombstoneExpire", "sectionExpire",
