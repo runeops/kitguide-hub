@@ -179,7 +179,8 @@ export function refuseQuery(request: Request): void {
 /**
  * Read the signing headers and body and build the canonical string; does not check the signature. Any query string
  * (refuseQuery): 400 bad_request, before anything else is read. Missing or malformed headers: 401 auth_missing.
- * Outside the window: 401 auth_stale with the hub's Date header (App contract (c)), echoing nothing.
+ * Outside the window: 401 auth_stale with the hub's Date header (App contract (c)), echoing nothing. A NUL in the body:
+ * 400 bad_request before any read or write, so no guard probe or freeze audit runs for it (ADR 0001, "The NUL blind spot").
  */
 export async function readSignedRequest(request: Request, clock: Clock, bodyLimit = SIGNED_BODY_LIMIT): Promise<SignedRequest> {
   refuseQuery(request);
@@ -192,10 +193,14 @@ export async function readSignedRequest(request: Request, clock: Clock, bodyLimi
   const now = clock.now();
   if (!timestampOk(timestamp, now)) throw new HttpError(401, "auth_stale", { Date: new Date(now).toUTCString() });
   const body = await readBody(request, bodyLimit);
+  if (hasNul(body)) throw new HttpError(400, "bad_request");
   // No query reaches here (refuseQuery), so the signed path is the pathname exactly as sent.
   const message = canonicalString({ method: request.method, path: new URL(request.url).pathname, timestamp, guildId, deviceId, bodySha256Hex: toHex(await sha256(body)) });
   return { guildId, deviceId, timestamp: Number(timestamp), signature, body, message };
 }
+
+/** A raw 0x00 byte, or a JSON \u0000 escape (not one whose own backslash is escaped). */
+export const hasNul = (body: Uint8Array): boolean => body.includes(0) || /(?<!\\)(?:\\\\)*\\u0000/.test(new TextDecoder().decode(body));
 
 /** What signed requests need from the hub (src/routes/deps.ts HubDeps satisfies it). */
 export interface SignerDeps {

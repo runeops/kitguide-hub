@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { toBase64Url } from "../../src/crypto/encoding.ts";
 import { COLUMNS, TEXT_CLASSES, type ColumnSpec } from "../../src/db/columns.ts";
-import type { D1Database, D1PreparedStatement } from "../../src/db/d1.ts";
+import type { D1Database, D1PreparedStatement, D1Result } from "../../src/db/d1.ts";
 import { CATALOG_KEY_RE, ID_RE } from "../../src/db/tenant.ts";
 import * as router from "../../src/index.ts";
 import { ROOT } from "../helpers.ts";
@@ -24,14 +24,17 @@ it.each(specs.filter(([, s]) => ["id", "enum", "code_enum", "catalog_key"].inclu
 // Every route of every exported *_ROUTES table but the signed reads; each string field of a fixture's fresh request takes each variant.
 const WRITE_ROUTES = Object.entries(router).filter(([k]) => k.endsWith("_ROUTES") && k !== "SIGNED_READ_ROUTES").flatMap(([, t]) => Object.entries(t as unknown as Record<string, readonly [string]>).map(([p, [m]]) => [p, m] as const));
 type Fields = Record<string, unknown>; type Fixture = { fields: () => Fields | Promise<Fields>; send?: (f: Fields, path: string, method: string) => Promise<Request> | Request };
-let hub: Hub, g: Seeded, pairDev: TestDevice, cookie = "", ip = 0, bound: unknown[] = []; // bound: every value the spy D1s saw bound
+let hub: Hub, g: Seeded, pairDev: TestDevice, cookie = "", ip = 0, bound: unknown[] = [], writes = 0; // every value the spy D1s saw bound; rows they wrote
 const spy = (db: D1Database): D1Database => {
   const raw = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
-  const wrap = (s: D1PreparedStatement): D1PreparedStatement => ((w: D1PreparedStatement) => (raw.set(w, s), w))({ bind: (...v) => (bound.push(...v), wrap(s.bind(...v))), run: <T>() => s.run<T>(), all: <T>() => s.all<T>() });
-  return { prepare: (sql) => wrap(db.prepare(sql)), batch: (ss) => db.batch(ss.map((s) => raw.get(s) ?? s)) };
+  const wrote = <R extends { meta: { rows_written?: number } }>(rs: R[]) => (rs.forEach((r) => (writes += r.meta.rows_written ?? 0)), rs); // a committed statement only
+  const wrap = (s: D1PreparedStatement): D1PreparedStatement => ((w: D1PreparedStatement) => (raw.set(w, s), w))({ bind: (...v) => (bound.push(...v), wrap(s.bind(...v))),
+    run: async <T>() => wrote([await s.run<T>()])[0] as D1Result<T>, all: async <T>() => wrote([await s.all<T>()])[0] as D1Result<T> });
+  return { prepare: (sql) => wrap(db.prepare(sql)), batch: async <T>(ss: D1PreparedStatement[]) => wrote(await db.batch<T>(ss.map((s) => raw.get(s) ?? s))) };
 };
 const leaves = (o: unknown, at: string[] = []): [string[], string][] => typeof o === "string" ? [[at, o]] : o && typeof o === "object" ? Object.entries(o).flatMap(([k, v]) => leaves(v, [...at, k])) : [];
 const setAt = (o: Fields, at: string[], v: string): Fields => ((c) => ((at.slice(0, -1).reduce<Fields>((p, k) => p[k] as Fields, c)[at.at(-1) ?? ""] = v), c))(structuredClone(o));
+const status = (st: string) => hub.raw("UPDATE guild SET status = ? WHERE guild_id = ?", st, g.guildId);
 const client = () => `2001:db8:${(++ip).toString(16)}::1`; // a fresh /64 per request, so no attempt limit answers first
 const fromClient = (f: Fields, path: string, method: string) => new Request(`${HOST}${path}${method === "GET" ? `?${new URLSearchParams(f as Record<string, string>).toString()}` : ""}`,
   { method, headers: { "CF-Connecting-IP": client(), "Content-Type": "application/json" }, ...(method === "GET" ? {} : { body: JSON.stringify(f) }) });
@@ -55,13 +58,16 @@ describe("every write route refuses a NUL byte in each request field before it i
     expect(Object.keys(FIXTURES).sort()).toEqual(WRITE_ROUTES.map(([p]) => p).sort());
     for (const h of ["Kitguide-Guild", "Cookie"]) expect(() => new Headers({ [h]: `${"0".repeat(32)}\0` })).toThrow();
   });
-  it.each(WRITE_ROUTES)("%s (%s): 4xx, and no bound value holds a NUL", async (path, method) => {
+  // Active and frozen: a frozen guild's guard refusal is audited (tombstone and audit rows), so malformed input must be refused before it.
+  it.each(WRITE_ROUTES.flatMap((r) => (["active", "frozen"] as const).map((st) => [...r, st] as const)))("%s (%s), guild %s: 4xx, no bound value holds a NUL, no D1 write", async (path, method, st) => {
     const fx = FIXTURES[path] ?? none, send = fx.send ?? ((f: Fields) => hub.sign(g.owner.device, g.guildId, method, path, f));
-    for (const [i] of leaves(await fx.fields()).entries()) for (let k = 0; k < 5; k++) {
+    for (const [i] of leaves(await status("active").then(fx.fields)).entries()) for (let k = 0; k < 5; k++) {
+      await status("active"); // the fixture's seeding needs an active guild
       const f = await fx.fields(), [at, v] = leaves(f)[i] ?? [[], ""];
-      bound = [];
+      await status(st);
+      bound = []; writes = 0;
       const res = await hub.call(await send(setAt(f, at, nul(v)[k] ?? ""), path, method), spy(hub.d1.members), spy(hub.d1.forgetLog));
-      expect([at.join("."), k, Math.floor(res.status / 100), bound.filter((b) => typeof b === "string" && b.includes("\0"))]).toEqual([at.join("."), k, 4, []]);
+      expect([at.join("."), k, Math.floor(res.status / 100), bound.filter((b) => typeof b === "string" && b.includes("\0")), writes]).toEqual([at.join("."), k, 4, [], 0]);
     }
   });
 });

@@ -30,6 +30,7 @@ export async function startEnroll(request: Request, hub: HubDeps): Promise<Respo
   const body = parseJsonObject(await readBody(request, START_BODY_LIMIT), { guild_id: "string", invite_code: "string", linked_roles: "boolean?" });
   const idp = hub.idp();
   const guildId = await openGuild(hub, body.guild_id);
+  if (body.invite_code.includes("\0")) throw new HttpError(403, "invite_invalid"); // a NUL never reaches a write (ADR 0001, "The NUL blind spot")
   // Reserve before checking. The invite reservation counts as a failed invite unless the state batch releases it.
   const [, invite] = await reserveAttempts(hub.tenant, hub.clock, guildId, ["oauth", "invite"], await clientKey(hub.keys, request), hub.limits);
   if (!invite) throw new Error("oauth start: no invite reservation");

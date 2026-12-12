@@ -68,6 +68,8 @@ export async function oauthCallback(request: Request, hub: HubDeps): Promise<Res
   const binding = cookieValue(request, STATE_COOKIE) ?? "";
   const guildId = STATE_RE.exec(state)?.[1];
   if (guildId === undefined || !BROWSER_RE.test(binding)) throw new HttpError(400, "oauth_state_invalid");
+  // A NUL in any parameter is refused before the state take writes (ADR 0001, "The NUL blind spot"); else a bad code takes the state.
+  if ([...q.values()].some((v) => v.includes("\0"))) throw new HttpError(400, "oauth_denied");
   const G: TenantContext = { guildId };
   const taken = await takeState(hub, guildId, state, binding);
 

@@ -171,13 +171,32 @@ describe("member D1 schema", () => {
     expect([...Object.keys(MEMBERS), ...Object.keys(FORGET)].filter((t) => !NUL_BLIND_TABLES.includes(t)).sort()).toEqual(["character_claim"]);
   });
 
+  // A pinned variant must really insert (review 1): each probe row hangs off fresh parents (guild, member, device, invite) keyed by the probed
+  // value where the column is such a key, and the probed table's guard triggers are off by ADR 0001's procedure (a spare version 65535
+  // enabled first, restored after), so only the CHECKs and foreign keys answer. A kg_nul_ trigger (the fix) is never switched off.
+  const guardsOff = async <T>(table: string, fn: () => Promise<T>): Promise<T> => {
+    const sqls = (await d1.members.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql NOT LIKE '%kg_nul_%'").bind(table).all<{ sql: string }>()).results;
+    const pairs = [...new Set(sqls.flatMap((t) => [...t.sql.matchAll(/guard_policy WHERE policy = '(\w+)' AND version = (\d+)/g)].map((m) => `${m[1]}:${m[2]}`)))].map((k) => k.split(":") as [string, string]);
+    const set = (p: string, v: string | number, st: string) => d1.members.prepare("UPDATE guard_policy SET state = ? WHERE policy = ? AND version = ?").bind(st, p, v).run();
+    const on = (await d1.members.prepare("SELECT policy, version FROM guard_policy WHERE state = 'enabled'").all<{ policy: string; version: number }>()).results;
+    const live = pairs.filter(([p, v]) => on.some((r) => r.policy === p && String(r.version) === v));
+    for (const [p, v] of live) { await d1.members.prepare("INSERT OR IGNORE INTO guard_policy (policy, version, state) VALUES (?, 65535, 'enabled')").bind(p).run(); await set(p, 65535, "enabled"); await set(p, v, "disabled"); }
+    try { return await fn(); } finally { for (const [p, v] of live) { await set(p, v, "enabled"); await set(p, 65535, "disabled"); } }
+  };
+  const nulRow = async (table: string, col: string, bad: string) => {
+    const keys: Record<string, string> = { guild_id: newId(), member_id: newId(), device_id: newId(), invite_id: newId() };
+    if (col in keys) keys[col] = bad;
+    const own = (t: string) => Object.fromEntries(Object.entries(keys).filter(([c]) => c in (MEMBERS[t] ?? {})));
+    for (const parent of ["guild", "member", "device", "invite"].filter((t) => t !== table)) await insert(parent, { ...validRow(parent), ...own(parent) });
+    return { ...validRow(table), ...own(table), ...(table === "invite" && col === "redeemed_by" ? { redeemed_at: T0 } : {}), [col]: bad }; // a row CHECK ties redeemed_by to redeemed_at
+  };
+
   it.each(nulColumns)("%s.%s refuses a NUL byte, but for the pinned blind variants of migrations 0001-0010", async (table, col) => {
     const blind = accepted(table, MEMBERS[table]?.[col] as ColumnSpec);
     const valid = String(validRow(table)[col] ?? newId()); // a nullable column (an id) is NULL in validRow
-    const sibling = table === "invite" && col === "redeemed_by" ? { redeemed_at: T0 } : undefined; // its row CHECK ties redeemed_by to redeemed_at
     for (const [at, bad] of nulVariants(valid)) {
-      const err = sibling ? await guardOff(table, () => insert(table, { ...validRow(table), ...sibling, [col]: bad })) : await probe(table, col, bad);
-      expect([at, REFUSED.test(err ?? "")]).toEqual([at, !blind.includes(at)]);
+      const err = await guardsOff(table, async () => insert(table, await nulRow(table, col, bad)));
+      expect([at, err]).toEqual([at, blind.includes(at) ? null : expect.stringMatching(REFUSED)]);
     }
     if (blind.length) return; // a blind column would take the UPDATE and change the rows the later tests use
     await guardOff(table, () => insert(table, validRow(table))); // a row to UPDATE (a key clash only means one is there already)
@@ -190,7 +209,7 @@ describe("member D1 schema", () => {
     const blind = accepted("forget_event", FORGET.forget_event?.[col] as ColumnSpec);
     for (const [at, bad] of nulVariants(String(row[col]))) {
       const r = { ...row, [col]: bad };
-      expect([at, REFUSED.test((await sqlError(d1.forgetLog, insertSql("forget_event", r), ...Object.values(r))) ?? "")]).toEqual([at, !blind.includes(at)]);
+      expect([at, await sqlError(d1.forgetLog, insertSql("forget_event", r), ...Object.values(r))]).toEqual([at, blind.includes(at) ? null : expect.stringMatching(REFUSED)]);
     }
   });
 
