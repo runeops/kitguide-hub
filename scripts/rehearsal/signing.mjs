@@ -14,12 +14,13 @@ export async function newDevice(guildId) {
   return {
     publicKey: Buffer.from(raw).toString("base64url"),
     deviceId,
-    /** Signs the exact body bytes; the timestamp is max(now, last + 1), so none is reused. @param {string} method @param {string} path @param {string} body @param {number} now */
-    async signed(method, path, body, now) {
+    /** Signs the exact body bytes; the timestamp is max(now, last + 1), so none is reused. `guild` (default this device's) is named in
+     * the header and the signed string. @param {string} method @param {string} path @param {string} body @param {number} now @param {string} [guild] */
+    async signed(method, path, body, now, guild = guildId) {
       const timestamp = String((last = Math.max(now, last + 1)));
       const bodySha256Hex = Buffer.from(await crypto.subtle.digest("SHA-256", bytes(body))).toString("hex");
-      const signature = await crypto.subtle.sign({ name: "Ed25519" }, privateKey, bytes(canonicalString({ method, path, timestamp, guildId, deviceId, bodySha256Hex })));
-      return { headers: { [HEADERS.guild]: guildId, [HEADERS.device]: deviceId, [HEADERS.timestamp]: timestamp, [HEADERS.signature]: Buffer.from(signature).toString("base64") }, body };
+      const signature = await crypto.subtle.sign({ name: "Ed25519" }, privateKey, bytes(canonicalString({ method, path, timestamp, guildId: guild, deviceId, bodySha256Hex })));
+      return { headers: { [HEADERS.guild]: guild, [HEADERS.device]: deviceId, [HEADERS.timestamp]: timestamp, [HEADERS.signature]: Buffer.from(signature).toString("base64") }, body };
     },
   };
 }

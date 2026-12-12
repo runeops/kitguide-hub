@@ -17,6 +17,8 @@ import { callbackRequest, createInvite, findLeaks, HOST, openHub, seedGuild, sta
 import { randomAlnum, ROOT, tempDir } from "../helpers.ts";
 import fixture from "../../formats/guildhub/v1/fixtures/valid/share.json" with { type: "json" };
 import { CATALOG } from "../../src/validate/catalog.ts";
+import { canonicalString, verifyEd25519 } from "../../src/auth/device-key.ts";
+import { REFUSALS } from "../../scripts/rehearsal/forget.mjs";
 
 const NO_NET = "data:text/javascript,globalThis.fetch=()=>{throw new Error('no network in tests')}";
 const [PAIR, ME, TS] = ["/v1/devices/pair", "/v1/devices/me", "Kitguide-Timestamp"];
@@ -243,10 +245,10 @@ describe("E: usage and environment refused first (exit 64, no request, no value 
 describe("G to J: memory only, never live, one phase, docs pinned by order and presence", () => {
   const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
   it("G: neither source writes, opens, spawns or opens a socket, dumps the environment or imports more than the pinned modules", () => {
-    const text = ["scripts/rehearsal-client.mjs", "scripts/rehearsal/signing.mjs", "scripts/rehearsal/share.mjs"].map(read).join("\n");
+    const text = ["scripts/rehearsal-client.mjs", "scripts/rehearsal/signing.mjs", "scripts/rehearsal/forget.mjs", "scripts/rehearsal/share.mjs"].map(read).join("\n");
     expect(text.match(/\b(writeFile|appendFile|createWriteStream|open|mkdir|mkdtemp|rename|copyFile|cp|unlink|rm|rmdir|symlink|truncate|spawn|exec|execFile|fork|homedir)(Sync)?\s*\(/g)).toBeNull();
     expect(text.match(/node:(fs|child_process|http|https|net|tls|dgram|os)\b|(stringify|keys|values|entries)\((process\.)?env\)|\.\.\.(process\.)?env\b|import\(/g)).toBeNull();
-    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "./rehearsal/share.mjs"', 'from "../src/auth/invite.ts"', 'from "../src/db/tenant.ts"', 'from "../../src/auth/device-key.ts"', 'from "../../formats/guildhub/v1/fixtures/valid/share.json"', 'from "../../src/validate/catalog.ts"', 'from "../../src/validate/envelope.ts"']);
+    expect(text.match(/from "[^"]+"/g)).toEqual(['from "node:url"', 'from "./rehearsal/signing.mjs"', 'from "./rehearsal/forget.mjs"', 'from "./rehearsal/share.mjs"', 'from "../src/auth/invite.ts"', 'from "../src/db/tenant.ts"', 'from "../../src/auth/device-key.ts"', 'from "../../formats/guildhub/v1/fixtures/valid/share.json"', 'from "../../src/validate/catalog.ts"', 'from "../../src/validate/envelope.ts"']);
   });
   it("H and G: the spawned CLI (usage errors only, a no-network preload, no hub variables) exits 64 and leaves its working directory empty", async () => {
     const [cwd, code] = [tempDir(), newPairingCode()];
@@ -261,7 +263,7 @@ describe("G to J: memory only, never live, one phase, docs pinned by order and p
     }
     expect(readdirSync(cwd)).toEqual([]);
   });
-  it("I: PHASES is a table with exactly the phases pair and share", () => expect(Object.keys(PHASES)).toEqual(["pair", "share"]));
+  it("I: PHASES is a table with exactly the phases pair, share, tenancy and forget", () => expect(Object.keys(PHASES)).toEqual(["pair", "share", "tenancy", "forget"]));
   it("J: the runbook subsection ends section 6, after Register /kit, names the script, variables and exits, and runs no wrangler", () => {
     const doc = read("docs/runbook.md");
     const six = doc.slice(doc.indexOf("## 6. First deploy, frozen"), doc.indexOf("## 7."));
@@ -470,5 +472,122 @@ describe("S5 I and J: the share phase is accepted; docs pinned by order and pres
     const last = lines.findIndex((l) => /^- 2026-12-09 \(hub-h-restore-replay-entry\): /.test(l));
     expect([mine.length, prev >= 0 && prev < (mine[0] ?? -1), (mine[0] ?? 1e9) < last, last === lines.length - 1, ...["operator", "memory", "H-11", "No rule changed."].map((s) => lines[mine[0] ?? 0]?.includes(s))])
       .toEqual([1, true, true, true, true, true, true, true]);
+  });
+});
+
+// ---- S6: phases tenancy and forget (scripts/rehearsal/forget.mjs): cross-tenant and replay refusals, B's forget, A unchanged ----
+const [TEN, FGT, FORGET] = [["--base-url", HOST, "--phase", "tenancy"], ["--base-url", HOST, "--phase", "forget"], "/v1/me/forget"];
+type Step = [step: string, guild: string, method: string, path: string, header: string, status: number];
+type Ev = Out & { at: string; checks: { check: string; guild: string; result: string }[] };
+const REF: Record<string, string> = REFUSALS;
+const other = (x: string) => (x === "A" ? "B" : "A");
+/** The 29 requests of a forget run in order (a tenancy run is the first 22): step, guild, method, path, the guild its header names, status. */
+const PLAN: Step[] = [
+  ["pair", "A", "POST", PAIR, "A", 201], ["pair", "B", "POST", PAIR, "B", 201], ["me", "A", "GET", ME, "A", 200], ["me", "B", "GET", ME, "B", 200],
+  ...["A", "B"].flatMap((x): Step[] => [["grant", x, "POST", GRANT, x, 200], ["upload", x, "POST", UPLOAD, x, 200], ["mine", x, "GET", MINE, x, 200], ["matrix", x, "GET", MATRIX, x, 200]]),
+  ...["A", "B"].flatMap((x): Step[] => [["cross_me", x, "GET", MINE, other(x), 401], ["cross_matrix", x, "GET", MATRIX, other(x), 401], ["grant", x, "POST", GRANT, x, 200], ["replay", x, "POST", GRANT, x, 401], ["matrix", x, "GET", MATRIX, x, 200]]),
+  ["forget", "B", "POST", FORGET, "B", 200], ["gone_me", "B", "GET", MINE, "B", 401], ["gone_matrix", "B", "GET", MATRIX, "B", 401], ["gone_device", "B", "GET", ME, "B", 401], ["gone_forget", "B", "POST", FORGET, "B", 401],
+  ["mine", "A", "GET", MINE, "A", 200], ["matrix", "A", "GET", MATRIX, "A", 200],
+];
+/** The first n steps passed, then (if given) one refused step. */
+const checks = (n: number, fail?: Step) => [...PLAN.slice(0, n).map(([check, guild]) => ({ check, guild, result: "pass" })), ...(fail ? [{ check: fail[0], guild: fail[1], result: "fail" }] : [])];
+const RECEIPT = { ok: true, kind: "self_forget", receipt_id: newId(), at: T };
+const MAT = { ...OK[MATRIX], sharers: [{ ...SH, member_id: PAIR_OK.member_id }] };
+/** Each path's success reply on the stand-in (the matrix lists the pair row's member). */
+const WIN: Record<string, [number, unknown]> = { [PAIR]: [201, PAIR_OK], [ME]: [200, ME_OK], [MATRIX]: [200, MAT], [FORGET]: [200, RECEIPT], [GRANT]: [200, OK[GRANT]], [UPLOAD]: [200, OK[UPLOAD]], [MINE]: [200, OK[MINE]] };
+/** A scripted stand-in hub: request n gets `over[n]`, else its PLAN step's exact reply (a refusal step 401 and its code); "@dev" becomes the signer's device id. */
+const planFake = (over: Record<number, [number, unknown]> = {}): Fetch => {
+  let n = 0;
+  return async (url, init) => {
+    const [s, [step, , , path]] = [record(url, init), PLAN[n] ?? ["", "", "", "", "", 0]];
+    const [status, body] = over[n++] ?? (step in REF ? [401, { ok: false, error: REF[step] }] : (WIN[path] ?? [500, ""]));
+    return new Response(JSON.stringify(body).replaceAll("@dev", s.headers["Kitguide-Device"] ?? ""), { status });
+  };
+};
+describe("S6 A to C: --phase tenancy and --phase forget through the real handle()", () => {
+  const rows = (g: string, m = "") => Promise.all(["member", "device", "consent", "section"].map((t) => hub.count(`SELECT count(*) AS n FROM ${t} WHERE guild_id = ? AND member_id = ?`, g, m)));
+  it("A: tenancy exits 0 with one object: S5's rows, at from the clock and the 22 checks; each member still has one member, device, consent and section row", async () => {
+    const [a, b] = await active2();
+    const r = await run(TEN, env(a, b), toHub());
+    const j = json(r) as Ev;
+    expect([r.code, r.err, Object.keys(j), j.phase, j.at, j.checks, j.guilds.map((g) => Object.keys(g))]).toEqual([EXIT.ok, [], ["ok", "phase", "guilds", "at", "checks"], "tenancy", new Date(hub.now).toISOString(), checks(22), [KEYS, KEYS]]);
+    for (const [i, g] of [a, b].entries()) expect(await rows(g.guildId, j.guilds[i]?.["member_id"])).toEqual([1, 1, 1, 1]);
+  });
+  it("B and C: forget exits 0 with 29 checks; B's rows are gone, A's stay; forget_log requested then completed; requests as planned, the replay byte-identical", async () => {
+    const [a, b] = await active2();
+    const r = await run(FGT, env(a, b), toHub());
+    const j = json(r) as Ev;
+    const [dev, gid] = [(x: string) => j.guilds["AB".indexOf(x)]?.["device_id"], (x: string) => (x === "A" ? a : b).guildId];
+    expect([r.code, r.err, Object.keys(j), j.checks]).toEqual([EXIT.ok, [], ["ok", "phase", "guilds", "at", "checks"], checks(29)]);
+    expect([await rows(b.guildId, j.guilds[1]?.["member_id"]), await rows(a.guildId, j.guilds[0]?.["member_id"])]).toEqual([[0, 0, 0, 0], [1, 1, 1, 1]]);
+    const log = (await hub.d1.forgetLog.prepare("SELECT receipt_id, action FROM forget_event ORDER BY event_id DESC LIMIT 2").all<{ receipt_id: string; action: string }>()).results;
+    needles.push(...log.map((e) => e.receipt_id)); // the receipt id never reaches any output
+    expect(log.map((e) => e.action)).toEqual(["completed", "requested"]);
+    expect(sent.map((s) => `${s.method} ${new URL(s.url).pathname} ${s.headers["Kitguide-Guild"]} ${s.headers["Kitguide-Device"]}`)).toEqual(PLAN.map(([, x, m, p, y]) => `${m} ${p} ${gid(y)} ${dev(x)}`));
+    expect([sent[22]?.body, sent[26]?.body, ...[15, 20].map((k) => [sent[k]?.headers, sent[k]?.body])]).toEqual(["{}", "{}", ...[14, 19].map((k) => [sent[k]?.headers, sent[k]?.body])]);
+    for (const x of "AB") {
+      const ts = sent.filter((s, k) => ![15, 20].includes(k) && s.headers["Kitguide-Device"] === dev(x)).map((s) => Number(s.headers[TS]));
+      expect([ts.length, ts.every((t, k) => k === 0 || t > (ts[k - 1] ?? t))]).toEqual([x === "A" ? 12 : 15, true]);
+    }
+  });
+  it("C: signed() over another guild names it in the header and the signed string, by this device's own key; the default stays the device's guild", async () => {
+    const [g1, g2, empty] = [newId(), newId(), Buffer.from(await crypto.subtle.digest("SHA-256", new Uint8Array())).toString("hex")];
+    const d = await newDevice(g1);
+    const ok = (s: { headers: Record<string, string> }, guildId: string) => verifyEd25519(Buffer.from(d.publicKey, "base64url"), Buffer.from(s.headers["Kitguide-Signature"] ?? "", "base64"),
+      canonicalString({ method: "GET", path: MINE, timestamp: s.headers[TS] ?? "", guildId, deviceId: d.deviceId, bodySha256Hex: empty }));
+    const [x, y] = [await d.signed("GET", MINE, "", hub.now, g2), await d.signed("GET", MINE, "", hub.now)];
+    expect([x.headers["Kitguide-Guild"], x.headers["Kitguide-Device"], await ok(x, g2), await ok(x, g1), y.headers["Kitguide-Guild"], await ok(y, g1)]).toEqual([g2, d.deviceId, true, false, g1, true]);
+  });
+});
+describe("S6 D to F: every tenancy and forget step refused (scripted stand-in hub), the receipt and the own-member check", () => {
+  const g = [synthetic(), synthetic()] as const;
+  it("the stand-in as scripted passes all 29 steps in the client's order", async () => {
+    const r = await run(FGT, env(...g), planFake());
+    expect([r.code, (json(r) as Ev).checks, sent.map((s) => `${s.method} ${new URL(s.url).pathname}`)]).toEqual([EXIT.ok, checks(29), PLAN.map((p) => `${p[2]} ${p[3]}`)]);
+  });
+  type Row6 = [number, number, unknown, string];
+  it.each<Row6>([
+    ...PLAN.flatMap((p, i): Row6[] => (i < 12 ? [] : [[i, 200, { ok: true }, U], [i, 401, { ok: false, error: "auth_stale" }, p[5] === 200 ? "auth_stale" : U], [i, 401, { ok: false, error: "auth_invalid", x: 1 }, U],
+      ...(p[5] === 401 ? [[i, 200, WIN[p[3]]?.[1], U] as Row6] : [])])),
+    ...[...variants(RECEIPT), { ...RECEIPT, member_id: PAIR_OK.member_id }, { ...RECEIPT, kind: "member_remove" }, { ...RECEIPT, receipt_id: RECEIPT.receipt_id.toUpperCase() }, { ...RECEIPT, receipt_id: RECEIPT.receipt_id.slice(1) },
+      ...[1.5, -1, "1", 2 ** 53].map((at) => ({ ...RECEIPT, at })), OK[GRANT], OK[MINE], MAT, ME_OK].map((b): Row6 => [22, 200, b, U]),
+    ...["@dev", PAIR_OK.member_id, g[1].guildId].map((receipt_id): Row6 => [22, 200, { ...RECEIPT, receipt_id }, "receipt_names_member"]),
+    ...[16, 21, 28].map((i): Row6 => [i, 200, { ...MAT, sharers: [{ ...SH, member_id: newId() }] }, "foreign_member"]),
+  ])("request %i answered %i (%#): exit 1, nothing after it, both rows, the earlier passes and one fail", async (i, status, body, error) => {
+    const p = PLAN[i] as Step;
+    const r = await run(FGT, env(...g), planFake({ [i]: [status, body] }));
+    refusal(r, 2, R(p[1], p[0], status, error));
+    expect([sent.length, Object.keys(json(r)), (json(r) as Ev).checks]).toEqual([i + 1, ["ok", "phase", "guilds", "at", "checks", "refused"], checks(i, p)]);
+  });
+  it("F: a sentinel receipt id and time and the codes never reach the output; ids only in the guild rows; checks hold step words and labels only", async () => {
+    const [a, b, rid] = [synthetic(), synthetic(), newId()];
+    needles.push(a.code, b.code, rid, String(T + 7));
+    const r = await run(FGT, env(a, b), planFake({ 22: [200, { ...RECEIPT, receipt_id: rid, at: T + 7 }] }));
+    const j = json(r) as Ev;
+    const rest = JSON.stringify({ ...j, guilds: [] });
+    expect([r.code, r.err, j.checks, [a.guildId, b.guildId, PAIR_OK.member_id].filter((v) => rest.includes(v)), j.guilds.map((x) => Object.keys(x))]).toEqual([EXIT.ok, [], checks(29), [], [KEYS, KEYS]]);
+  });
+});
+describe("S6 I and J: four phases; docs pinned by order and presence", () => {
+  const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
+  it("I: parseArgs accepts --phase tenancy and --phase forget; another phase is exit 64 and the usage names all four", async () => {
+    const r = await run(["--base-url", HOST, "--phase", "report"], env(synthetic(), synthetic()));
+    expect([parseArgs(TEN), parseArgs(FGT), r.code, r.err.join("").includes("--phase pair|share|tenancy|forget")]).toEqual([{ origin: HOST, phase: "tenancy" }, { origin: HOST, phase: "forget" }, EXIT.usage, true]);
+  });
+  it("J: the Rehearsal client subsection's last paragraph also names tenancy and forget, the refusals, the receipt, the new keys and the manual restore-replay step", () => {
+    const doc = read("docs/runbook.md");
+    const sub = doc.slice(doc.indexOf("### Rehearsal client (operator)"), doc.indexOf("## 7."));
+    const para = sub.slice(sub.trimEnd().lastIndexOf("\n\n"));
+    expect([para.includes("wrangler"), scanText(para, "docs/runbook.md")]).toEqual([false, []]);
+    for (const s of ["`--phase share`", "`--phase tenancy`", "`--phase forget`", "fresh", "active", "`auth_invalid`", "`auth_replayed`", "receipt", "destructive", "member B", "`at`", "`checks`",
+      "scripts/restore-replay.mjs", "manual", "unverified", "H-11"]) expect([s, para.includes(s)]).toEqual([s, true]);
+  });
+  it("J: one MODULE line for this slice, after the hub-h-rehearsal-share line and before the restore-replay entry, which stays last", () => {
+    const lines = read("docs/MODULE.md").trimEnd().split("\n");
+    const mine = lines.flatMap((l, i) => (l.startsWith("- 2026-12-11 (hub-h-rehearsal-tenancy-forget): ") ? [i] : []));
+    const prev = lines.findIndex((l) => l.startsWith("- 2026-12-11 (hub-h-rehearsal-share): "));
+    const last = lines.findIndex((l) => /^- 2026-12-09 \(hub-h-restore-replay-entry\): /.test(l));
+    expect([mine.length, prev >= 0 && prev < (mine[0] ?? -1), (mine[0] ?? 1e9) < last, last === lines.length - 1, ...["operator", "memory", "destructive", "H-11", "No rule changed."].map((s) => lines[mine[0] ?? 0]?.includes(s))])
+      .toEqual([1, true, true, true, true, true, true, true, true]);
   });
 });
