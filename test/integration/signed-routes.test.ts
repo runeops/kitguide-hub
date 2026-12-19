@@ -54,6 +54,12 @@ const FIXTURES: Record<string, () => Promise<unknown>> = {
   // hub-v-claim-routes: the owner claims one character, then unlinks.
   "/v1/verify/bnet/claim": () => Promise.resolve({ format: "guildhub-verify", schema_version: 1, kind: "claim", characters: [{ key: "kelvan-doru" }] }),
   "/v1/verify/bnet/unlink": () => Promise.resolve({}),
+  // hub-v-officer-decide: the owner approves a fresh member's claimed row (a real decision).
+  "/v1/admin/characters/decide": async () => {
+    const m = await addMember(hub, g.guildId);
+    await hub.tenant.query({ guildId: g.guildId, memberId: m.memberId }, "characterClaimPut", { char_key: "mirel-tosk", state: "claimed", claimed_at: hub.now });
+    return { format: "guildhub-verify", schema_version: 1, kind: "decide", member_id: m.memberId, key: "mirel-tosk", decision: "approve" };
+  },
 };
 
 /** H-07b: who signs a route's fixture when it is not the owner (a self-forget must not forget the owner the other tests use). */

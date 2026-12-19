@@ -43,7 +43,7 @@ import { readMe } from "./routes/me.ts";
 import { pairDevice } from "./routes/pair.ts";
 import { readGuildAddons } from "./routes/read.ts";
 import { uploadShare } from "./routes/upload.ts";
-import { claimCharacters, readCharacterQueue, readCharacters, unlinkCharacters } from "./routes/characters.ts";
+import { claimCharacters, decideCharacter, readCharacterQueue, readCharacters, unlinkCharacters } from "./routes/characters.ts";
 import { scheduledTick, type TickResult } from "./forget/purge.ts";
 import { outboundFetch, systemClock } from "./runtime.ts";
 import type { Clock } from "./time.ts";
@@ -91,6 +91,8 @@ export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>
   /** hub-v-claim-routes: the member's own character claim set, then unlink (src/routes/characters.ts; after unfreeze). */
   "/v1/verify/bnet/claim": ["POST", claimCharacters],
   "/v1/verify/bnet/unlink": ["POST", unlinkCharacters],
+  /** hub-v-officer-decide: an active officer or owner approves or rejects one claim of their guild (character_decide). */
+  "/v1/admin/characters/decide": ["POST", decideCharacter],
 };
 
 /**

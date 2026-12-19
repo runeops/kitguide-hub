@@ -133,7 +133,7 @@ describe("character_claim: the key alphabet agrees with the reader (src/verify/n
 describe("character_claim: the three statements", () => {
   it("are exactly put (insert or ignore), list and forget, member-scoped", () => {
     const names = Object.keys(QUERIES).filter((n) => /characterclaim/i.test(n) || QUERIES[n as keyof typeof QUERIES].sql.includes("character_claim"));
-    expect(names.sort()).toEqual(["characterClaimDrop", "characterClaimForget", "characterClaimGuild", "characterClaimList", "characterClaimPut"]);
+    expect(names.sort()).toEqual(["characterClaimDecide", "characterClaimDrop", "characterClaimForget", "characterClaimGuild", "characterClaimList", "characterClaimPut"]);
     for (const n of names) expect([n, QUERIES[n as keyof typeof QUERIES].scope]).toEqual([n, n === "characterClaimGuild" ? "guild" : "member"]);
   });
 

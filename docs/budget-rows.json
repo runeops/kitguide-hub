@@ -473,6 +473,11 @@
       "rows_read": 3,
       "rows_written": 0
     },
+    "members.characterClaimDecide": {
+      "case": "officer decide: approve one claimed row (member 2's, set up just before; the holder index gains it)",
+      "rows_read": 2,
+      "rows_written": 2
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,

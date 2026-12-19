@@ -46,6 +46,7 @@ const FIXTURES: Record<string, Fixture> = {
   "/v1/upload": { fields: share }, "/v1/consent/grant": grant, "/v1/heartbeat": none, "/v1/consent/revoke": grant, "/v1/me/forget": none, "/v1/verify/bnet/unlink": none,
   "/v1/admin/members/remove": { fields: async () => ({ member_id: (await addMember(hub, g.guildId)).memberId }) }, "/v1/admin/freeze": none, "/v1/admin/unfreeze": none,
   "/v1/verify/bnet/claim": { fields: () => ({ format: "guildhub-verify", schema_version: 1, kind: "claim", characters: [{ key: "examplechar-examplerealm" }] }) },
+  "/v1/admin/characters/decide": { fields: () => ({ format: "guildhub-verify", schema_version: 1, kind: "decide", member_id: g.owner.memberId, key: "examplechar-examplerealm", decision: "approve" }) },
   "/v1/enroll/start": enroll, "/v1/enroll/begin": enroll, "/v1/login/start": login, "/v1/login/begin": login,
   "/v1/oauth/callback": { fields: async () => ({ state: ((f) => ((cookie = f.cookie), f.state))(await startFlow(hub, g.guildId)), code: "a-discord-code" }), send: (f) => callbackRequest(f as Record<string, string>, cookie) },
   "/v1/devices/pair": { fields: () => ({ public_key: toBase64Url(pairDev.publicKey), pairing_code: "ABCD-EFGH-JKMN" }), send: async (f, path, method) => ((r) => (r.headers.set("CF-Connecting-IP", client()), r))(await hub.sign(pairDev, g.guildId, method, path, f)) },

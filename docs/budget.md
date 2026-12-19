@@ -84,6 +84,7 @@ Listed so nobody assumes otherwise:
 | `POST /v1/admin/unfreeze` | `signed_writes/unfreeze/request` |
 | `POST /v1/verify/bnet/claim` | `signed_writes/approve/request`, `statements/members.characterClaimPut`, `statements/members.characterClaimDrop` |
 | `POST /v1/verify/bnet/unlink` | `signed_writes/approve/request`, `statements/members.characterClaimForget` |
+| `POST /v1/admin/characters/decide` | `signed_writes/approve/request`, `statements/members.characterClaimGuild`, `statements/members.characterClaimDecide` |
 
 The operator's answers to a bad day are `HUB_UPLOAD_FREEZE` (MODULE rule 19), the per-guild freeze, and waiting for 00:00 UTC (docs/runbook.md, "Budget watch").
 

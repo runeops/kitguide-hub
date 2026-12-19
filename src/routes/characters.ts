@@ -24,11 +24,20 @@
 // (characterClaimGuild; MAX_LIMIT rows fail closed), then the queue document: claimed and contested rows only, ordered
 // claimed_at (whole seconds), key, member_id; at most QUEUE_CAP, truncated when more; rivals = the other members holding
 // the key in any state but rejected, capped at 99.
-import { guardFirst, requireSigner, signedBatch, type SignerDeps } from "../auth/device-key.ts";
+// POST /v1/admin/characters/decide (hub-v-officer-decide; signed write, action character_decide: an active officer or
+// owner; refused while frozen or closed). validateDecide first: a refusal is 422 invalid_decide [{code, path}] before any
+// guard probe or batch, so it writes nothing, frozen or not (KH-45). Then guardPrecheck (the guard's codes answer first),
+// one guild read (characterClaimGuild; MAX_LIMIT fails closed): no claimed or contested row of (member_id, key) is 404
+// unknown_character; approving a key another member holds verified or approved is 409 character_taken (both after
+// guardFirst, so a replay is auth_replayed; both write nothing). Then ONE signedBatch [guard, auditInsert character_approve|character_reject (actor the officer, subject the
+// claimant), characterClaimDecide, trim] in {signer's guild, claimant}. A lost race (0 changes: decided meanwhile) is
+// 409 character_taken (approve) or 404 unknown_character (reject); its audit row stays (Lead D5). The holder index
+// aborting the batch is 409 character_taken, nothing written. 200 {"ok":true,"member_id","key","state"}.
+import { guardFirst, guardPrecheck, requireSigner, signedBatch, type SignerDeps } from "../auth/device-key.ts";
 import { HttpError, json } from "../http.ts";
 import { MAX_LIMIT } from "../db/tenant.ts";
 import { fixedClock } from "../time.ts";
-import { validateClaim } from "../verify/documents.ts";
+import { validateClaim, validateDecide } from "../verify/documents.ts";
 import type { HubDeps } from "./deps.ts";
 
 const MEMBER_STATUSES: ReadonlySet<unknown> = new Set(["pending", "active", "suspended"]);
@@ -132,4 +141,39 @@ export async function readCharacterQueue(request: Request, hub: HubDeps): Promis
   open.sort((a, b) => cmp(a.claimed_at, b.claimed_at) || cmp(a.key, b.key) || cmp(a.member_id, b.member_id));
   const claims = open.slice(0, QUEUE_CAP).map((c) => ({ ...c, rivals: Math.min((holders.get(c.key) ?? 1) - 1, RIVALS_MAX) }));
   return json({ format: "guildhub-verify", schema_version: 1, kind: "queue", served_at: isoSecond(now), truncated: open.length > QUEUE_CAP, claims });
+}
+
+/** The holder index (migration 0011 character_claim_holder) aborting a decide batch: another approve won the key. */
+const HOLDER = /\bUNIQUE constraint failed: character_claim\.guild_id, character_claim\.char_key\b/;
+
+/** POST /v1/admin/characters/decide: see the top of this file. */
+export async function decideCharacter(request: Request, hub: HubDeps): Promise<Response> {
+  const { now, at } = pinned(hub);
+  const signer = await requireSigner(request, at);
+  const doc = validateDecide(signer.body);
+  if (!doc.ok) return json({ ok: false, error: "invalid_decide", reasons: [{ code: doc.code, path: doc.path }] }, 422);
+  await guardPrecheck(at, signer, "character_decide");
+  const rows = (await at.tenant.query({ guildId: signer.guildId }, "characterClaimGuild", { limit: MAX_LIMIT })).rows;
+  if (rows.length >= MAX_LIMIT) throw new Error("characters: guild claims at MAX_LIMIT");
+  const state = rows.find((r) => r["member_id"] === doc.memberId && r["char_key"] === doc.key)?.["state"];
+  const approve = doc.decision === "approve";
+  const held = rows.some((r) => r["char_key"] === doc.key && r["member_id"] !== doc.memberId && (r["state"] === "verified" || r["state"] === "approved"));
+  const refusal = state !== "claimed" && state !== "contested" ? new HttpError(404, "unknown_character") : approve && held ? new HttpError(409, "character_taken") : null;
+  if (refusal) {
+    await guardFirst(at, signer, "character_decide"); // a replay of an applied decision is auth_replayed, never 404
+    throw refusal;
+  }
+  const next = approve ? "approved" : "rejected";
+  let changes: number | undefined;
+  try {
+    changes = (await signedBatch(at, signer, "character_decide", { guildId: signer.guildId, memberId: doc.memberId }, [
+      ["auditInsert", { at: now, actor_member_id: signer.memberId, action: approve ? "character_approve" : "character_reject", subject_member_id: doc.memberId }],
+      ["characterClaimDecide", { char_key: doc.key, state: next, decided_at: now }],
+    ]))[1]?.changes;
+  } catch (e) {
+    if (e instanceof Error && HOLDER.test(`${e.message}\n${e.cause instanceof Error ? e.cause.message : ""}`)) throw new HttpError(409, "character_taken");
+    throw e;
+  }
+  if (changes !== 1) throw approve ? new HttpError(409, "character_taken") : new HttpError(404, "unknown_character");
+  return json({ ok: true, member_id: doc.memberId, key: doc.key, state: next });
 }

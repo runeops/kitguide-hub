@@ -115,6 +115,8 @@ export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   character_claim: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
   /** hub-v-claim-routes: any live member deletes all their own claims, also while frozen (Lead Q2 a, like self_forget). */
   character_unlink: { minRole: "member", memberStatuses: "active_pending_suspended", onFreeze: "allow" },
+  /** hub-v-officer-decide: an active officer or owner approves or rejects one claim of their guild (refused while frozen). */
+  character_decide: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
 };
 
 export interface SignedParts {
