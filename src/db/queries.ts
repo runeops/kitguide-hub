@@ -88,6 +88,7 @@
 // row), characterClaimList (the member's own rows) and characterClaimForget (in memberForgetCalls). Nothing else calls
 // them yet; the claim route, its transitions and the officer reads come with the slices that use them. hub-v-claim-routes:
 // src/routes/characters.ts adds characterClaimDrop (one unlisted key) and calls Put, List and Forget (unlink).
+// hub-v-officer-queue adds characterClaimGuild (the guild's rows, guild-scoped; the officer queue filters in code).
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member" | "system";
@@ -357,6 +358,12 @@ export const QUERIES = {
     scope: "member",
     sql: "SELECT char_key, state, claimed_at, verified_at FROM character_claim WHERE guild_id = ? AND member_id = ?",
     binds: ["guild_id", "member_id"],
+  },
+  /** hub-v-officer-queue: every claim of the guild (the dialect has no IN or OR); GET /v1/admin/characters filters. */
+  characterClaimGuild: {
+    scope: "guild",
+    sql: "SELECT member_id, char_key, state, claimed_at FROM character_claim WHERE guild_id = ? LIMIT ?",
+    binds: ["guild_id", "limit"],
   },
 
   sectionUpsert: {

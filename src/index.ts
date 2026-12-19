@@ -43,7 +43,7 @@ import { readMe } from "./routes/me.ts";
 import { pairDevice } from "./routes/pair.ts";
 import { readGuildAddons } from "./routes/read.ts";
 import { uploadShare } from "./routes/upload.ts";
-import { claimCharacters, readCharacters, unlinkCharacters } from "./routes/characters.ts";
+import { claimCharacters, readCharacterQueue, readCharacters, unlinkCharacters } from "./routes/characters.ts";
 import { scheduledTick, type TickResult } from "./forget/purge.ts";
 import { outboundFetch, systemClock } from "./runtime.ts";
 import type { Clock } from "./time.ts";
@@ -140,6 +140,8 @@ export const SIGNED_READ_ROUTES: Readonly<Record<string, readonly [string, HubRo
   "/v1/guild/addons": ["GET", readGuildAddons],
   /** hub-v-claim-routes: the member's own character claims as the guildhub-verify characters document. */
   "/v1/me/characters": ["GET", readCharacters],
+  /** hub-v-officer-queue: the guild's unresolved claims by key, for an active officer or owner (guildhub-verify queue). */
+  "/v1/admin/characters": ["GET", readCharacterQueue],
 };
 
 const ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = { ...SIGNED_ROUTES, ...START_ROUTES, ...BEGIN_ROUTES, ...CALLBACK_ROUTES, ...PAIR_ROUTES, ...SIGNED_READ_ROUTES };

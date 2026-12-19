@@ -468,6 +468,11 @@
       "rows_read": 1,
       "rows_written": 1
     },
+    "members.characterClaimGuild": {
+      "case": "officer queue: every claim of the guild (3: member 2's 2, set up just before, and member 3's 1; LIMIT MAX_LIMIT)",
+      "rows_read": 3,
+      "rows_written": 0
+    },
     "forget_log.appendForgetEvent": {
       "case": "append",
       "rows_read": 2,

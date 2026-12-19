@@ -238,6 +238,8 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     ["characterClaimForget", "forget: the member's claims (2, set up just before)", M2, {}, () => seedClaims(M2)],
     // hub-v-claim-routes (appended): drop one unticked key of the claim set.
     ["characterClaimDrop", "claims: drop one unticked key (2 set up just before)", M2, { char_key: "kelvan-doru" }, () => seedClaims(M2)],
+    // hub-v-officer-queue (appended): the officer queue's one guild read (member 2's claims reset just before, member 3's put).
+    ["characterClaimGuild", "officer queue: every claim of the guild (3: member 2's 2, set up just before, and member 3's 1; LIMIT MAX_LIMIT)", G, { limit: 1000 }, () => seedClaims(M2)],
   ];
 }
 

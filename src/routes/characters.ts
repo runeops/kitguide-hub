@@ -19,14 +19,23 @@
 // GET /v1/me/characters (signed read like GET /v1/me, writes nothing): a body is 400 bad_request; a closed guild 403
 // guild_closed (frozen still serves); no member row 401 auth_invalid; then the member's own rows as the characters
 // document (keys sorted; instants whole-second UTC; verified_at null unless verified).
+// GET /v1/admin/characters (hub-v-officer-queue; signed read, writes nothing): as GET /v1/me/characters to the member
+// row, then pending 403 member_pending, suspended 403 member_suspended, a plain member 403 forbidden_role. One guild read
+// (characterClaimGuild; MAX_LIMIT rows fail closed), then the queue document: claimed and contested rows only, ordered
+// claimed_at (whole seconds), key, member_id; at most QUEUE_CAP, truncated when more; rivals = the other members holding
+// the key in any state but rejected, capped at 99.
 import { guardFirst, requireSigner, signedBatch, type SignerDeps } from "../auth/device-key.ts";
 import { HttpError, json } from "../http.ts";
+import { MAX_LIMIT } from "../db/tenant.ts";
 import { fixedClock } from "../time.ts";
 import { validateClaim } from "../verify/documents.ts";
 import type { HubDeps } from "./deps.ts";
 
 const MEMBER_STATUSES: ReadonlySet<unknown> = new Set(["pending", "active", "suspended"]);
 const STATES: ReadonlySet<unknown> = new Set(["claimed", "verified", "contested", "approved", "rejected"]);
+/** The queue document's claims cap (formats/guildhub-verify/v1/queue.schema.json maxItems) and rivals maximum. */
+const [QUEUE_CAP, RIVALS_MAX] = [100, 99];
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Pure: an epoch-ms instant as YYYY-MM-DDTHH:MM:SSZ, truncated to the second (never rounded up). */
 export function isoSecond(ms: unknown): string {
@@ -94,6 +103,33 @@ export async function readCharacters(request: Request, hub: HubDeps): Promise<Re
       if (typeof key !== "string" || !STATES.has(r["state"])) throw new Error("characters: bad stored row");
       return { key, state: r["state"], claimed_at: isoSecond(r["claimed_at"]), verified_at: r["state"] === "verified" ? isoSecond(r["verified_at"]) : null };
     })
-    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    .sort((a, b) => cmp(a.key, b.key));
   return json({ format: "guildhub-verify", schema_version: 1, kind: "characters", served_at: isoSecond(now), characters });
+}
+
+/** GET /v1/admin/characters: see the top of this file. */
+export async function readCharacterQueue(request: Request, hub: HubDeps): Promise<Response> {
+  const { now, at } = pinned(hub);
+  const signer = await requireSigner(request, at);
+  if (signer.body.byteLength !== 0) throw new HttpError(400, "bad_request");
+  const guild = { guildId: signer.guildId };
+  const status = (await at.tenant.query(guild, "guildGet", {})).rows[0]?.["status"];
+  if (status !== "active" && status !== "frozen") throw new HttpError(403, "guild_closed");
+  const member = (await at.tenant.query({ ...guild, memberId: signer.memberId }, "memberGet", {})).rows[0];
+  if (!member || !MEMBER_STATUSES.has(member["status"])) throw new HttpError(401, "auth_invalid");
+  if (member["status"] === "pending") throw new HttpError(403, "member_pending");
+  if (member["status"] === "suspended") throw new HttpError(403, "member_suspended");
+  if (member["role"] !== "officer" && member["role"] !== "owner") throw new HttpError(403, "forbidden_role");
+  const rows = (await at.tenant.query(guild, "characterClaimGuild", { limit: MAX_LIMIT })).rows;
+  if (rows.length >= MAX_LIMIT) throw new Error("characters: guild claims at MAX_LIMIT");
+  const holders = new Map<string, number>();
+  const open = rows.flatMap((r) => {
+    const [member_id, key, state] = [r["member_id"], r["char_key"], r["state"]];
+    if (typeof member_id !== "string" || typeof key !== "string" || !STATES.has(state)) throw new Error("characters: bad stored row");
+    if (state !== "rejected") holders.set(key, (holders.get(key) ?? 0) + 1);
+    return state === "claimed" || state === "contested" ? [{ member_id, key, state, claimed_at: isoSecond(r["claimed_at"]) }] : [];
+  });
+  open.sort((a, b) => cmp(a.claimed_at, b.claimed_at) || cmp(a.key, b.key) || cmp(a.member_id, b.member_id));
+  const claims = open.slice(0, QUEUE_CAP).map((c) => ({ ...c, rivals: Math.min((holders.get(c.key) ?? 1) - 1, RIVALS_MAX) }));
+  return json({ format: "guildhub-verify", schema_version: 1, kind: "queue", served_at: isoSecond(now), truncated: open.length > QUEUE_CAP, claims });
 }

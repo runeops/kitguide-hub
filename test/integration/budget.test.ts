@@ -98,6 +98,7 @@ const PRICE: Readonly<Record<string, readonly string[]>> = {
   "GET /v1/me": ["reads only", "me/one_section"],
   "GET /v1/guild/addons": ["reads only", "guild_addons/five_sharers"],
   "GET /v1/me/characters": ["reads only", "statements/members.guildGet", "statements/members.memberGet", "statements/members.characterClaimList"],
+  "GET /v1/admin/characters": ["reads only", "statements/members.deviceFind", "statements/members.guildGet", "statements/members.memberGet", "statements/members.characterClaimGuild"],
   "POST /discord/interactions": ["reads only", ...KIT_STATEMENTS.map((s) => `statements/members.${s}`)],
   "GET /health": ["no-d1"], "GET /consent/": ["no-d1"], "GET /oauth-callback/": ["no-d1"], "GET /tokens.css": ["no-d1"],
 };
