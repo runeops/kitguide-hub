@@ -140,10 +140,10 @@ export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_a
 /** Allowed signer statuses for a signed write (request_nonce.member_statuses): statuses joined by "_". */
 export const MEMBER_STATUS_SETS = ["active", "active_pending_suspended", "active_pending"] as const;
 /**
- * guard_policy families (member migrations 0003 to 0008): one per trigger family, versioned. H-07b (0008) adds
- * remove_needs_rank (v1) and request_nonce_guard's version 2 (v1 disabled).
+ * guard_policy families (member migrations 0003 to 0008, 0012): one per trigger family, versioned. H-07b (0008) adds
+ * remove_needs_rank (v1) and request_nonce_guard's version 2 (v1 disabled); hub-v-officer-decide (0012) decide_needs_claim.
  */
-export const GUARD_POLICIES = ["guard_policy_rules", "request_nonce_guard", "approve_needs_pending", "oauth_state_guard", "invite_redeem_guard", "pairing_guard", "pair_claim_guard", "upload_claim_guard", "upload_sequence", "upload_throttle", "upload_slot_refresh", "remove_needs_rank"] as const;
+export const GUARD_POLICIES = ["guard_policy_rules", "request_nonce_guard", "approve_needs_pending", "oauth_state_guard", "invite_redeem_guard", "pairing_guard", "pair_claim_guard", "upload_claim_guard", "upload_sequence", "upload_throttle", "upload_slot_refresh", "remove_needs_rank", "decide_needs_claim"] as const;
 /**
  * Attempt-limiter buckets (H-04c; attempt_counter.bucket since H-04d): failed invite codes, and every OAuth start;
  * "oauth_day" (H-04d fixup 2) holds the oauth bucket's UTC-day budget counters (a bucket of its own, so a day row

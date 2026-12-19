@@ -43,7 +43,7 @@ const guildOfTwo = async () => {
 };
 
 describe("character_claim: the table", () => {
-  it("has exactly the seven columns (no expiry, no raw data), STRICT, its primary key and one partial unique holder index; no trigger", async () => {
+  it("has exactly the seven columns (no expiry, no raw data), STRICT, its primary key and one partial unique holder index; no trigger on it (0012's audit guard only reads it)", async () => {
     const schema = await schemaOf(hub.d1.members);
     const t = schema.tables.find((x) => x.name === "character_claim");
     expect(t?.columns.map((c) => c.name)).toEqual(COLS.split(", "));
@@ -52,7 +52,7 @@ describe("character_claim: the table", () => {
     expect(t?.indexes.map((i) => [i.origin, i.unique, i.partial, i.columns.join(",")]).sort()).toEqual([["c", true, true, "guild_id,char_key"], ["pk", true, false, "guild_id,member_id,char_key"]]);
     const ix = (await hub.d1.members.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'character_claim' AND sql IS NOT NULL").all<{ sql: string }>()).results;
     expect(ix.map((r) => r.sql.replace(/\s+/g, " "))).toEqual([expect.stringMatching(/ON character_claim \(guild_id, char_key\) WHERE state IN \('verified', 'approved'\)$/)]);
-    expect(schema.triggers.filter((x) => x.table === "character_claim" || x.sql.includes("character_claim"))).toEqual([]);
+    expect(schema.triggers.filter((x) => x.table === "character_claim" || x.sql.includes("character_claim")).map((x) => [x.name, x.table])).toEqual([["audit_character_decide_guard_v1", "audit"]]);
   });
 
   it("refuses bad states, dates, times, keys, duplicates and unknown members; cascades with the member", async () => {
@@ -133,8 +133,8 @@ describe("character_claim: the key alphabet agrees with the reader (src/verify/n
 describe("character_claim: the three statements", () => {
   it("are exactly put (insert or ignore), list and forget, member-scoped", () => {
     const names = Object.keys(QUERIES).filter((n) => /characterclaim/i.test(n) || QUERIES[n as keyof typeof QUERIES].sql.includes("character_claim"));
-    expect(names.sort()).toEqual(["characterClaimDecide", "characterClaimDrop", "characterClaimForget", "characterClaimGuild", "characterClaimList", "characterClaimPut"]);
-    for (const n of names) expect([n, QUERIES[n as keyof typeof QUERIES].scope]).toEqual([n, n === "characterClaimGuild" ? "guild" : "member"]);
+    expect(names.sort()).toEqual(["characterClaimDecide", "characterClaimDrop", "characterClaimForget", "characterClaimGuild", "characterClaimKey", "characterClaimList", "characterClaimPut"]);
+    for (const n of names) expect([n, QUERIES[n as keyof typeof QUERIES].scope]).toEqual([n, n === "characterClaimGuild" || n === "characterClaimKey" ? "guild" : "member"]);
   });
 
   it("put writes once and never overwrites (a verified row stays verified); a verified put without its date is refused; list shows the member's own rows, four columns", async () => {

@@ -89,7 +89,8 @@
 // them yet; the claim route, its transitions and the officer reads come with the slices that use them. hub-v-claim-routes:
 // src/routes/characters.ts adds characterClaimDrop (one unlisted key) and calls Put, List and Forget (unlink).
 // hub-v-officer-queue adds characterClaimGuild (the guild's rows, guild-scoped; the officer queue filters in code).
-// hub-v-officer-decide adds characterClaimDecide (member-scoped to the claimant; the officer decide batch).
+// hub-v-officer-decide adds characterClaimKey (one key's rows in the guild, guild-scoped: the decide's holder pre-read)
+// and characterClaimDecide (member-scoped to the claimant; the officer decide batch, guarded by member migration 0012).
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member" | "system";
@@ -366,10 +367,17 @@ export const QUERIES = {
     sql: "SELECT member_id, char_key, state, claimed_at FROM character_claim WHERE guild_id = ? LIMIT ?",
     binds: ["guild_id", "limit"],
   },
+  /** hub-v-officer-decide: the guild's rows of one key (at most one verified or approved: migration 0011's holder index). */
+  characterClaimKey: {
+    scope: "guild",
+    sql: "SELECT member_id, state FROM character_claim WHERE guild_id = ? AND char_key = ? LIMIT ?",
+    binds: ["guild_id", "char_key", "limit"],
+  },
   /**
    * hub-v-officer-decide: the officer's decision on one claim, only while it is undecided. Binds name columns, so a second
    * `state = ?` would take the new state; migration 0011's CHECKs make "verified_at IS NULL AND decided_at IS NULL"
-   * exactly "claimed or contested", so a concurrent decision is never overwritten (0 changes).
+   * exactly "claimed or contested", so a concurrent decision is never overwritten (0 changes); member migration 0012's
+   * audit trigger then aborts the batch.
    */
   characterClaimDecide: {
     scope: "member",

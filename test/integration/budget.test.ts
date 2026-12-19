@@ -88,7 +88,7 @@ const PRICE: Readonly<Record<string, readonly string[]>> = {
   "POST /v1/admin/unfreeze": [UNTHROTTLED, "signed_writes/unfreeze/request"],
   "POST /v1/verify/bnet/claim": [UNTHROTTLED, "signed_writes/approve/request", "statements/members.characterClaimPut", "statements/members.characterClaimDrop"],
   "POST /v1/verify/bnet/unlink": [UNTHROTTLED, "signed_writes/approve/request", "statements/members.characterClaimForget"],
-  "POST /v1/admin/characters/decide": [UNTHROTTLED, "signed_writes/approve/request", "statements/members.characterClaimGuild", "statements/members.characterClaimDecide"],
+  "POST /v1/admin/characters/decide": [UNTHROTTLED, "signed_writes/approve/request", "statements/members.characterClaimList", "statements/members.characterClaimKey", "statements/members.characterClaimDecide"],
   "POST /v1/enroll/start": [ADMITTED, "oauth_starts/enroll_start/request", ATTACK],
   "POST /v1/login/start": [ADMITTED, "oauth_starts/login_start/request", ATTACK],
   "GET /v1/enroll/begin": [ADMITTED, "oauth_starts/enroll_start/request", ATTACK],

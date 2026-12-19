@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AUDIENCES, COLUMNS, HUB_CONFIG_TABLES, RETENTION_MS, TEXT_CLASSES, type ColumnSpec } from "../../src/db/columns.ts";
+import type { D1PreparedStatement } from "../../src/db/d1.ts";
 import { CATALOG_KEY_RE } from "../../src/db/tenant.ts";
 import { bytes, localD1s, newId, schemaOf, sqlError, type LocalD1s, type Schema } from "../helpers-d1.ts";
 import { allowlistFindings, discordFindings, strictFindings, tenantFindings } from "../helpers-schema.ts";
@@ -258,6 +259,25 @@ describe("member D1 schema", () => {
     const row = { ...validRow("section"), kind: "latest.only" };
     expect(await insert("section", row)).toBeNull();
     expect(await insert("section", row)).toMatch(/UNIQUE constraint failed/);
+  });
+
+  // hub-v-officer-decide (member migration 0012, Lead ruling 2026-12-19 Option A): a decide audit row needs the UPDATE right before it
+  // to have applied (changes() = 1, the claim now in the decided state at the row's time) and a live subject; other actions pass.
+  it("audit_character_decide_guard_v1: kg_decide_gone for a non-member subject, kg_decide_lost unless the UPDATE just before applied", async () => {
+    const t = (await d1.members.prepare("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name = 'audit_character_decide_guard_v1'").all<{ tbl_name: string; sql: string }>()).results[0];
+    expect([t?.tbl_name, t?.sql]).toEqual(["audit", expect.stringContaining("WHEN NEW.action IN ('character_approve', 'character_reject') AND EXISTS (SELECT 1 FROM guard_policy WHERE policy = 'decide_needs_claim' AND version = 1 AND state = 'enabled')")]);
+    const key = "mirel-tosk";
+    await d1.members.prepare("INSERT INTO character_claim (guild_id, member_id, char_key, state, claimed_at) VALUES (?, ?, ?, 'claimed', ?)").bind(guildId, memberId, key, T0).run();
+    const audit = (action: string, subject: string, at = T0 + 5) => d1.members.prepare("INSERT INTO audit (guild_id, at, actor_member_id, action, subject_member_id) VALUES (?, ?, ?, ?, ?)").bind(guildId, at, memberId, action, subject);
+    const decideSql = d1.members.prepare("UPDATE character_claim SET state = 'approved', decided_at = ? WHERE guild_id = ? AND member_id = ? AND char_key = ? AND decided_at IS NULL").bind(T0 + 5, guildId, memberId, key);
+    const run = async (stmts: D1PreparedStatement[]) => { try { await d1.members.batch(stmts); return null; } catch (e) { return String(e instanceof Error ? `${e.message} ${String(e.cause)}` : e); } };
+    expect(await run([decideSql, audit("character_approve", newId())])).toMatch(/kg_decide_gone/);
+    expect(await run([audit("character_reject", memberId)])).toMatch(/kg_decide_lost/); // no UPDATE before it
+    expect(await run([decideSql, audit("character_reject", memberId)])).toMatch(/kg_decide_lost/); // applied, but not to rejected
+    expect(await run([decideSql, audit("character_approve", memberId, T0 + 6)])).toMatch(/kg_decide_lost/); // another time
+    expect(await run([decideSql, audit("character_approve", memberId)])).toBeNull();
+    expect(await run([decideSql, audit("character_approve", memberId)])).toMatch(/kg_decide_lost/); // decided already: changes() = 0
+    expect(await run([audit("character_unlink", memberId)])).toBeNull();
   });
 
   it("forgetting a member cascades to member-owned rows", async () => {

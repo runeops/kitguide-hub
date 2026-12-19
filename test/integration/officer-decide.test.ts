@@ -5,6 +5,7 @@
 // the NUL sweep in nul-bind.test.ts, the 4096 cap in upload.test.ts.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { QUERIES } from "../../src/db/queries.ts";
+import { verifyMemberForgotten } from "../../src/forget/verify.ts";
 import { addMember, MIN, openHub, recordingD1, seedGuild, type Hub, type SignOpts, type TestMember } from "../helpers-hub.ts";
 
 const DECIDE = "/v1/admin/characters/decide";
@@ -43,7 +44,7 @@ const crew = async (n: number) => {
 const pick = (ms: string[], i: number) => ms[i] ?? "";
 
 describe("A: approve", () => {
-  it("an officer approves a claimed row, the owner a contested one: 200, approved, decided_at now, one character_approve row (actor the officer, subject the claimant); one batch [guard, audit, decide, trim]", async () => {
+  it("an officer approves a claimed row, the owner a contested one: 200, approved, decided_at now, one character_approve row (actor the officer, subject the claimant); reads [claimant's rows, key's rows], one batch [guard, decide, audit, trim]", async () => {
     const { g, owner, officer, ms } = await crew(2);
     const [a, b] = [pick(ms, 0), pick(ms, 1)];
     await claim(g, a, K1, "claimed");
@@ -51,7 +52,8 @@ describe("A: approve", () => {
     hub.now += MIN;
     const rec = recordingD1(hub.d1.members);
     expect(await out(await hub.call(await hub.sign(officer.device, g, "POST", DECIDE, decide(a, K1, "approve")), rec.db))).toEqual(ok(a, K1, "approved"));
-    expect(rec.log.filter((r) => r.batch !== null).map((r) => r.sql)).toEqual([QUERIES.requestNonceInsert.sql, QUERIES.auditInsert.sql, QUERIES.characterClaimDecide.sql, QUERIES.requestNonceTrim.sql]);
+    expect(rec.log.filter((r) => r.batch !== null).map((r) => r.sql)).toEqual([QUERIES.requestNonceInsert.sql, QUERIES.characterClaimDecide.sql, QUERIES.auditInsert.sql, QUERIES.requestNonceTrim.sql]);
+    expect(rec.log.filter((r) => r.sql.includes("character_claim") && r.batch === null).map((r) => r.sql)).toEqual([QUERIES.characterClaimList.sql, QUERIES.characterClaimKey.sql]);
     expect(rec.log.filter((r) => r.batch === null && !r.sql.startsWith("SELECT "))).toEqual([]);
     const t1 = hub.now;
     expect(await send(owner, g, decide(b, K2, "approve"))).toEqual(ok(b, K2, "approved"));
@@ -119,18 +121,34 @@ describe("E: concurrency (the conditional UPDATE and the holder index)", () => {
     return recordingD1(hub.d1.members, async () => { if (!done) { done = true; await change(); } }).db;
   };
 
-  it("decided between the pre-read and the batch: approve 409, reject 404; the other decision stays; the loser's audit row is committed (Lead D5)", async () => {
-    const { g, officer, ms } = await crew(2);
-    const [a, b] = [pick(ms, 0), pick(ms, 1)];
-    await claim(g, a, K1, "claimed");
-    await claim(g, b, K2, "claimed");
-    const flip = (m: string, k: string, state: string) => () => hub.raw("UPDATE character_claim SET state = ?, decided_at = claimed_at WHERE guild_id = ? AND member_id = ? AND char_key = ?", state, g, m, k);
-    hub.now += MIN;
-    expect(await out(await hub.call(await hub.sign(officer.device, g, "POST", DECIDE, decide(a, K1, "approve")), racing(flip(a, K1, "rejected"))))).toEqual(fail(409, "character_taken"));
-    hub.now += MIN;
-    expect(await out(await hub.call(await hub.sign(officer.device, g, "POST", DECIDE, decide(b, K2, "reject")), racing(flip(b, K2, "approved"))))).toEqual(fail(404, "unknown_character"));
-    expect([(await row(g, a, K1))?.["state"], (await row(g, b, K2))?.["state"]]).toEqual(["rejected", "approved"]);
-    expect((await audits(g)).map((r) => [r["action"], r["subject"]])).toEqual([["character_approve", a], ["character_reject", b]]);
+  it("decided between the pre-read and the batch (also at the same instant): approve 409, reject 404; the other decision stays; nothing in the batch is written, no audit row (migration 0012)", async () => {
+    const { g, officer, ms } = await crew(3);
+    const [a, b, c] = [pick(ms, 0), pick(ms, 1), pick(ms, 2)];
+    for (const m of [a, b, c]) await claim(g, m, K1, "claimed");
+    const flip = (m: string, state: string) => () => hub.raw("UPDATE character_claim SET state = ?, decided_at = ? WHERE guild_id = ? AND member_id = ? AND char_key = ?", state, hub.now, g, m, K1);
+    const before = await footprint(g);
+    // c: decided approved at the request's own instant, so only changes() (the UPDATE applied nothing) refuses the audit row.
+    for (const [m, decision, state, want] of [[a, "approve", "rejected", fail(409, "character_taken")], [b, "reject", "approved", fail(404, "unknown_character")], [c, "approve", "approved", fail(409, "character_taken")]] as const) {
+      hub.now += MIN;
+      expect([m, await out(await hub.call(await hub.sign(officer.device, g, "POST", DECIDE, decide(m, K1, decision)), racing(flip(m, state))))]).toEqual([m, want]);
+      expect((await row(g, m, K1))?.["state"]).toBe(state);
+      if (state === "approved") await flip(m, "rejected")(); // one holder of K1 at a time (the holder index)
+    }
+    expect([await audits(g), await footprint(g)]).toEqual([[], before]);
+  });
+
+  it("the claimant forgets themselves between the pre-read and the batch: 404 unknown_character, no audit row names them, the forget verifier is clean (migration 0012)", async () => {
+    const { g, officer, ms, members } = await crew(2);
+    for (const m of ms) await claim(g, m, K1, "claimed");
+    for (const [i, decision] of [[0, "approve"], [1, "reject"]] as const) {
+      const who = members[i];
+      if (!who) throw new Error("no member");
+      hub.now += MIN;
+      const forgetFirst = racing(async () => expect((await hub.signed(who.device, g, "POST", "/v1/me/forget", {})).status).toBe(200));
+      expect(await out(await hub.call(await hub.sign(officer.device, g, "POST", DECIDE, decide(who.memberId, K1, decision)), forgetFirst))).toEqual(fail(404, "unknown_character"));
+      expect(await verifyMemberForgotten(hub.d1.members, { guildId: g, memberId: who.memberId })).toEqual({ ok: true, findings: [] });
+    }
+    expect([await audits(g), await hub.count("SELECT count(*) AS n FROM request_nonce WHERE guild_id = ? AND member_id = ?", g, officer.memberId)]).toEqual([[{ action: "forget_complete", actor: null, subject: null, at: hub.now - MIN }, { action: "forget_complete", actor: null, subject: null, at: hub.now }], 0]);
   });
 
   it("another member approved between the pre-read and the batch: the holder index aborts it, 409 character_taken, nothing in the batch written", async () => {
@@ -154,6 +172,24 @@ describe("E: concurrency (the conditional UPDATE and the holder index)", () => {
     const got = await Promise.all([hub.signed(officer.device, g, "POST", DECIDE, decide(a, K1, "approve")), hub.signed(owner.device, g, "POST", DECIDE, decide(b, K1, "approve"))].map(async (p) => (await p).status));
     expect(got.sort()).toEqual([200, 409]);
     expect((await rows(g)).map((r) => r["state"]).sort()).toEqual(["approved", "claimed"]);
+  });
+});
+
+describe("a guild of more than 1000 claims (review 1: no read is bounded by the guild's size)", () => {
+  it("1001 members claim one key, one holds it approved: reject and another key's approve are 200; approving a rival is 409 even if the key read is truncated (the holder index); nothing else changes", async () => {
+    const { g, officer } = await crew(0);
+    const p = "0".repeat(24); // generated member ids p + 8 hex digits, in primary-key order; the last one holds K1
+    await hub.raw("INSERT INTO member (guild_id, member_id, role, status, created_at, updated_at) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1001) SELECT ?, ? || printf('%08x', i), 'member', 'active', ?, ? FROM n", g, p, hub.now, hub.now);
+    await hub.raw("INSERT INTO character_claim (guild_id, member_id, char_key, state, claimed_at) SELECT guild_id, member_id, ?, 'claimed', ? FROM member WHERE guild_id = ? AND role = 'member'", K1, hub.now, g);
+    const id = (i: number) => p + i.toString(16).padStart(8, "0");
+    await hub.raw("UPDATE character_claim SET state = 'approved', decided_at = claimed_at WHERE guild_id = ? AND member_id = ?", g, id(1001));
+    await claim(g, id(2), K2, "contested");
+    const before = [await rows(g), await footprint(g)];
+    expect(await send(officer, g, decide(id(1), K1, "approve"))).toEqual(fail(409, "character_taken"));
+    expect([await rows(g), await footprint(g)]).toEqual(before);
+    expect(await send(officer, g, decide(id(1), K1, "reject"))).toEqual(ok(id(1), K1, "rejected"));
+    expect(await send(officer, g, decide(id(2), K2, "approve"))).toEqual(ok(id(2), K2, "approved"));
+    expect(await hub.count("SELECT count(*) AS n FROM character_claim WHERE guild_id = ? AND decided_at = ?", g, hub.now)).toBe(1);
   });
 });
 

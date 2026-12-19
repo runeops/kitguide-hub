@@ -66,7 +66,7 @@ describe("member migration 0003", () => {
     // 0002's consent triggers, 0004's oauth_state trigger (test/integration/oauth-start-schema.test.ts) and 0005's
     // three (test/integration/oauth-callback-schema.test.ts), 0006's pair_claim guard (test/integration/pair.test.ts),
     // 0007's four (test/integration/upload-transaction.test.ts) and 0008's two (below) aside.
-    const r = (await d1.members.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name NOT IN ('consent', 'oauth_state', 'attempt', 'pairing', 'pair_claim', 'upload_claim') AND name NOT IN ('audit_invite_redeem_guard_v1', 'device_upload_sequence_v1', 'member_upload_throttle_v1', 'member_slot_refresh_v1', 'request_nonce_guard_v2', 'audit_member_remove_guard_v1') ORDER BY name").all<{ name: string; tbl_name: string; sql: string }>()).results;
+    const r = (await d1.members.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name NOT IN ('consent', 'oauth_state', 'attempt', 'pairing', 'pair_claim', 'upload_claim') AND name NOT IN ('audit_invite_redeem_guard_v1', 'device_upload_sequence_v1', 'member_upload_throttle_v1', 'member_slot_refresh_v1', 'request_nonce_guard_v2', 'audit_member_remove_guard_v1', 'audit_character_decide_guard_v1') ORDER BY name").all<{ name: string; tbl_name: string; sql: string }>()).results;
     expect(r.map(({ name, tbl_name }) => ({ name, tbl_name }))).toEqual(TRIGGERS.map(({ name, tbl_name }) => ({ name, tbl_name })));
     for (const t of TRIGGERS) {
       const sql = r.find((x) => x.name === t.name)?.sql ?? "";
