@@ -1,7 +1,8 @@
 // Clock and outbound network are confined (H-04a; H-04c adds the outbound adapter): src/runtime.ts is the only
 // file in src/ or discord/ that calls Date.now or names the global fetch, and its fetch adapter reaches only
-// HttpDiscordIdP, which only src/index.ts constructs. No test constructs HttpDiscordIdP. eslint enforces part of
-// this; this test also catches what a lint-disable comment would hide.
+// HttpDiscordIdP and (hub-v-bnet-adapter, E1 + P1 (a)) HttpBnetIdP, which in src/ only src/index.ts constructs. No test
+// constructs HttpDiscordIdP; only test/unit/bnet.test.ts constructs HttpBnetIdP, on the fake Blizzard fetcher, never
+// outboundFetch. eslint enforces part of this; this test also catches what a lint-disable comment would hide.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";
@@ -36,8 +37,8 @@ function usesGlobalFetch(n: ts.Node): boolean {
   return ts.isPropertyAccessExpression(n) && n.name.text === "fetch" && ts.isIdentifier(n.expression) && ["globalThis", "self", "window"].includes(n.expression.text);
 }
 
-/** `new HttpDiscordIdP(…)`. */
-const constructsHttpIdp = (n: ts.Node): boolean => ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "HttpDiscordIdP";
+/** `new HttpDiscordIdP(…)` or `new HttpBnetIdP(…)` (or only the named adapters). */
+const constructsHttpIdp = (n: ts.Node, names = ["HttpDiscordIdP", "HttpBnetIdP"]): boolean => ts.isNewExpression(n) && ts.isIdentifier(n.expression) && names.includes(n.expression.text);
 
 /** Date.now or Date["now"]. */
 function usesDateNow(n: ts.Node): boolean {
@@ -63,22 +64,29 @@ describe("clock and outbound network", () => {
     expect(n).toBe(1);
   });
 
-  it("the Worker's hub factory runs on systemClock and hands outboundFetch only to HttpDiscordIdP", () => {
+  it("the Worker's hub factory runs on systemClock and hands outboundFetch only to HttpDiscordIdP and HttpBnetIdP", () => {
     expect(text("src/index.ts")).toMatch(/hubDeps\(env, systemClock, httpIdp, LIMITS\)/);
     expect(text("src/index.ts")).toMatch(/const httpIdp: IdpFactory = \(cfg\) => new HttpDiscordIdP\(cfg, outboundFetch\);/);
+    expect(text("src/index.ts")).toMatch(/const httpBnet: BnetFactory = \(cfg\) => new HttpBnetIdP\(cfg, outboundFetch\);/);
     expect(files.filter((f) => f !== "src/runtime.ts" && text(f).includes("systemClock"))).toEqual(["src/index.ts"]);
     const isAdapter = (n: ts.Node) => ts.isIdentifier(n) && n.text === "outboundFetch";
     expect(files.filter((f) => f !== "src/runtime.ts" && anyNode(f, isAdapter))).toEqual(["src/index.ts"]);
     let uses = 0;
     anyNode("src/index.ts", (n) => (isAdapter(n) && uses++, false));
-    expect(uses).toBe(2); // the import and the one use
+    expect(uses).toBe(3); // the import and the two constructions
+    const misplaced = (n: ts.Node) => isAdapter(n) && !ts.isImportSpecifier(n.parent) && !(constructsHttpIdp(n.parent) && (n.parent as ts.NewExpression).arguments?.[1] === n);
+    expect(anyNode("src/index.ts", misplaced)).toBe(false);
   });
 
-  it("HttpDiscordIdP is constructed only in src/index.ts, and never by a test", () => {
+  it("in src/ and discord/ only src/index.ts constructs an HTTP adapter; in test/ only test/unit/bnet.test.ts constructs HttpBnetIdP, never on outboundFetch, and no test constructs HttpDiscordIdP", () => {
     const testFiles = readdirSync(join(ROOT, "test"), { recursive: true, withFileTypes: true })
       .filter((e) => e.isFile() && e.name.endsWith(".ts"))
       .map((e) => relative(ROOT, join(e.parentPath, e.name)).split("\\").join("/"));
     expect(testFiles.length).toBeGreaterThan(30);
-    expect([...files, ...testFiles].filter((f) => anyNode(f, constructsHttpIdp))).toEqual(["src/index.ts"]);
+    expect(files.filter((f) => anyNode(f, constructsHttpIdp))).toEqual(["src/index.ts"]);
+    for (const name of ["HttpDiscordIdP", "HttpBnetIdP"]) expect(anyNode("src/index.ts", (n) => constructsHttpIdp(n, [name]))).toBe(true);
+    expect(testFiles.filter((f) => anyNode(f, (n) => constructsHttpIdp(n, ["HttpBnetIdP"]))).every((f) => f === "test/unit/bnet.test.ts")).toBe(true);
+    expect(testFiles.filter((f) => anyNode(f, (n) => constructsHttpIdp(n, ["HttpDiscordIdP"])))).toEqual([]);
+    expect(text("test/unit/bnet.test.ts")).not.toContain("outboundFetch");
   });
 });

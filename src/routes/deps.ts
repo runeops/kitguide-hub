@@ -3,6 +3,7 @@
 // one real clock, the secrets, HttpDiscordIdP); tests build theirs with the same factory (local D1, a fixed clock,
 // throwaway keys, a fake IdP). H-07a adds the forget_log binding, passed through when present. H-12 adds the /kit
 // binding (kitBinding), present only when both of its secrets are well-formed.
+import type { BnetIdP } from "../auth/bnet.ts";
 import type { DiscordIdP } from "../auth/discord.ts";
 import type { Limits } from "../auth/rate-limit.ts";
 import type { HubKeys } from "../crypto/at-rest.ts";
@@ -20,6 +21,8 @@ export interface HubDeps {
    * are missing or malformed; routes call it before any read or write.
    */
   readonly idp: () => DiscordIdP;
+  /** hub-v-bnet-adapter: the Battle.net IdP, built on first use from the validated BNET_* secrets (ConfigError, 503, when missing). */
+  readonly bnet: () => BnetIdP;
   /**
    * The attempt limiter's limits (H-04e1). The Worker's are always LIMITS (src/index.ts workerHubDeps passes the
    * constant; nothing in a request, env var or binding is read for it). Only the test harness passes smaller ones.

@@ -22,6 +22,7 @@
 import { handleInteraction } from "../discord/index.ts";
 import { parseKitBinding } from "../discord/kit/kit.ts";
 import { discordVerifier, type SignatureVerifier } from "../discord/verify.ts";
+import { bnetConfig, HttpBnetIdP, type BnetConfig, type BnetIdP } from "./auth/bnet.ts";
 import { CALLBACK_PATH, discordConfig, HttpDiscordIdP, type DiscordConfig, type DiscordIdP } from "./auth/discord.ts";
 import { CLEAR_STATE_COOKIE } from "./auth/oauth-state.ts";
 import { LIMITS, type Limits } from "./auth/rate-limit.ts";
@@ -194,6 +195,9 @@ export async function handle(request: Request, deps: Deps = {}): Promise<Respons
 /** Makes the Discord IdP from validated Discord secrets: HttpDiscordIdP in the Worker, a fake in tests. */
 export type IdpFactory = (cfg: DiscordConfig) => DiscordIdP;
 
+/** hub-v-bnet-adapter: makes the Battle.net IdP from validated BNET_* secrets (HttpBnetIdP in the Worker; no route calls it yet). */
+export type BnetFactory = (cfg: BnetConfig) => BnetIdP;
+
 /**
  * Build the hub dependencies, failing closed: a missing `members` binding or a missing, malformed or reused
  * key throws ConfigError before any read or write (failClosed in src/http.ts maps it to 503). The Discord secrets
@@ -205,11 +209,12 @@ export type IdpFactory = (cfg: DiscordConfig) => DiscordIdP;
  * H-08b: `uploadFreeze` is the raw HUB_UPLOAD_FREEZE value, passed through as the env holds it (undefined when unset)
  * and never defaulted: POST /v1/upload treats anything but the exact "off" as frozen. It never throws here, so a
  * missing or invalid value freezes uploads and leaves every other route up.
+ * hub-v-bnet-adapter: `bnet` is built on first use from the BNET_* secrets (ConfigError when missing or malformed).
  */
-export async function hubDeps(env: WorkerEnv | undefined, clock: Clock, makeIdp: IdpFactory, limits: Limits = LIMITS): Promise<HubDeps> {
+export async function hubDeps(env: WorkerEnv | undefined, clock: Clock, makeIdp: IdpFactory, limits: Limits = LIMITS, makeBnet: BnetFactory = httpBnet): Promise<HubDeps> {
   if (!env?.members) throw new ConfigError("members binding");
   const keys = await importHubKeys(env);
-  const base = { tenant: new Tenant(env.members, clock), clock, keys, idp: () => makeIdp(discordConfig(env)), limits, uploadFreeze: env.HUB_UPLOAD_FREEZE };
+  const base = { tenant: new Tenant(env.members, clock), clock, keys, idp: () => makeIdp(discordConfig(env)), bnet: () => makeBnet(bnetConfig(env)), limits, uploadFreeze: env.HUB_UPLOAD_FREEZE };
   // H-07a: forget_log is passed through when bound; only a route that appends to it requires it (ConfigError there).
   const withLog: HubDeps = env.forget_log ? { ...base, forgetLog: env.forget_log } : base;
   // H-12: the /kit binding only when both secrets are well-formed; never a throw (/kit answers not-available).
@@ -219,6 +224,8 @@ export async function hubDeps(env: WorkerEnv | undefined, clock: Clock, makeIdp:
 
 /** The Worker's IdP: the only construction of HttpDiscordIdP, on the one outbound fetch (src/runtime.ts). */
 const httpIdp: IdpFactory = (cfg) => new HttpDiscordIdP(cfg, outboundFetch);
+/** The Worker's Battle.net IdP: the only construction of HttpBnetIdP in src/, on the one outbound fetch. */
+const httpBnet: BnetFactory = (cfg) => new HttpBnetIdP(cfg, outboundFetch);
 
 /**
  * The Worker's hub dependencies, on the one real clock and the one outbound fetch (src/runtime.ts), and always the

@@ -33,6 +33,12 @@ export interface Secrets {
   readonly KIT_HUB_GUILD_ID?: string;
   /** H-12: the one Discord guild /kit answers in (17 to 20 digits); one pair with KIT_HUB_GUILD_ID. */
   readonly KIT_DISCORD_GUILD_ID?: string;
+  /** hub-v-bnet-adapter: the Battle.net OAuth client id (src/auth/bnet.ts bnetConfig). */
+  readonly BNET_CLIENT_ID?: string;
+  /** hub-v-bnet-adapter: the Battle.net OAuth client secret; sent only by HttpBnetIdP's code exchange. */
+  readonly BNET_CLIENT_SECRET?: string;
+  /** hub-v-bnet-adapter: the registered redirect, https://<hub host>/v1/verify/bnet/callback. */
+  readonly BNET_REDIRECT_URI?: string;
 }
 
 export type Env = Bindings & Secrets;

@@ -67,9 +67,10 @@ export type EncColumn = "discord_id_enc" | "role_connection_enc";
  * hashes of the hub guild id and member id, so that D1 never holds a raw hub id (src/forget/log.ts).
  * (H-07b) "member-tombstone": tombstone.key_hash of a forgotten member's one residue row (kind "member"), a keyed hash
  * of the member id in its own domain, so it never equals the forget_log member hash or any other key.
+ * (hub-v-bnet-adapter) "bnet-browser" and "bnet-state": added for V5's Battle.net verify start (its browser cookie and state).
  * Later slices add theirs.
  */
-export type LookupDomain = "discord-id" | "invite-code" | "signed-request" | "client" | "oauth-state" | "oauth-browser" | "discord-login" | "pairing-code" | "refused-slot" | "forget-guild" | "forget-member" | "member-tombstone";
+export type LookupDomain = "discord-id" | "invite-code" | "signed-request" | "client" | "oauth-state" | "oauth-browser" | "discord-login" | "pairing-code" | "refused-slot" | "forget-guild" | "forget-member" | "member-tombstone" | "bnet-browser" | "bnet-state";
 
 function keyBytes(name: keyof KeySecrets, value: string | undefined): Uint8Array {
   const raw = fromBase64(value);
