@@ -324,8 +324,9 @@ describe("J. a verified badge has no expiry", () => {
 });
 
 describe("K. the MODULE Changes line", () => {
-  it("sits directly above the restore-replay line, which stays last", () => {
+  it("sits above the restore-replay line, which stays last (Q-F5: relative order, E14)", () => {
     const lines = readFileSync(join(ROOT, "docs/MODULE.md"), "utf8").split(/\r?\n/).filter((l) => l.trim() !== "");
-    expect([lines.at(-2)?.startsWith("- 2026-12-20 (hub-v-proof-forget-raw; test-only): "), lines.at(-1)?.startsWith("- 2026-12-09 (hub-h-restore-replay-entry): ")]).toEqual([true, true]);
+    const at = lines.findIndex((l) => l.startsWith("- 2026-12-20 (hub-v-proof-forget-raw; test-only): "));
+    expect([at >= 0, at < lines.length - 1, lines.at(-1)?.startsWith("- 2026-12-09 (hub-h-restore-replay-entry): ")]).toEqual([true, true, true]);
   });
 });
