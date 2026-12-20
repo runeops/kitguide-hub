@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildBnetAuthorizeUrl } from "../../src/auth/bnet.ts";
 import { toBase64Url } from "../../src/crypto/encoding.ts";
 import { COLUMNS, TEXT_CLASSES, type ColumnSpec } from "../../src/db/columns.ts";
 import type { D1Database, D1PreparedStatement, D1Result } from "../../src/db/d1.ts";
@@ -47,13 +48,16 @@ const FIXTURES: Record<string, Fixture> = {
   "/v1/admin/members/remove": { fields: async () => ({ member_id: (await addMember(hub, g.guildId)).memberId }) }, "/v1/admin/freeze": none, "/v1/admin/unfreeze": none,
   "/v1/verify/bnet/claim": { fields: () => ({ format: "guildhub-verify", schema_version: 1, kind: "claim", characters: [{ key: "examplechar-examplerealm" }] }) },
   "/v1/admin/characters/decide": { fields: () => ({ format: "guildhub-verify", schema_version: 1, kind: "decide", member_id: g.owner.memberId, key: "examplechar-examplerealm", decision: "approve" }) },
-  "/v1/enroll/start": enroll, "/v1/enroll/begin": enroll, "/v1/login/start": login, "/v1/login/begin": login,
+  "/v1/enroll/start": enroll, "/v1/enroll/begin": enroll, "/v1/login/start": login, "/v1/login/begin": login, "/v1/verify/bnet/start": none, // start: an empty body, no field
+  "/v1/verify/bnet/begin": { fields: async () => ({ t: new URL(((await (await hub.signed(g.owner.device, g.guildId, "POST", "/v1/verify/bnet/start")).json()) as { begin_url: string }).begin_url).searchParams.get("t") ?? "" }), send: fromClient },
   "/v1/oauth/callback": { fields: async () => ({ state: ((f) => ((cookie = f.cookie), f.state))(await startFlow(hub, g.guildId)), code: "a-discord-code" }), send: (f) => callbackRequest(f as Record<string, string>, cookie) },
   "/v1/devices/pair": { fields: () => ({ public_key: toBase64Url(pairDev.publicKey), pairing_code: "ABCD-EFGH-JKMN" }), send: async (f, path, method) => ((r) => (r.headers.set("CF-Connecting-IP", client()), r))(await hub.sign(pairDev, g.guildId, method, path, f)) },
 };
 
 describe("every write route refuses a NUL byte in each request field before it is bound", () => {
-  beforeAll(async () => { hub = await openHub(); g = await seedGuild(hub); pairDev = await TestDevice.create(); });
+  beforeAll(async () => { hub = await openHub(); g = await seedGuild(hub); pairDev = await TestDevice.create();
+    const base = hub.deps.bind(hub); // hub-v-bnet-start-begin: a fake Battle.net IdP (pure authorize URL; no network)
+    hub.deps = async (db, log) => ({ ...(await base(db, log)), bnet: () => ({ authorizeUrl: (s) => buildBnetAuthorizeUrl({ clientId: "test-client", redirectUri: `${HOST}/v1/verify/bnet/callback` }, s), listCharacters: () => Promise.reject(new Error("unused")) }) }); });
   afterAll(() => hub.dispose());
   it("every write route of the router has a fixture here; a header or cookie cannot carry a NUL at all", () => {
     expect(Object.keys(FIXTURES).sort()).toEqual(WRITE_ROUTES.map(([p]) => p).sort());

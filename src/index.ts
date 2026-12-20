@@ -18,7 +18,8 @@
 // /health reading no env, secret or clock, before any /v1 lookup. GET /v1/oauth/callback answers JSON, or for a GET
 // whose Accept prefers text/html the server-rendered page, errors included (src/callback-page.ts; Kitguide Lead ruling
 // 2026-12-08 14:24 (Q3a)); every other response stays JSON. hub-h-browser-begin: the GET begin routes' errors take the
-// same choice; their success is a bodyless 302 (src/routes/begin.ts).
+// same choice; their success is a bodyless 302 (src/routes/begin.ts). hub-v-bnet-start-begin: the Battle.net begin's
+// browser errors use the Battle.net page instead (bnetErrorPage, Retry-After kept).
 import { handleInteraction } from "../discord/index.ts";
 import { parseKitBinding } from "../discord/kit/kit.ts";
 import { discordVerifier, type SignatureVerifier } from "../discord/verify.ts";
@@ -30,7 +31,7 @@ import { ConfigError, importHubKeys } from "./crypto/at-rest.ts";
 import { Tenant } from "./db/tenant.ts";
 import type { Env, WorkerEnv } from "./env.ts";
 import { error, failClosed, failure, json } from "./http.ts";
-import { callbackErrorPage, prefersHtml } from "./callback-page.ts";
+import { bnetErrorPage, callbackErrorPage, prefersHtml } from "./callback-page.ts";
 import { approveMember, createInvite, freezeGuild, unfreezeGuild } from "./routes/admin.ts";
 import { beginEnroll, beginLogin } from "./routes/begin.ts";
 import { grantConsent, revokeConsent } from "./routes/consent.ts";
@@ -45,6 +46,7 @@ import { pairDevice } from "./routes/pair.ts";
 import { readGuildAddons } from "./routes/read.ts";
 import { uploadShare } from "./routes/upload.ts";
 import { claimCharacters, decideCharacter, readCharacterQueue, readCharacters, unlinkCharacters } from "./routes/characters.ts";
+import { beginBnetVerify, BNET_BEGIN_PATH, startBnetVerify } from "./routes/verify-bnet.ts";
 import { scheduledTick, type TickResult } from "./forget/purge.ts";
 import { outboundFetch, systemClock } from "./runtime.ts";
 import type { Clock } from "./time.ts";
@@ -94,6 +96,8 @@ export const SIGNED_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>
   "/v1/verify/bnet/unlink": ["POST", unlinkCharacters],
   /** hub-v-officer-decide: an active officer or owner approves or rejects one claim of their guild (character_decide). */
   "/v1/admin/characters/decide": ["POST", decideCharacter],
+  /** hub-v-bnet-start-begin: an active member's Battle.net verify start (action bnet_start; only the replay row; returns begin_url). */
+  "/v1/verify/bnet/start": ["POST", startBnetVerify],
 };
 
 /**
@@ -109,6 +113,8 @@ export const START_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>>
 export const BEGIN_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
   "/v1/enroll/begin": ["GET", beginEnroll],
   "/v1/login/begin": ["GET", beginLogin],
+  /** hub-v-bnet-start-begin: a start's ticket -> 302 to Battle.net with the __Host-kg_bnet cookie; writes only the oauth reservation. */
+  [BNET_BEGIN_PATH]: ["GET", beginBnetVerify],
 };
 
 /**
@@ -164,6 +170,14 @@ const errorPage = (e: unknown): Response => {
   return callbackErrorPage(f.status, f.code, f.headers);
 };
 
+/** The Battle.net begin's browser mode: the Battle.net page, with failClosed's headers (Retry-After) copied onto it. */
+const bnetPage = (e: unknown): Response => {
+  const f = failure(e);
+  const res = bnetErrorPage(f.status, f.code);
+  for (const [k, v] of Object.entries(f.headers)) res.headers.set(k, v);
+  return res;
+};
+
 export async function handle(request: Request, deps: Deps = {}): Promise<Response> {
   const { pathname } = new URL(request.url);
   if (pathname === "/health") {
@@ -184,7 +198,8 @@ export async function handle(request: Request, deps: Deps = {}): Promise<Respons
   if (route) {
     const [method, handler] = route;
     const isCallback = Object.hasOwn(CALLBACK_ROUTES, pathname);
-    const fail = (isCallback || Object.hasOwn(BEGIN_ROUTES, pathname)) && request.method === "GET" && prefersHtml(request) ? errorPage : failClosed;
+    const htmlFail = pathname === BNET_BEGIN_PATH ? bnetPage : errorPage;
+    const fail = (isCallback || Object.hasOwn(BEGIN_ROUTES, pathname)) && request.method === "GET" && prefersHtml(request) ? htmlFail : failClosed;
     const res = request.method !== method ? error(405, "method not allowed", { Allow: method }) : await runHubRoute(request, handler, deps, fail);
     if (isCallback) res.headers.set("Set-Cookie", CLEAR_STATE_COOKIE);
     return res;

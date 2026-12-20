@@ -24,7 +24,7 @@ const corsHeaders = (res: Response) => [...res.headers.keys()].filter((h) => h.s
 
 describe("the two begin routes", () => {
   it("are mounted as GET only, beside (not inside) the POST starts", () => {
-    expect(Object.entries(BEGIN_ROUTES).map(([p, [m]]) => [p, m])).toEqual([[ENROLL, "GET"], [LOGIN, "GET"]]);
+    expect(Object.entries(BEGIN_ROUTES).map(([p, [m]]) => [p, m])).toEqual([[ENROLL, "GET"], [LOGIN, "GET"], ["/v1/verify/bnet/begin", "GET"]]);
     expect(Object.entries(START_ROUTES).map(([p, [m]]) => [p, m])).toEqual([["/v1/enroll/start", "POST"], ["/v1/login/start", "POST"]]);
   });
 

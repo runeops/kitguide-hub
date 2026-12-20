@@ -117,6 +117,8 @@ export const SIGNED_ACTIONS: Readonly<Record<SignedAction, Requirement>> = {
   character_unlink: { minRole: "member", memberStatuses: "active_pending_suspended", onFreeze: "allow" },
   /** hub-v-officer-decide: an active officer or owner approves or rejects one claim of their guild (refused while frozen). */
   character_decide: { minRole: "officer", memberStatuses: "active", onFreeze: "refuse" },
+  /** hub-v-bnet-start-begin: an active member starts Battle.net verify (only the replay row is written; refused while frozen). */
+  bnet_start: { minRole: "member", memberStatuses: "active", onFreeze: "refuse" },
 };
 
 export interface SignedParts {

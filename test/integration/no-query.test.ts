@@ -3,6 +3,7 @@
 // readSignedRequest (src/auth/device-key.ts refuseQuery). The request is never read: no header, body or D1 statement,
 // so nothing is parsed, reserved, audited or written. Signed with the query or without it, the answer is the same.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildBnetAuthorizeUrl } from "../../src/auth/bnet.ts";
 import { PAIR_ROUTES, SIGNED_READ_ROUTES, SIGNED_ROUTES } from "../../src/index.ts";
 import { addMember, HOST, openHub, recordingD1, seedGuild, type Hub, type Seeded, type TestMember } from "../helpers-hub.ts";
 
@@ -14,6 +15,8 @@ let g: Seeded;
 let m: TestMember;
 beforeAll(async () => {
   hub = await openHub();
+  const base = hub.deps.bind(hub); // hub-v-bnet-start-begin: a fake Battle.net IdP (pure authorize URL; no network), so the start is configured
+  hub.deps = async (db, log) => ({ ...(await base(db, log)), bnet: () => ({ authorizeUrl: (s) => buildBnetAuthorizeUrl({ clientId: "test-client", redirectUri: `${HOST}/v1/verify/bnet/callback` }, s), listCharacters: () => Promise.reject(new Error("unused")) }) });
   g = await seedGuild(hub);
   m = await addMember(hub, g.guildId);
 });
@@ -38,7 +41,7 @@ const queries = (): [string, string][] => [
 
 describe("no query string on any signed route", () => {
   it("covers every mounted signed path", () => {
-    expect(Object.keys(SIGNED_PATHS).sort()).toEqual(["/v1/admin/approve", "/v1/admin/characters", "/v1/admin/characters/decide", "/v1/admin/freeze", "/v1/admin/invites", "/v1/admin/members/remove", "/v1/admin/unfreeze", "/v1/consent/grant", "/v1/consent/revoke", "/v1/devices/me", "/v1/devices/pair", "/v1/guild/addons", "/v1/heartbeat", "/v1/me", "/v1/me/characters", "/v1/me/forget", "/v1/upload", "/v1/verify/bnet/claim", "/v1/verify/bnet/unlink"]);
+    expect(Object.keys(SIGNED_PATHS).sort()).toEqual(["/v1/admin/approve", "/v1/admin/characters", "/v1/admin/characters/decide", "/v1/admin/freeze", "/v1/admin/invites", "/v1/admin/members/remove", "/v1/admin/unfreeze", "/v1/consent/grant", "/v1/consent/revoke", "/v1/devices/me", "/v1/devices/pair", "/v1/guild/addons", "/v1/heartbeat", "/v1/me", "/v1/me/characters", "/v1/me/forget", "/v1/upload", "/v1/verify/bnet/claim", "/v1/verify/bnet/start", "/v1/verify/bnet/unlink"]);
   });
 
   it.each(Object.keys(SIGNED_PATHS))("%s: 400 bad_request for every query, signed with it or not; never read, nothing written", async (path) => {

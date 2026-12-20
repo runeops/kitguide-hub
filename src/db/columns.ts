@@ -84,8 +84,9 @@ export const AUDIENCES = ["guild", "self"] as const;
  * budget_lockout (H-04d fixup 2): a second start_budget_exhausted audit for the same guild, budget and UTC day.
  * member (H-07b): the one residue of a full-member forget, a keyed hash of the forgotten member id (lookupHash domain
  * "member-tombstone", never the raw id), created at the forget's clock reading and expiring RETENTION_MS later.
+ * bnet_state (hub-v-bnet-start-begin, for V7's take): a used Battle.net verify state, keyed by its "bnet-state" hash.
  */
-export const TOMBSTONE_KINDS = ["member", "device", "invite", "refused_request", "budget_lockout"] as const;
+export const TOMBSTONE_KINDS = ["member", "device", "invite", "refused_request", "budget_lockout", "bnet_state"] as const;
 /** Audit actions. No bodies, no Discord IDs: the action name, actor, subject and time only. */
 export const AUDIT_ACTIONS = [
   "guild_create",
@@ -134,9 +135,9 @@ export const AUDIT_ACTIONS = [
  * /v1/upload (H-05b2), heartbeat POST /v1/heartbeat and consent_grant POST /v1/consent/grant (H-05c), consent_revoke POST
  * /v1/consent/revoke (H-07a), self_forget POST /v1/me/forget and member_remove POST /v1/admin/members/remove (H-07b),
  * character_claim POST /v1/verify/bnet/claim and character_unlink POST /v1/verify/bnet/unlink (hub-v-claim-routes),
- * character_decide POST /v1/admin/characters/decide (hub-v-officer-decide).
+ * character_decide POST /v1/admin/characters/decide (hub-v-officer-decide), bnet_start POST /v1/verify/bnet/start (hub-v-bnet-start-begin).
  */
-export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat", "consent_grant", "consent_revoke", "member_remove", "freeze", "character_claim", "character_unlink", "character_decide"] as const;
+export const SIGNED_ACTION_KINDS = ["invite_member", "invite_officer", "member_approve", "self_forget", "unfreeze", "device_pair", "upload", "heartbeat", "consent_grant", "consent_revoke", "member_remove", "freeze", "character_claim", "character_unlink", "character_decide", "bnet_start"] as const;
 /** Allowed signer statuses for a signed write (request_nonce.member_statuses): statuses joined by "_". */
 export const MEMBER_STATUS_SETS = ["active", "active_pending_suspended", "active_pending"] as const;
 /**

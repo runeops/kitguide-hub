@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildBnetAuthorizeUrl } from "../../src/auth/bnet.ts";
 import { REPLAY_STATEMENTS } from "../../src/auth/device-key.ts";
 import { QUERIES } from "../../src/db/queries.ts";
 import { UPLOAD_SLOT_MS } from "../../src/routes/upload.ts";
@@ -16,6 +17,8 @@ let hub: Hub;
 let g: Seeded;
 beforeAll(async () => {
   hub = await openHub();
+  const base = hub.deps.bind(hub); // hub-v-bnet-start-begin: a fake Battle.net IdP (pure authorize URL; no network), so the start is configured
+  hub.deps = async (db, log) => ({ ...(await base(db, log)), bnet: () => ({ authorizeUrl: (s) => buildBnetAuthorizeUrl({ clientId: "test-client", redirectUri: `${HOST}/v1/verify/bnet/callback` }, s), listCharacters: () => Promise.reject(new Error("unused")) }) });
   g = await seedGuild(hub);
 });
 afterAll(() => hub.dispose());
@@ -60,6 +63,8 @@ const FIXTURES: Record<string, () => Promise<unknown>> = {
     await hub.tenant.query({ guildId: g.guildId, memberId: m.memberId }, "characterClaimPut", { char_key: "mirel-tosk", state: "claimed", claimed_at: hub.now });
     return { format: "guildhub-verify", schema_version: 1, kind: "decide", member_id: m.memberId, key: "mirel-tosk", decision: "approve" };
   },
+  // hub-v-bnet-start-begin: an empty body; the start writes only the guard's request_nonce row (and the trim).
+  "/v1/verify/bnet/start": () => Promise.resolve(undefined),
 };
 
 /** H-07b: who signs a route's fixture when it is not the owner (a self-forget must not forget the owner the other tests use). */
@@ -102,7 +107,9 @@ describe("W1: one state-changing batch per signed write; only declared replay-cl
     expect(prefix).toEqual(path === "/v1/upload" ? [QUERIES.deviceUploadMark.sql] : []);
     for (const sql of prefix) expect(REPLAY_STATEMENTS.map((n) => QUERIES[n].sql)).toContain(sql);
     expect(batch.at(-1)?.sql).toBe(QUERIES.requestNonceTrim.sql);
-    expect(batch.length).toBeGreaterThan(guard + 2);
+    // The Battle.net start alone writes nothing of its own: [guard, trim] exactly (Lead E5); every other route writes more.
+    if (path === "/v1/verify/bnet/start") expect(batch.length).toBe(guard + 2);
+    else expect(batch.length).toBeGreaterThan(guard + 2);
     for (const r of rec.log.filter((x) => x.batch === null)) expect(r.sql).toMatch(/^SELECT /);
   });
 

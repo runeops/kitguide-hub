@@ -29,3 +29,9 @@ const ATTRS = "Path=/; HttpOnly; Secure; SameSite=Lax";
 export const stateCookie = (binding: string): string => `${STATE_COOKIE}=${binding}; Max-Age=${OAUTH_STATE_TTL_MS / 1000}; ${ATTRS}`;
 /** The Set-Cookie value that clears it (the callback, H-04d). */
 export const CLEAR_STATE_COOKIE = `${STATE_COOKIE}=; Max-Age=0; ${ATTRS}`;
+
+/** hub-v-bnet-start-begin: the Battle.net verify browser binding, its own cookie so a Discord login never reads or clears it. */
+export const BNET_STATE_COOKIE = "__Host-kg_bnet";
+export const bnetStateCookie = (binding: string): string => `${BNET_STATE_COOKIE}=${binding}; ${ATTRS}; Max-Age=${OAUTH_STATE_TTL_MS / 1000}`;
+/** Clears it (the Battle.net callback, V7). */
+export const CLEAR_BNET_STATE_COOKIE = `${BNET_STATE_COOKIE}=; ${ATTRS}; Max-Age=0`;
