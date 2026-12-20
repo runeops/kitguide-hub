@@ -37,4 +37,16 @@ describe("docs/runbook.md (H-10b)", () => {
     expect(lines.filter((l) => re.test(l))).toEqual([]);
     expect(scanText(doc, "docs/runbook.md")).toEqual([]);
   });
+
+  // E3 (V12 hub-v-disclosure-runbook; Lead ruling 2026-12-20 3:48 PM CT): section 16, the operator's Battle.net client (plan 3.12).
+  const h16 = doc.indexOf("\n## 16. Battle.net client (the operator)\n");
+  const s16 = h16 > 0 ? doc.slice(h16 + 1) : "";
+  it("section 16 Battle.net client (the operator) is once, after section 15, last; switch-off and rotation run the pinned wrangler", () => {
+    expect([doc.match(/^## 16\. /gm)?.length, doc.indexOf("\n## 15. ") > 0 && doc.indexOf("\n## 15. ") < h16, s16.includes("\n## "), runs.some((c) => c.startsWith(`${WRANGLER} secret delete `))]).toEqual([1, true, false, true]);
+  });
+  it.each(["Battle.net client (the operator)", "Create New Client", "https://<hub-host>/v1/verify/bnet/callback", "Service URL", "`BNET_CLIENT_ID`", "`BNET_CLIENT_SECRET`", "`BNET_REDIRECT_URI`",
+    "at wrangler's prompt, never on a command line", "secret put", "secret delete", "503 hub_not_configured", "with an expiry for the old one", "let the old one lapse", "delete the client in the portal",
+    "authenticator", "Developer API Terms", "Live check", "counts only", "Calendar", "rule 18"])("section 16 states %s", (s) => {
+    expect(s16).toContain(s);
+  });
 });

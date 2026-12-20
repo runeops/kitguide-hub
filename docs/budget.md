@@ -88,6 +88,10 @@ Listed so nobody assumes otherwise:
 | `POST /v1/verify/bnet/start` | `signed_writes/approve/request` |
 | `GET /v1/verify/bnet/callback` | `statements/members.tombstoneAdd`, `statements/members.guildGet`, `statements/members.memberGet`, `statements/members.characterClaimList`, `statements/members.characterClaimKey`, `statements/members.characterClaimVerify`, `statements/members.characterClaimVerifyRejected`, `statements/members.auditInsert` |
 
+The other verify routes are bounded or read only: `GET /v1/verify/bnet/begin` is admitted by the `oauth` limiter (its reservation is in the attack day), and `GET /v1/admin/characters` and `GET /v1/me/characters` are reads only.
+
+**Battle.net calls.** Only `GET /v1/verify/bnet/callback` calls Battle.net: at most one token POST and one profile GET per request, counted as Workers subrequests against the 50-per-request limit (2 of 50). No other route calls Battle.net. A callback calls it only with a valid sealed state that has not been taken, and each state comes from one admitted begin, so Battle.net calls per day are bounded by the `oauth` day budget (20 per client, 1,000 per guild).
+
 The operator's answers to a bad day are `HUB_UPLOAD_FREEZE` (MODULE rule 19), the per-guild freeze, and waiting for 00:00 UTC (docs/runbook.md, "Budget watch").
 
 ## 6. When a number changes

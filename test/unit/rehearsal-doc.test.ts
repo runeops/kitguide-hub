@@ -10,11 +10,12 @@ import { ROOT } from "../helpers.ts";
 const read = (f: string) => readFileSync(join(ROOT, f), "utf8").replaceAll("\r\n", "\n");
 const [runbook, sheet, module] = [read("docs/runbook.md"), read("docs/rehearsal-evidence.md"), read("docs/MODULE.md").trimEnd().split("\n")];
 const [h14 = -1, h15 = -1] = ["\n## 14. What is not here\n", "\n## 15. H-11 rehearsal (operator)\n"].map((h) => runbook.indexOf(h));
-const [sec, SCRIPTS] = [h14 > 0 && h15 > h14 ? runbook.slice(h15) : "", ["scripts/bootstrap-guild.mjs", "scripts/rehearsal-client.mjs", "scripts/restore-replay.mjs"]];
+const next = h15 > 0 ? runbook.indexOf("\n## ", h15 + 1) : -1; // E4: section 15 ends at the next "\n## " heading (section 16)
+const [sec, SCRIPTS] = [h14 > 0 && h15 > h14 && next > h15 ? runbook.slice(h15, next) : "", ["scripts/bootstrap-guild.mjs", "scripts/rehearsal-client.mjs", "scripts/restore-replay.mjs"]];
 describe("runbook section 15 (H-11 rehearsal), the evidence sheet and the MODULE line", () => {
-  it("A, B, C: section 15 is last, once, after section 14 (whose first bullet points to it); it names only scripts, flags, phases and exit codes that exist", () => {
+  it("A, B, C: section 15 is followed only by section 16, once, after section 14 (whose first bullet points to it); it names only scripts, flags, phases and exit codes that exist", () => {
     const bullet = runbook.slice(h14).split("\n").find((l) => l.startsWith("- ")) ?? "";
-    expect([runbook.match(/^## 15\. /gm)?.length, sec.slice(1).includes("\n## "), bullet.includes("H-11") && bullet.includes("section 15"), [...new Set(sec.match(/scripts\/[\w-]+\.mjs/g))].sort()]).toEqual([1, false, true, SCRIPTS]);
+    expect([runbook.match(/^## 15\. /gm)?.length, runbook.slice(next).startsWith("\n## 16. Battle.net client (the operator)\n") && !runbook.slice(next + 1).includes("\n## "), bullet.includes("H-11") && bullet.includes("section 15"), [...new Set(sec.match(/scripts\/[\w-]+\.mjs/g))].sort()]).toEqual([1, true, true, SCRIPTS]);
     const [src, codes] = [SCRIPTS.map(read).join("\n"), new Set<number>([BOOT, CLIENT, REPLAY].flatMap((e) => Object.values(e)))];
     for (const f of new Set(sec.match(/--[a-z][a-z-]*/g))) expect([f, src.includes(`"${f}"`)]).toEqual([f, true]);
     for (const [, p] of sec.matchAll(/--phase (\w+)/g)) expect([p, Object.hasOwn(PHASES, p ?? "")]).toEqual([p, true]);

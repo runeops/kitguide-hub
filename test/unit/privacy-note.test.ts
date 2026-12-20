@@ -57,8 +57,24 @@ describe("docs/privacy-note.md", () => {
     ["core.confirmation is never seen by other members, the guild matrix or a guild view", "Other members never see it, and it never appears in the guild addon matrix or any guild view, for any role, not even in your own row."],
     ["core.confirmation is its own group; an upload without it is refused whole", "Without your consent for that group, an upload that carries it is refused whole and nothing is written."],
     ["core.confirmation: group off and forget delete it", 'This includes your core revision confirmation: turning its sharing group off deletes it at once, and "Leave and forget me" deletes it with the rest of your data.'],
+    // V12 hub-v-disclosure-runbook (E1; KG D-034; Lead rulings 2026-12-20 3:48 and 3:54 PM CT): the optional Battle.net verify, (a) to (h).
+    ["the lead is kept and the Battle.net verify is the one exception", 'You see the exact data in the app before anything is sent. The one exception is the optional Battle.net verify, described under "Verify with Battle.net (optional)" below. Nothing is collected from other PCs or from the game.'],
+    ["(a) the character list is read from Blizzard once, on an explicit click", 'If you choose "Verify with Battle.net" in the app, the hub reads your World of Warcraft character list from Blizzard once, on that explicit click, and at no other time.'],
+    ["(b) only the matched names as one key, the flag and its date; US only, no region stored", "It keeps only the matched character's first name and surname, kept as one character key, the verified flag and its date. Only US characters can be verified, and no region is stored. A character you did not claim is never stored."],
+    ["(c) no raw Blizzard profile data, nothing Blizzard-derived to AI", "No raw Blizzard profile data is stored: the rest of the list and any Battle.net token are dropped when that request ends. Nothing Blizzard-derived is sent to any AI."],
+    ["(d) officers see unresolved claims by name", "Officers of your guild see your unresolved character claims (unverified or contested) by name, so they can approve or reject them."],
+    ["(e) the dated badge has no 30-day expiry and ends by untick, Unlink or forget", 'The verified badge is dated and has no 30-day expiry: it stays until you untick that character, use Unlink, or use "Leave and forget me" (or an officer removes you).'],
+    ["(f) Blizzard's own account settings revoke access", "You can revoke Kitguide's access in Blizzard's own account settings at any time."],
+    ["(g) no BattleTag or Blizzard account id", "No BattleTag or Blizzard account id is requested or stored."],
+    ["(h) the 7-day window is forget and restore replay; unlinks are not replayed", 'The 7-day backup window and restore replay apply as stated under "Backups": a forget, which deletes your character claims with the rest, is applied again after a restore. Unlink and unticking are not recorded in the forget log and are not replayed.'],
+    ["the officers sentence points to the Battle.net section", 'Officers see only what the catalog marks for officers, and the unresolved character claims of the optional Battle.net verify (see "Verify with Battle.net (optional)" above).'],
   ])("states %s", (_fact, text) => {
     expect(note).toContain(text);
+  });
+
+  it("no longer says nothing is collected from Blizzard, and never says a region is stored (E1)", () => {
+    expect(note).not.toContain("or from Blizzard");
+    expect(note).not.toMatch(/(?<!no )region (us )?is stored|stores? (the |your )?region/i);
   });
 
   it("puts the /kit line directly after the Discord-feature line and says the hash is stored at enroll, not at log-in", () => {

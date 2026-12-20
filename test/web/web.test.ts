@@ -98,9 +98,24 @@ describe("web", () => {
     "Other members never see it, and it never appears in the guild addon matrix or any guild view, for any role, not even in your own row.",
     "Without your consent for that group, an upload that carries it is refused whole and nothing is written.",
     'This includes your core revision confirmation: turning its sharing group off deletes it at once, and "Leave and forget me" deletes it with the rest of your data.',
+    // Battle.net verify rows (E2), verbatim from test/unit/privacy-note.test.ts (V12 hub-v-disclosure-runbook, (a) to (h)).
+    'You see the exact data in the app before anything is sent. The one exception is the optional Battle.net verify, described under "Verify with Battle.net (optional)" below. Nothing is collected from other PCs or from the game.',
+    'If you choose "Verify with Battle.net" in the app, the hub reads your World of Warcraft character list from Blizzard once, on that explicit click, and at no other time.',
+    "It keeps only the matched character's first name and surname, kept as one character key, the verified flag and its date. Only US characters can be verified, and no region is stored. A character you did not claim is never stored.",
+    "No raw Blizzard profile data is stored: the rest of the list and any Battle.net token are dropped when that request ends. Nothing Blizzard-derived is sent to any AI.",
+    "Officers of your guild see your unresolved character claims (unverified or contested) by name, so they can approve or reject them.",
+    'The verified badge is dated and has no 30-day expiry: it stays until you untick that character, use Unlink, or use "Leave and forget me" (or an officer removes you).',
+    "You can revoke Kitguide's access in Blizzard's own account settings at any time.",
+    "No BattleTag or Blizzard account id is requested or stored.",
+    'The 7-day backup window and restore replay apply as stated under "Backups": a forget, which deletes your character claims with the rest, is applied again after a restore. Unlink and unticking are not recorded in the forget log and are not replayed.',
+    'Officers see only what the catalog marks for officers, and the unresolved character claims of the optional Battle.net verify (see "Verify with Battle.net (optional)" above).',
   ])("the privacy note and the consent page both state: %s", (fact) => {
     expect(collapse(readFileSync(join(ROOT, "docs/privacy-note.md"), "utf8"))).toContain(fact);
     expect(visible(read("consent/index.html"))).toContain(fact);
+  });
+
+  it("neither the privacy note nor the consent page keeps the stale Blizzard sentence (E2)", () => {
+    for (const text of [collapse(readFileSync(join(ROOT, "docs/privacy-note.md"), "utf8")), visible(read("consent/index.html"))]) expect(text).not.toContain("or from Blizzard");
   });
 
   // Front-door design tokens: runeops/kitguide design/dist-tokens/tokens.css @ 7d47f4d, the same pin as the App.
