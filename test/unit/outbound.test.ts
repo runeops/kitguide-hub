@@ -1,8 +1,8 @@
 // Clock and outbound network are confined (H-04a; H-04c adds the outbound adapter): src/runtime.ts is the only
 // file in src/ or discord/ that calls Date.now or names the global fetch, and its fetch adapter reaches only
 // HttpDiscordIdP and (hub-v-bnet-adapter, E1 + P1 (a)) HttpBnetIdP, which in src/ only src/index.ts constructs. No test
-// constructs HttpDiscordIdP; only test/unit/bnet.test.ts constructs HttpBnetIdP, on the fake Blizzard fetcher, never
-// outboundFetch. eslint enforces part of this; this test also catches what a lint-disable comment would hide.
+// constructs HttpDiscordIdP; only test/unit/bnet.test.ts and (hub-v-proof-forget-raw, E12, Lead option (a))
+// test/integration/verify-bnet-proof-forget-raw.test.ts construct HttpBnetIdP, on the fake Blizzard fetcher, never outboundFetch. eslint enforces part of this; this test also catches what a lint-disable comment would hide.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";
@@ -78,15 +78,16 @@ describe("clock and outbound network", () => {
     expect(anyNode("src/index.ts", misplaced)).toBe(false);
   });
 
-  it("in src/ and discord/ only src/index.ts constructs an HTTP adapter; in test/ only test/unit/bnet.test.ts constructs HttpBnetIdP, never on outboundFetch, and no test constructs HttpDiscordIdP", () => {
+  it("in src/ and discord/ only src/index.ts constructs an HTTP adapter; in test/ only the two fake-Blizzard files construct HttpBnetIdP, never on outboundFetch, and no test constructs HttpDiscordIdP", () => {
     const testFiles = readdirSync(join(ROOT, "test"), { recursive: true, withFileTypes: true })
       .filter((e) => e.isFile() && e.name.endsWith(".ts"))
       .map((e) => relative(ROOT, join(e.parentPath, e.name)).split("\\").join("/"));
     expect(testFiles.length).toBeGreaterThan(30);
     expect(files.filter((f) => anyNode(f, constructsHttpIdp))).toEqual(["src/index.ts"]);
     for (const name of ["HttpDiscordIdP", "HttpBnetIdP"]) expect(anyNode("src/index.ts", (n) => constructsHttpIdp(n, [name]))).toBe(true);
-    expect(testFiles.filter((f) => anyNode(f, (n) => constructsHttpIdp(n, ["HttpBnetIdP"]))).every((f) => f === "test/unit/bnet.test.ts")).toBe(true);
+    const fakeBlizzardFiles = ["test/unit/bnet.test.ts", "test/integration/verify-bnet-proof-forget-raw.test.ts"]; // E12 (Lead option (a))
+    expect(testFiles.filter((f) => anyNode(f, (n) => constructsHttpIdp(n, ["HttpBnetIdP"]))).every((f) => fakeBlizzardFiles.includes(f))).toBe(true);
     expect(testFiles.filter((f) => anyNode(f, (n) => constructsHttpIdp(n, ["HttpDiscordIdP"])))).toEqual([]);
-    expect(text("test/unit/bnet.test.ts")).not.toContain("outboundFetch");
+    for (const f of fakeBlizzardFiles) expect(text(f)).not.toContain("outboundFetch");
   });
 });
