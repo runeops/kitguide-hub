@@ -36,7 +36,8 @@ export function bnetConfig(secrets: Secrets): BnetConfig {
   if (typeof clientId !== "string" || !/^[\x21-\x7e]{1,128}$/.test(clientId)) throw new ConfigError("BNET_CLIENT_ID is missing or malformed");
   if (typeof clientSecret !== "string" || !/^[\x21-\x7e]{16,128}$/.test(clientSecret)) throw new ConfigError("BNET_CLIENT_SECRET is missing or malformed");
   const uri = typeof redirectUri === "string" ? URL.parse(redirectUri) : null;
-  if (!uri || uri.protocol !== "https:" || uri.pathname !== BNET_CALLBACK_PATH || uri.search || uri.hash || uri.username || uri.password) throw new ConfigError(`BNET_REDIRECT_URI must be https://<hub host>${BNET_CALLBACK_PATH}`);
+  // Exact canonical text: an empty ? or #, empty userinfo, a default port, dot segments, backslashes or stripped whitespace all differ.
+  if (!uri || uri.protocol !== "https:" || redirectUri !== `https://${uri.host}${BNET_CALLBACK_PATH}`) throw new ConfigError(`BNET_REDIRECT_URI must be https://<hub host>${BNET_CALLBACK_PATH}`);
   return { clientId, clientSecret, redirectUri: uri.href };
 }
 
@@ -68,7 +69,8 @@ export class HttpBnetIdP implements BnetIdP {
     const basic = btoa(`${encodeURIComponent(this.#cfg.clientId)}:${encodeURIComponent(this.#cfg.clientSecret)}`);
     const tok = await this.#json(TOKEN_URL, { method: "POST", headers: { Authorization: `Basic ${basic}`, "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString() });
     const { access_token: at, token_type: type, scope } = tok;
-    if (typeof at !== "string" || !at || typeof type !== "string" || type.toLowerCase() !== "bearer" || typeof scope !== "string") throw new BnetError("bad token response");
+    // Printable non-space ASCII only: the token goes into a header, and a header error would carry it.
+    if (typeof at !== "string" || !/^[\x21-\x7e]+$/.test(at) || typeof type !== "string" || type.toLowerCase() !== "bearer" || typeof scope !== "string") throw new BnetError("bad token response");
     if (!scope.split(" ").includes(SCOPE)) return { granted: false, characters: [] };
     const accounts = (await this.#json(PROFILE_URL, { method: "GET", headers: { Authorization: `Bearer ${at}` } })).wow_accounts;
     if (!Array.isArray(accounts)) throw new BnetError("bad profile response");
@@ -90,9 +92,12 @@ export class HttpBnetIdP implements BnetIdP {
 
   /** One request (redirect "error", a timeout, no retry); only a 200, its body capped while streaming and parsed strictly as a JSON object. */
   async #json(url: string, init: RequestInit): Promise<Record<string, unknown>> {
-    const res = await this.#fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => {
+    let res: Response;
+    try {
+      res = await this.#fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) }); // a synchronous throw lands here too
+    } catch {
       throw new BnetError("request failed");
-    });
+    }
     if (res.status !== 200) throw new BnetError(`status ${res.status}`);
     const reader = res.body?.getReader();
     if (!reader) throw new BnetError("unreadable response");

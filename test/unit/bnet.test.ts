@@ -11,7 +11,7 @@ import { ConfigError } from "../../src/crypto/at-rest.ts";
 import type { D1Database } from "../../src/db/d1.ts";
 import { hubDeps } from "../../src/index.ts";
 import { canonicalKey } from "../../src/verify/names.ts";
-import { endless, FakeBlizzard, fakeBnetSecrets, jsonResponse, profileWithSentinels, sentinel } from "../fake-blizzard.ts";
+import { endless, FakeBlizzard, fakeBnetSecrets, jsonResponse, profileWithSentinels, sentinel, syncThrow } from "../fake-blizzard.ts";
 import { randomAlnum, ROOT } from "../helpers.ts";
 
 const HOST = "https://hub.example.com";
@@ -32,7 +32,7 @@ function setup() {
 type Setup = ReturnType<typeof setup>;
 
 /** The call rejects with BnetError bnet_unavailable, no cause, and no secret, code or token in its message or stack. */
-async function bnetFails(s: Setup, ...replies: (Response | Error)[]): Promise<BnetError> {
+async function bnetFails(s: Setup, ...replies: (Response | Error | (() => never))[]): Promise<BnetError> {
   s.fake.reply(...replies);
   const e: unknown = await s.idp.listCharacters(s.fake.code).then(() => null, (x: unknown) => x);
   expect(e).toBeInstanceOf(BnetError);
@@ -54,14 +54,19 @@ describe("A bnetConfig", () => {
     const s = fakeBnetSecrets(HOST);
     expect(bnetConfig(s)).toEqual({ clientId: s.BNET_CLIENT_ID, clientSecret: s.BNET_CLIENT_SECRET, redirectUri: `${HOST}/v1/verify/bnet/callback` });
     expect(bnetConfig({ ...s, BNET_CLIENT_ID: "x" }).clientId).toBe("x");
+    expect(bnetConfig({ ...s, BNET_REDIRECT_URI: "https://hub.example.com:8443/v1/verify/bnet/callback" }).redirectUri).toBe("https://hub.example.com:8443/v1/verify/bnet/callback");
   });
 
   const cb = `${HOST}/v1/verify/bnet/callback`;
-  it.each([
+  it.each<[string, string | undefined]>([
     ["BNET_CLIENT_ID", undefined], ["BNET_CLIENT_ID", ""], ["BNET_CLIENT_ID", "has space"], ["BNET_CLIENT_ID", "idé"], ["BNET_CLIENT_ID", "i".repeat(129)],
     ["BNET_CLIENT_SECRET", undefined], ["BNET_CLIENT_SECRET", "q".repeat(15)], ["BNET_CLIENT_SECRET", "q".repeat(129)], ["BNET_CLIENT_SECRET", "sixteen chars ok"],
     ["BNET_REDIRECT_URI", undefined], ["BNET_REDIRECT_URI", "not a url"], ["BNET_REDIRECT_URI", cb.replace("https:", "http:")], ["BNET_REDIRECT_URI", `${cb}/`],
     ["BNET_REDIRECT_URI", `${HOST}/v1/oauth/callback`], ["BNET_REDIRECT_URI", `${cb}?x=1`], ["BNET_REDIRECT_URI", `${cb}#f`], ["BNET_REDIRECT_URI", cb.replace("https://", "https://u:p@")],
+    // Review 1 High 2: only the exact canonical text passes; URL.parse hides each of these (empty ?, #, userinfo; default port; case; dot segment; backslashes; whitespace).
+    ...[`${cb}?`, `${cb}#`, cb.replace("https://", "https://@"), cb.replace("https://", "https://:@"), cb.replace(".com", ".com:443"), cb.replace("hub", "HUB"), cb.replace("/callback", "/./callback")]
+      .concat([cb.split("/").join("\\"), ` ${cb}`, `${cb}\n`, cb.replace("callback", "call\tback")])
+      .map((v): [string, string] => ["BNET_REDIRECT_URI", v]),
   ])("refuses %s = %j with ConfigError naming the secret, never the value", (name, value) => {
     let e: unknown = null;
     try {
@@ -113,7 +118,7 @@ describe("C, D the two requests and the scope gate", () => {
     expect(await s.idp.listCharacters(s.fake.code)).toEqual({ granted: true, characters: [] });
   });
 
-  it.each([{ token_type: "mac" }, { token_type: undefined }, { token_type: 1 }, { access_token: "" }, { access_token: undefined }, { access_token: 7 }, { scope: undefined }, { scope: ["wow.profile"] }])(
+  it.each([{ token_type: "mac" }, { token_type: undefined }, { token_type: 1 }, { access_token: "" }, { access_token: undefined }, { access_token: 7 }, { scope: undefined }, { scope: ["wow.profile"] }, { access_token: "a\nb" }, { access_token: "a b" }, { access_token: "t\u00f6k" }, { access_token: " " }])(
     "D token reply %j is BnetError with no profile GET",
     async (over) => {
       const s = setup();
@@ -138,6 +143,14 @@ describe("E, F, G fail closed", () => {
     expect((await bnetFails(a, err)).message).toBe("bnet: request failed");
     const b = setup();
     await bnetFails(b, b.fake.token(), err);
+    expect([a.fake.calls.length, b.fake.calls.length]).toEqual([1, 2]);
+  });
+
+  it("E a fetcher that throws synchronously (a header error naming the token) on either call is BnetError, never the throw", async () => {
+    const a = setup();
+    expect((await bnetFails(a, syncThrow(new TypeError(`Invalid header value: ${a.fake.code}`)))).message).toBe("bnet: request failed");
+    const b = setup();
+    expect((await bnetFails(b, b.fake.token(), syncThrow(new TypeError(`Invalid header value: Bearer ${b.fake.accessToken}`)))).message).toBe("bnet: request failed");
     expect([a.fake.calls.length, b.fake.calls.length]).toEqual([1, 2]);
   });
 

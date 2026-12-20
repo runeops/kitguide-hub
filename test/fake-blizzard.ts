@@ -16,6 +16,11 @@ export const jsonResponse = (body: unknown, status = 200): Response =>
 export const endless = (headers: Record<string, string>, sent: { bytes: number }): Response =>
   new Response(new ReadableStream<Uint8Array>({ pull: (c) => ((sent.bytes += 65_536), c.enqueue(new Uint8Array(65_536).fill(0x20))) }, { highWaterMark: 0 }), { status: 200, headers });
 
+/** A reply that throws `e` synchronously instead of rejecting, as a fetcher that validates headers before returning does. */
+export const syncThrow = (e: Error) => (): never => {
+  throw e;
+};
+
 /** A run-time random value no name rule accepts (it holds digits). */
 export const sentinel = (): string => `s9${randomAlnum(22)}`;
 
@@ -44,10 +49,10 @@ export class FakeBlizzard {
   readonly calls: FakeCall[] = [];
   readonly code = randomAlnum(30);
   readonly accessToken = randomAlnum(40);
-  readonly #replies: (Response | Error)[] = [];
+  readonly #replies: (Response | Error | (() => never))[] = [];
 
-  /** Queue replies, answered in order. */
-  reply(...replies: (Response | Error)[]): this {
+  /** Queue replies, answered in order; a function reply throws synchronously from the fetcher (see syncThrow). */
+  reply(...replies: (Response | Error | (() => never))[]): this {
     this.#replies.push(...replies);
     return this;
   }
@@ -61,6 +66,7 @@ export class FakeBlizzard {
     this.calls.push({ url, method: init.method ?? "GET", headers: new Headers(init.headers), body: typeof init.body === "string" ? init.body : "", init });
     const r = this.#replies.shift();
     if (r === undefined) return Promise.reject(new Error("fake blizzard: no reply queued"));
+    if (typeof r === "function") return r();
     return r instanceof Error ? Promise.reject(r) : Promise.resolve(r);
   };
 }
