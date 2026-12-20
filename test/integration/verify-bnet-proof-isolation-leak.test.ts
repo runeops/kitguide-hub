@@ -182,7 +182,9 @@ describe("G. no-leak sentinel sweep across the eight routes (real HttpBnetIdP on
   it("no secret, token, code, ticket, state, cookie, Blizzard or request value in either D1, the audit, binds, console, bodies, headers or thrown messages", async () => {
     const spies = (["log", "info", "warn", "error", "debug"] as const).map((k) => vi.spyOn(console, k).mockImplementation(() => undefined));
     [thrown.length, bound.length] = [0, 0];
-    const [out, sent, allowed]: [string[], string[], [string, string[]][]] = [[], [], []]; // responses; what flowed in; responses that hand a value out by design
+    type Part = { k: string; v: string; may: string[] }; // one response body ("body") or header (lower-case name); `may`: what it hands out by design
+    const [out, sent]: [Part[], string[]] = [[], []]; // every response part; what flowed in
+    let parts: Part[] = [];
     const [never, flow, ids]: [string[], string[], string[]] = [[SECRET], [], []]; // nowhere; only where handed out; stored and bound by design
     const g = await seedGuild(hub), gb = await seedGuild(hub);
     const [o, m, x] = [await addMember(hub, g.guildId, "officer"), await addMember(hub, g.guildId), await addMember(hub, g.guildId)];
@@ -193,10 +195,15 @@ describe("G. no-leak sentinel sweep across the eight routes (real HttpBnetIdP on
       sent.push(r.url, JSON.stringify([...r.headers.entries()]), await r.clone().text());
       const res = await hub.call(r, db);
       const body = await res.text();
-      out.push(`${body}\n${JSON.stringify([...res.headers.entries()])}`);
+      out.push(...(parts = [{ k: "body", v: body, may: [] }, ...[...res.headers.entries()].map(([k, v]) => ({ k, v, may: [] }))]));
       return { status: res.status, body, headers: res.headers };
     };
-    const handOut = (may: string[]) => allowed.push([out.pop() ?? "", may]);
+    /** The last response hands `may` out in exactly one place: its body or the one named header; everywhere else stays swept. */
+    const handOut = (k: string, may: string[]) => {
+      const p = parts.find((x) => x.k === k);
+      if (!p) throw new Error(`no ${k} to hand out`);
+      p.may = may;
+    };
     const sign = (who: TestMember, method: string, path: string, body?: unknown, opts = {}, gid = g.guildId) => hub.sign(who.device, gid, method, path, body, opts);
     let copy = new Request(HOST);
     const twice = (mk: () => Promise<Request>) => async () => ((r) => ((copy = r.clone()), r))(await mk()); // the next step replays it
@@ -215,18 +222,19 @@ describe("G. no-leak sentinel sweep across the eight routes (real HttpBnetIdP on
       const r = await send(req());
       expect([what, r.status]).toEqual([what, status]);
       if (r.status >= 400) expect([what, r.body]).toEqual([what, expect.stringMatching(/^\{"ok":false,"error":"[a-z_]+"(,"reasons":\[\{"code":"[a-z_]+","path":"[^"]*"\}\])?\}$/)]);
-      if (what === "start") flow.push(((t) => (handOut([t]), t))(new URL((JSON.parse(r.body) as { begin_url: string }).begin_url).searchParams.get("t") ?? ""));
-      else if (names) handOut(ids);
+      if (what === "start") flow.push(((t) => (handOut("body", [t]), t))(new URL((JSON.parse(r.body) as { begin_url: string }).begin_url).searchParams.get("t") ?? ""));
+      else if (names) handOut("body", ids);
     }
     const begun = async (): Promise<Flow> => {
       const s = await send(sign(m, "POST", START));
       const t = new URL((JSON.parse(s.body) as { begin_url: string }).begin_url).searchParams.get("t") ?? "";
-      handOut([t]);
+      handOut("body", [t]); // the ticket only in start's JSON body
       const cross = await send(new Request(`${HOST}${BEGIN}?t=${gb.guildId}.${t}`, { headers: { "CF-Connecting-IP": "192.0.2.9" } }));
       const b = await send(new Request(`${HOST}${BEGIN}?t=${t}`, { headers: { "CF-Connecting-IP": `198.51.100.${(++ip % 250) + 1}` } }));
       const cookie = /^__Host-kg_bnet=([A-Za-z0-9_-]{43});/.exec(b.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
       const state = new URL(b.headers.get("Location") ?? "").searchParams.get("state") ?? "";
-      handOut([state, state.slice(33), cookie]);
+      handOut("location", [state, state.slice(33)]); // the state only in the Location header
+      handOut("set-cookie", [cookie]); // the cookie only in the Set-Cookie header
       expect([s.status, cross.status, b.status, cookie.length, state.length > 80]).toEqual([200, 400, 302, 43, true]);
       flow.push(t, state, state.slice(33), cookie);
       return { state, cookie, code: rs() };
@@ -257,6 +265,8 @@ describe("G. no-leak sentinel sweep across the eight routes (real HttpBnetIdP on
       const again = await send(callbackReq(f));
       expect(["replay", again.status, fb.calls.length]).toEqual(["replay", 400, 2]);
     }
+    console.error("probe"); // positive control: the spies are read before they are restored (restoring clears their calls)
+    const logs = spies.flatMap((s) => s.mock.calls.map((c) => JSON.stringify(c)));
     spies.forEach((s) => s.mockRestore());
     const dumped: string[] = [];
     for (const db of [hub.d1.members, hub.d1.forgetLog]) {
@@ -271,14 +281,14 @@ describe("G. no-leak sentinel sweep across the eight routes (real HttpBnetIdP on
     }
     const binds = bound.map((b) => (b instanceof Uint8Array ? `${Buffer.from(b).toString("hex")} ${Buffer.from(b).toString("latin1")}` : String(b)));
     const audit = JSON.stringify(await all(hub.d1.members, "SELECT * FROM audit"));
-    const logs = spies.flatMap((s) => s.mock.calls.map((c) => JSON.stringify(c)));
     const errs = thrown.map((e) => (e instanceof Error ? `${e.name} ${e.message} ${String(e.cause)} ${e.stack ?? ""}` : String(e)));
     const stateHash = toHex(await lookupHash((await hub.deps()).keys, "bnet-state", success?.state ?? ""));
     // Positive controls: every needle flowed in, the dump decodes BLOBs (the success take's key hash) and the binds carry bytes.
-    expect([findLeaks([...sent, ...allowed.map(([t]) => t)], [...never, ...flow]).length, never.length + flow.length, never.length > 30, dumped.join("\n").includes(stateHash), binds.some((b) => b.includes(stateHash))]).toEqual([never.length + flow.length, never.length + flow.length, true, true, true]);
-    expect([findLeaks([...dumped, audit, ...binds], [...never, ...flow]), findLeaks([...out, ...logs, ...errs], [...never, ...flow, ...ids]), logs, errs.length]).toEqual([[], [], [], 6]);
-    expect(allowed.map(([t, may]) => findLeaks([t], [...never, ...flow, ...ids].filter((n) => !may.includes(n))))).toEqual(allowed.map(() => []));
-    expect(allowed.map(([t, may]) => may.some((n) => t.includes(n)))).toEqual(allowed.map(() => true)); // each handed-out value is really there
+    const [given, every] = [out.filter((p) => p.may.length > 0), [...never, ...flow, ...ids]];
+    expect([findLeaks([...sent, ...given.map((p) => p.v)], [...never, ...flow]).length, never.length + flow.length, never.length > 30, dumped.join("\n").includes(stateHash), binds.some((b) => b.includes(stateHash))]).toEqual([never.length + flow.length, never.length + flow.length, true, true, true]);
+    expect([findLeaks([...dumped, audit, ...binds], [...never, ...flow]), findLeaks([...logs, ...errs], every), logs, errs.length]).toEqual([[], [], ['["probe"]'], 6]);
+    expect(out.flatMap((p) => findLeaks([p.v], every.filter((n) => !p.may.includes(n))).map((n) => `${p.k}: ${n}`))).toEqual([]); // nothing outside its one place
+    expect([given.map((p) => p.k).sort().join(), given.every((p) => p.may.some((n) => p.v.includes(n)))]).toEqual([["body", "body", "body", ...Array<string>(11).fill("body"), ...Array<string>(11).fill("location"), ...Array<string>(11).fill("set-cookie")].sort().join(), true]); // each handed-out value is really there
   });
 });
 
