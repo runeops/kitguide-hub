@@ -105,7 +105,7 @@ describe("every route reservation names a day-budgeted bucket", () => {
       }
     }
     expect(offenders).toEqual([]);
-    expect(found.sort()).toEqual(['src/routes/enroll.ts: ["oauth","invite"]', 'src/routes/enroll.ts: ["oauth"]', 'src/routes/pair.ts: ["pair"]']);
+    expect(found.sort()).toEqual(['src/routes/enroll.ts: ["oauth","invite"]', 'src/routes/enroll.ts: ["oauth"]', 'src/routes/pair.ts: ["pair"]', 'src/routes/verify-bnet.ts: ["oauth"]']);
   });
 
   it("the check refuses a reservation without a day budget, or with a bucket list it cannot read", () => {
