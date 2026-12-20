@@ -3,6 +3,7 @@
 // /tokens.css as src/web.ts; no-store (a single-use code). No env, binding, secret, clock or hub; any other Accept stays JSON.
 import paired from "../web/oauth-callback/paired.html";
 import errorPage from "../web/oauth-callback/error.html";
+import verified from "../web/oauth-callback/verified.html";
 import { PAIRING_TTL_MS } from "./auth/invite.ts";
 import { PAGE_CSP } from "./web.ts";
 
@@ -72,4 +73,50 @@ export const GENERIC_MESSAGE = "Something went wrong. Start again from the Kitgu
 export function callbackErrorPage(status: number, code: string, extra: Readonly<Record<string, string>> = {}): Response {
   const message = Object.hasOwn(ERROR_MESSAGES, code) ? (ERROR_MESSAGES[code] ?? GENERIC_MESSAGE) : GENERIC_MESSAGE;
   return new Response(fill(errorPage, { message, error_code: code }), { status, headers: { ...HEADERS, ...extra } });
+}
+
+// hub-v-bnet-result-page (V6; KITGUIDE D-034, Lead rulings Q-V2 (a) and Q-V10): the Battle.net verify result page and its fixed-message
+// error page. No route mounts them yet (V7). Same HEADERS, fill and escaping as above; ERROR_MESSAGES and the Discord pages are unchanged.
+
+/** What the callback passes: the matched character keys it computed and two counts. Never a Blizzard reply object. */
+export interface BnetResult {
+  readonly matched: readonly string[];
+  readonly contested: number;
+  readonly unmatched: number;
+}
+
+/** A count as decimal text when it is a non-negative safe integer, else "0". */
+const countText = (n: number): string => (Number.isSafeInteger(n) && n >= 0 ? String(n) : "0");
+
+/** The result page: the counts and the matched keys, one per line in <pre> ("None" when empty); every value escaped by fill. */
+export function bnetResultPage(input: BnetResult): Response {
+  const keys = input.matched.filter((k): k is string => typeof k === "string"); // defensive: string keys only, no other field read
+  const values = {
+    matched_count: String(keys.length),
+    contested_count: countText(input.contested),
+    unmatched_count: countText(input.unmatched),
+    matched_characters: keys.length > 0 ? keys.join("\n") : "None",
+  };
+  return new Response(fill(verified, values), { status: 200, headers: HEADERS });
+}
+
+/** The fixed message per stable Battle.net verify error code, never a raw error message; BNET_GENERIC_MESSAGE otherwise. */
+export const BNET_MESSAGES: Readonly<Record<string, string>> = {
+  hub_not_configured: "Battle.net verify is not set up on this hub yet. Try again later.",
+  oauth_denied: "The Battle.net sign-in was not completed. Nothing was changed. Start again from the Kitguide app.",
+  oauth_state_invalid: "This Battle.net verify link is invalid, expired or already used. Start again from the Kitguide app.",
+  rate_limited: "Too many verify attempts. Wait a few minutes, then start again from the Kitguide app.",
+  bnet_unavailable: "Battle.net did not answer as expected. Nothing was changed. Start again from the Kitguide app.",
+  bnet_scope_mismatch: "Battle.net granted other permissions than the hub asked for. Nothing was stored. Start again from the Kitguide app.",
+  member_not_active: "Only active guild members can verify characters. Ask an officer.",
+  member_suspended: "This membership is suspended. Ask an officer.",
+  guild_frozen: "This guild is paused. Ask an officer.",
+  guild_closed: "This guild is closed.",
+};
+export const BNET_GENERIC_MESSAGE = "Something went wrong. Start again from the Kitguide app.";
+
+/** The Battle.net error page for stable code `code`: its fixed message and the code (escaped), with the given status. */
+export function bnetErrorPage(status: number, code: string): Response {
+  const message = Object.hasOwn(BNET_MESSAGES, code) ? (BNET_MESSAGES[code] ?? BNET_GENERIC_MESSAGE) : BNET_GENERIC_MESSAGE;
+  return new Response(fill(errorPage, { message, error_code: code }), { status, headers: HEADERS });
 }

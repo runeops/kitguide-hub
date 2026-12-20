@@ -52,7 +52,7 @@ describe("web", () => {
   });
 
   // hub-h-callback-wire (Kitguide Lead ruling 2026-12-08 14:24 (Q3a)): the browser-mode templates of GET /v1/oauth/callback.
-  it.each([["oauth-callback/paired.html", ["pairing_code", "ttl_minutes"]], ["oauth-callback/error.html", ["message", "error_code"]]])("%s: script-free, meta CSP, disclaimer, /tokens.css once, its placeholders only", (f, names) => {
+  it.each([["oauth-callback/paired.html", ["pairing_code", "ttl_minutes"]], ["oauth-callback/error.html", ["message", "error_code"]], ["oauth-callback/verified.html", ["matched_count", "contested_count", "unmatched_count", "matched_characters"]]])("%s: script-free, meta CSP, disclaimer, /tokens.css once, its placeholders only", (f, names) => {
     const html = read(f);
     expect(html).not.toMatch(/<script|<style|\sstyle\s*=|\son\w+\s*=|javascript:|<form|<iframe|<img|<object|<embed|<base|(https?:)?\/\//i);
     expect([/^<!doctype html>\s*<html lang="en">/.test(html), html.match(/<link\b[^>]*>/g), [...html.matchAll(/\{\{([^}]*)\}\}/g)].map((m) => m[1])]).toEqual([true, ['<link rel="stylesheet" href="/tokens.css">'], names]);
