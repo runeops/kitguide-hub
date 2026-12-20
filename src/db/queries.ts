@@ -91,8 +91,8 @@
 // hub-v-officer-queue adds characterClaimGuild (the guild's rows, guild-scoped; the officer queue filters in code).
 // hub-v-officer-decide adds characterClaimKey (one key's rows in the guild, guild-scoped: the decide's holder pre-read)
 // and characterClaimDecide (member-scoped to the claimant; the officer decide batch, guarded by member migration 0012).
-// hub-v-bnet-callback adds characterClaimVerify and characterClaimVerifyRejected (the member's own rows, in the batch member
-// migration 0014 guards); characterClaimKey also returns decided_at, which the rejected row's UPDATE pins.
+// hub-v-bnet-callback adds characterClaimVerify and characterClaimVerifyRejected (own rows, in the batch member migration 0014
+// guards, ending in characterClaimList); characterClaimKey also returns decided_at, which the rejected row's UPDATE pins.
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member" | "system";

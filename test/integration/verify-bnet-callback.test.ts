@@ -70,7 +70,7 @@ describe("A. order and refusals before the take", () => {
     const cases: [string, string][] = [
       [`?error=access_denied&code=x&state=${s}`, "oauth_denied"], ["?error=access_denied", "oauth_denied"], ["", "oauth_state_invalid"], [`?state=${s}`, "oauth_state_invalid"], ["?code=x", "oauth_state_invalid"],
       [`?code=&state=${s}`, "oauth_state_invalid"], ["?code=x&state=", "oauth_state_invalid"], [`?code=x&code=y&state=${s}`, "oauth_state_invalid"], [`?code=x&state=${s}&state=${s}`, "oauth_state_invalid"],
-      [`?code=x%00&state=${s}`, "oauth_denied"], [`?code=x&state=${s}&scope=wow%00`, "oauth_denied"], [`?code=x&state=${s}%00`, "oauth_denied"], [`?code=${"x".repeat(513)}&state=${s}`, "oauth_denied"], [`?code=a%20b&state=${s}`, "oauth_denied"],
+      [`?code=x%00&state=${s}`, "oauth_denied"], [`?code=x&state=${s}&scope=wow%00`, "oauth_denied"], [`?code=x&state=${s}%00`, "oauth_denied"], [`?code=x&state=${s}&scope%00=x`, "oauth_denied"], [`?code=x&state=${s}&%00=`, "oauth_denied"], [`?code=${"x".repeat(513)}&state=${s}`, "oauth_denied"], [`?code=a%20b&state=${s}`, "oauth_denied"],
     ];
     for (const [q, code] of cases) {
       const rec = recordingD1(hub.d1.members);
@@ -150,9 +150,22 @@ describe("D. matching (Q5)", () => {
     ]);
     expect([(await claims(g.guildId)).filter((c) => c["member_id"] === r), await audits(g.guildId)]).toEqual([before, [{ at: T1, actor_member_id: m, action: "bnet_verify", subject_member_id: m }]]);
     const [V, VR] = [QUERIES.characterClaimVerify.sql, QUERIES.characterClaimVerifyRejected.sql];
-    expect([rec.log.filter((x) => x.batch === 0).map((x) => x.sql), rec.log.filter((x) => x.batch === 1).map((x) => x.sql), new Set(rec.log.map((x) => x.batch))]).toEqual([[QUERIES.tombstoneAdd.sql], [QUERIES.auditInsert.sql, V, V, V, VR, VR, V], new Set([null, 0, 1])]);
+    expect([rec.log.filter((x) => x.batch === 0).map((x) => x.sql), rec.log.filter((x) => x.batch === 1).map((x) => x.sql), new Set(rec.log.map((x) => x.batch))]).toEqual([[QUERIES.tombstoneAdd.sql], [QUERIES.auditInsert.sql, V, V, V, VR, VR, V, QUERIES.characterClaimList.sql], new Set([null, 0, 1])]);
     for (const x of rec.log.filter((y) => y.batch === null)) expect(x.sql).toMatch(/^SELECT /);
     expect(calls.length).toBe(1);
+  });
+
+  it("claims unlinked between the pre-reads and the batch (updated, kept contested, verified) are never named; the rest commits as usual", async () => {
+    const g = await seedGuild(hub);
+    const [m, r] = [g.owner.memberId, (await addMember(hub, g.guildId)).memberId];
+    for (const [k, st] of [["alpha-one", "claimed"], ["bravo-one", "claimed"], ["foxtr-one", "claimed"], ["golf-one", "contested"], ["hotel-one", "verified"], ["india-one", "approved"]] as const) await claim(g.guildId, m, k, st);
+    for (const k of ["foxtr-one", "golf-one"]) await claim(g.guildId, r, k, "verified");
+    blizzard("alpha-one", "bravo-one", "foxtr-one", "golf-one", "hotel-one", "india-one");
+    const unlink = "DELETE FROM character_claim WHERE guild_id = ? AND member_id = ? AND char_key IN ('bravo-one', 'golf-one', 'hotel-one')";
+    const rec = recordingD1(hub.d1.members, (sqls) => (sqls[0] === QUERIES.auditInsert.sql ? hub.raw(unlink, g.guildId, m) : undefined));
+    const [res, page] = [await go(await flow(g.guildId, m), { db: rec.db }), await go(await flow(g.guildId, m), { html: true })];
+    expect([res.status, await res.json(), (await claims(g.guildId)).filter((c) => c["member_id"] === m).map((c) => [c["char_key"], c["state"]])]).toEqual([200, { matched: ["alpha-one", "foxtr-one", "india-one"], contested: 1, unmatched: 0 }, [["alpha-one", "verified"], ["foxtr-one", "contested"], ["india-one", "approved"]]]);
+    expect([(await audits(g.guildId)).length, await page.text()]).toEqual([2, await bnetResultPage({ matched: ["alpha-one", "foxtr-one", "india-one"], contested: 1, unmatched: 0 }).text()]);
   });
 
   it("0 matches (none listed, or no claims at all) still writes one bnet_verify audit row, actor = subject = the member", async () => {
@@ -171,14 +184,29 @@ describe("E. commit refusals (Q7)", () => {
     expect([code, res.status, await res.json(), (await claims(g.guildId)).filter((c) => c["member_id"] === m).map((c) => c["state"]), (await audits(g.guildId)).length, await taken(g.guildId)]).toEqual([code, status, fail(code), ["claimed"], 0, 1]);
 
   it("member forgotten, pending or suspended, guild frozen or closed since begin: 403 with the exact code, the state consumed, nothing written", async () => {
-    const cases: ["active" | "frozen" | "closed", "active" | "pending" | "suspended" | "gone", string][] = [["active", "gone", "member_not_active"], ["active", "pending", "member_not_active"], ["active", "suspended", "member_suspended"], ["frozen", "active", "guild_frozen"], ["closed", "active", "guild_closed"]];
+    const cases: ["active" | "frozen" | "closed", "active" | "pending" | "suspended", string][] = [["active", "pending", "member_not_active"], ["active", "suspended", "member_suspended"], ["frozen", "active", "guild_frozen"], ["closed", "active", "guild_closed"]];
     for (const [gs, ms, code] of cases) {
       const g = await seedGuild(hub, gs);
-      const m = ms === "gone" ? g.owner.memberId : (await addMember(hub, g.guildId, "member", ms)).memberId;
+      const m = (await addMember(hub, g.guildId, "member", ms)).memberId;
       await claim(g.guildId, m, "alpha-one");
       blizzard("alpha-one");
-      await unchanged(g, m, await go(await flow(g.guildId, ms === "gone" ? crypto.randomUUID().replaceAll("-", "") : m)), 403, code);
+      await unchanged(g, m, await go(await flow(g.guildId, m)), 403, code);
     }
+  });
+
+  it("a member forgotten (POST /v1/me/forget) between a real start/begin and the callback: 403 member_not_active, the state consumed, nothing written", async () => {
+    const g = await seedGuild(hub);
+    const m = await addMember(hub, g.guildId);
+    await claim(g.guildId, m.memberId, "alpha-one");
+    blizzard("alpha-one");
+    const t = new URL(((await (await hub.signed(m.device, g.guildId, "POST", "/v1/verify/bnet/start")).json()) as { begin_url: string }).begin_url).searchParams.get("t") ?? "";
+    const begun = await hub.call(new Request(`${HOST}/v1/verify/bnet/begin?t=${t}`, { headers: { "CF-Connecting-IP": "203.0.113.9" } }));
+    const state = new URL(begun.headers.get("Location") ?? "").searchParams.get("state") ?? "";
+    const binding = /^__Host-kg_bnet=([A-Za-z0-9_-]{43});/.exec(begun.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
+    expect([begun.status, (await hub.signed(m.device, g.guildId, "POST", "/v1/me/forget", {})).status, await claims(g.guildId)]).toEqual([302, 200, []]);
+    const res = await go({ state, binding, code: "code-forgotten" });
+    expect([res.status, await res.json(), await claims(g.guildId), await audits(g.guildId), await taken(g.guildId), calls]).toEqual([403, fail("member_not_active"), [], [], 1, ["code-forgotten"]]);
+    expect((await go({ state, binding, code: "code-forgotten" })).status).toBe(400); // consumed: a retry is a replay
   });
 
   it("a status change between the pre-reads and the batch: member migration 0014 aborts the whole batch with the same codes", async () => {

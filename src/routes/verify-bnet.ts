@@ -8,7 +8,7 @@
 //     302 to Battle.net with the sealed state and the __Host-kg_bnet cookie. No markup, no script, no CORS.
 //   GET /v1/verify/bnet/callback (V7): config (503); the query (400); the state and cookie hash (400); the take [tombstoneAdd
 //     bnet_state] (a replay: 400, before Battle.net); Battle.net (502); pre-reads that only choose targets and codes; ONE batch
-//     [auditInsert bnet_verify (member migration 0014's guard), per-key UPDATE]; the page or JSON (own matched keys, counts).
+//     [auditInsert bnet_verify (member migration 0014's guard), per-key UPDATE, characterClaimList]; the page or JSON (own matched keys, counts).
 import { openBnetState, openBnetTicket, sealBnetState, sealBnetTicket } from "../auth/bnet-seal.ts";
 import { requireSigner, signedBatch } from "../auth/device-key.ts";
 import { BNET_STATE_COOKIE, bnetStateCookie, BROWSER_RE, newBrowserBinding, OAUTH_STATE_TTL_MS } from "../auth/oauth-state.ts";
@@ -16,7 +16,7 @@ import { clientKey, reserveAttempts } from "../auth/rate-limit.ts";
 import { bnetResultPage, prefersHtml } from "../callback-page.ts";
 import { ConfigError, lookupHash } from "../crypto/at-rest.ts";
 import { bytesEqual, fromBase64, toBase64Url } from "../crypto/encoding.ts";
-import { MAX_LIMIT, type Call, type Tenant, type TenantContext } from "../db/tenant.ts";
+import { MAX_LIMIT, type Call, type QueryResult, type Tenant, type TenantContext } from "../db/tenant.ts";
 import { cookieValue, HttpError, json } from "../http.ts";
 import { fixedClock } from "../time.ts";
 import { bnetCharacterKey } from "../verify/names.ts";
@@ -67,7 +67,7 @@ export async function callbackBnetVerify(request: Request, hub: HubDeps): Promis
   if (q.has("error")) throw new HttpError(400, "oauth_denied");
   const [[code, ...codes], [state, ...states]] = [q.getAll("code"), q.getAll("state")];
   if (!code || !state || codes.length + states.length > 0) throw new HttpError(400, "oauth_state_invalid");
-  if ([...q.values()].some((v) => v.includes("\0")) || !CODE_RE.test(code)) throw new HttpError(400, "oauth_denied");
+  if ([...q].some(([k, v]) => k.includes("\0") || v.includes("\0")) || !CODE_RE.test(code)) throw new HttpError(400, "oauth_denied");
   const now = hub.clock.now();
   const tenant = hub.tenant.withClock(fixedClock(now));
   const st = await openBnetState(hub.keys, state, now);
@@ -93,21 +93,22 @@ export async function callbackBnetVerify(request: Request, hub: HubDeps): Promis
   if (member !== "active") throw new HttpError(403, "member_not_active");
   const own = (await tenant.query(self, "characterClaimList", {})).rows.map((r) => [String(r["char_key"]), r["state"]] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const calls: Call[] = [["auditInsert", { at: now, actor_member_id: me, action: "bnet_verify", subject_member_id: me }]];
-  const matched: string[] = [];
-  let contested = 0;
+  const want: (readonly [string, unknown])[] = []; // each matched own key and the state the commit leaves it in
   for (const [key, was] of own) {
     if (!listed.has(key)) continue;
-    matched.push(key);
-    if (was === "verified" || was === "approved") continue;
-    const rows = (await tenant.query(G, "characterClaimKey", { char_key: key, limit: MAX_LIMIT })).rows;
-    const to = rows.some((r) => r["member_id"] !== me && (r["state"] === "verified" || r["state"] === "approved")) ? "contested" : "verified";
-    contested += to === "contested" ? 1 : 0;
+    const held = was === "verified" || was === "approved"; // stays as it is: no UPDATE
+    const rows = held ? [] : (await tenant.query(G, "characterClaimKey", { char_key: key, limit: MAX_LIMIT })).rows;
+    const to = held ? was : rows.some((r) => r["member_id"] !== me && (r["state"] === "verified" || r["state"] === "approved")) ? "contested" : "verified";
+    want.push([key, to]);
+    if (held) continue;
     const set = { char_key: key, state: to, verified_at: to === "verified" ? now : null };
     if (was === "rejected") calls.push(["characterClaimVerifyRejected", { ...set, decided_at: rows.find((r) => r["member_id"] === me)?.["decided_at"] ?? null }]);
     else if (was !== to) calls.push(["characterClaimVerify", set]);
   }
-  await commitBnetVerify(tenant, self, calls);
-  const result = { matched, contested, unmatched: own.length - matched.length };
+  // The batch ends by re-reading the member's rows: only a key the commit left in that state counts (one unlinked meanwhile never does).
+  const after = new Map((await commitBnetVerify(tenant, self, [...calls, ["characterClaimList", {}]])).at(-1)?.rows.map((r) => [r["char_key"], r["state"]]));
+  const kept = want.filter(([k, s]) => after.get(k) === s);
+  const result = { matched: kept.map(([k]) => k), contested: kept.filter(([, s]) => s === "contested").length, unmatched: own.length - want.length };
   return prefersHtml(request) ? bnetResultPage(result) : json(result);
 }
 
@@ -125,9 +126,9 @@ async function takeBnetState(tenant: Tenant, G: TenantContext, key_hash: Uint8Ar
 const ABORTS: Readonly<Record<string, string>> = { kg_bnet_frozen: "guild_frozen", kg_bnet_closed: "guild_closed", kg_bnet_suspended: "member_suspended", kg_bnet_member: "member_not_active" };
 
 /** The commit: ONE batch; a 0014 abort or a holder-index clash (another member verified meanwhile) rolls all of it back. */
-async function commitBnetVerify(tenant: Tenant, self: TenantContext, calls: readonly Call[]): Promise<void> {
+async function commitBnetVerify(tenant: Tenant, self: TenantContext, calls: readonly Call[]): Promise<QueryResult[]> {
   try {
-    await tenant.batch(self, calls);
+    return await tenant.batch(self, calls);
   } catch (e) {
     const text = errorText(e);
     const hit = ABORTS[/\bkg_bnet_[a-z]+\b/.exec(text)?.[0] ?? ""];
