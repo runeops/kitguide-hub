@@ -45,8 +45,8 @@
 //     Medium 1: the pre-read's verdict is re-checked inside the revoke batch. consentRevokeReplay revokes only while the
 //     row still has the granted_at the pre-read saw (an equality pin, stricter than granted_at <= at), so a re-grant
 //     between the pre-read and the batch changes 0 rows: replay counts it superseded, does not count it applied, does not
-//     verify it and does not heal it, and the newer grant stands. (That batch's audit row still lands; see the leftover
-//     note in docs/adr/0001-d1-schema-and-local-d1.md.)
+//     verify it and does not heal it, and the newer grant stands. Member migration 0013's trigger aborts that batch
+//     (kg_replay_superseded; kg_replay_gone for a member forgotten since the pre-read), so no audit row lands either.
 //   * Heal: after an orphan cycle is applied (or its target is already gone: the group was off, the consent row
 //     absent), replay appends one `completed` for it (a new receipt id, consent_group as the cycle's), stamped
 //     healAt(now, requested.at) = max(the run's time, the `requested` time): a `completed` is never older than its
@@ -343,6 +343,8 @@ interface RunCtx {
   readonly out: ReplayResult;
 }
 
+/** Member migration 0013's aborts of replay's group-off batch (audit_replay_consent_revoke_guard_v1). */
+const REPLAY_ABORT = /\bkg_replay_(gone|superseded)\b/;
 const spend = (r: RunCtx, n: number) => {
   r.budget.spend(n);
   r.out.statements += n;
@@ -477,7 +479,18 @@ async function replayMember(r: RunCtx, memberId: string, memberKeyHash: Uint8Arr
         ["consentRevokeReplay", { consent_group: p.consentGroup, revoked_at: Math.max(r.now, grantedAt), granted_at: grantedAt }],
         ["auditInsert", { at: r.now, actor_member_id: null, action: "consent_revoke", subject_member_id: memberId }],
       ];
-      const res = await r.tenant.batch(ctx, calls);
+      let res;
+      try {
+        res = await r.tenant.batch(ctx, calls);
+      } catch (e) {
+        // Member migration 0013 refused the audit row, so the whole batch: the member was forgotten (kg_replay_gone) or
+        // the revoke matched nothing (kg_replay_superseded) since the pre-read. 0 rows written; superseded, as below.
+        const text = e instanceof Error ? `${e.message}\n${e.cause instanceof Error ? e.cause.message : ""}` : "";
+        if (!REPLAY_ABORT.test(text)) throw e;
+        spend(r, calls.length);
+        r.out.superseded++;
+        continue;
+      }
       spend(r, calls.length);
       if ((res[0]?.changes ?? 0) === 0) {
         // No row matched (D1 also counts the 0002 trigger's section deletes, so a match is > 0, not exactly 1): the row

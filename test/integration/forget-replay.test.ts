@@ -1023,3 +1023,73 @@ describe("review 1 Medium 1: the group-off re-check runs in the revoke batch", (
     expect(QUERIES.consentRevokeReplay.sql).toBe(`${QUERIES.consentRevoke.sql} AND granted_at = ?`);
   });
 });
+
+describe("hub-hardening-replay-audit-guard (member migration 0013): a replay revoke that does not apply writes no audit row", () => {
+  /** consent_revoke audit rows with no actor (replay's) naming the member. */
+  const replayAudits = (g: Seeded, m: TestMember) => hub.count("SELECT count(*) AS n FROM audit WHERE guild_id = ? AND action = 'consent_revoke' AND actor_member_id IS NULL AND subject_member_id = ?", g.guildId, m.memberId);
+  /** A member whose KIND revoke completed, then a restore from before it: the grant (and its sections) are back, the group-off is due. */
+  async function restoredGrant(): Promise<[Seeded, TestMember]> {
+    const g = await seedGuild(hub);
+    const m = await richMember(g);
+    const file = join(tempDir(), "members.json");
+    await snapshotMembers(hub.d1.members, file);
+    hub.now = T0 + 5 * MIN;
+    expect((await revoke(g, m)).status).toBe(200);
+    await restoreMembers(hub.d1.members, file);
+    expect([await activeConsent(g, m, KIND), (await sectionsOf(g, m, KIND)) > 0, await replayAudits(g, m)]).toEqual([1, true, 0]);
+    return [g, m];
+  }
+  /** Replay the guild at T0 + 30 min, running `race` once just before the batch that holds replay's revoke. */
+  async function racedReplay(g: Seeded, race: () => Promise<unknown>) {
+    let raced = 0;
+    const recorded = recordingD1(hub.d1.members, async (sqls) => {
+      if (raced > 0 || !sqls.includes(QUERIES.consentRevokeReplay.sql)) return;
+      raced++;
+      await race();
+    });
+    const r = await replayGuild({ ...(await deps()), tenant: new Tenant(recorded.db, fixedClock(T0)) }, g.guildId, T0 + 30 * MIN, CRON);
+    expect(raced).toBe(1);
+    return { r, log: recorded.log };
+  }
+
+  it("C: a due group-off still revokes, drops the group's sections and writes exactly one consent_revoke audit row with no actor", async () => {
+    const [g, m] = await restoredGrant();
+    const { r } = await racedReplay(g, () => Promise.resolve());
+    expect([r.groupsApplied, r.superseded, r.healed, r.findings]).toEqual([1, 0, 0, []]);
+    expect([await activeConsent(g, m, KIND), await sectionsOf(g, m, KIND), await replayAudits(g, m)]).toEqual([0, 0, 1]);
+    expect(await sectionsOf(g, m, OTHER)).toBe(1);
+  });
+
+  it("A: a re-grant between the pre-read and the batch aborts it (kg_replay_superseded): no audit row, superseded, not applied or healed, charged once; the newer grant stands", async () => {
+    const [g, m] = await restoredGrant();
+    const regrantAt = T0 + 20 * MIN;
+    let sections = -1;
+    const { r, log } = await racedReplay(g, async () => {
+      await hub.tenant.query({ guildId: g.guildId, memberId: m.memberId }, "consentGrant", { consent_group: KIND, audience: "guild", catalog_version: 1, section_version: 1, granted_at: regrantAt });
+      sections = await sectionsOf(g, m, KIND);
+    });
+    expect([r.groupsApplied, r.superseded, r.healed, r.findings]).toEqual([0, 1, 0, []]);
+    // Every members-D1 statement replay sent (the aborted batch's two, once) plus its one forget_log summary read.
+    expect([log.filter((e) => e.sql === QUERIES.consentRevokeReplay.sql).length, r.statements]).toEqual([1, log.length + 1]);
+    expect(await hub.count("SELECT count(*) AS n FROM audit WHERE guild_id = ? AND action = 'consent_revoke'", g.guildId)).toBe(0);
+    expect(await hub.count("SELECT count(*) AS n FROM consent WHERE guild_id = ? AND member_id = ? AND consent_group = ? AND granted_at = ? AND revoked_at IS NULL", g.guildId, m.memberId, KIND, regrantAt)).toBe(1);
+    expect(await sectionsOf(g, m, KIND)).toBe(sections);
+    expect(await cycle(g, m)).toEqual([["requested", KIND], ["completed", KIND]]);
+  });
+
+  it("B: a forget between the pre-read and the batch aborts it (kg_replay_gone): no audit row names the forgotten member, the verifier is clean", async () => {
+    const [g, m] = await restoredGrant();
+    hub.now = T0 + 20 * MIN;
+    const { r, log } = await racedReplay(g, async () => expect((await selfForget(g, m)).status).toBe(200));
+    expect([r.groupsApplied, r.superseded, r.healed, r.findings, r.statements]).toEqual([0, 1, 0, [], log.length + 1]);
+    expect(await replayAudits(g, m)).toBe(0);
+    expect(await hub.count("SELECT count(*) AS n FROM audit WHERE guild_id = ? AND subject_member_id = ?", g.guildId, m.memberId)).toBe(0);
+    expect((await verifyMemberForgotten(hub.d1.members, { guildId: g.guildId, memberId: m.memberId })).ok).toBe(true);
+    expect(await cycle(g, m)).toEqual([["requested", KIND], ["completed", KIND], ["requested", null], ["completed", null]]);
+  });
+
+  it("any other error of the revoke batch still propagates", async () => {
+    const [g] = await restoredGrant();
+    await expect(replayGuild({ ...(await deps()), tenant: new Tenant(failingOn(QUERIES.consentRevokeReplay.sql), fixedClock(T0)) }, g.guildId, T0 + 30 * MIN, CRON)).rejects.toThrow(/members unavailable/);
+  });
+});

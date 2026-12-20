@@ -9,9 +9,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { lintMigration, splitSql } from "../../scripts/apply-migrations.mjs";
 import { GUARD_POLICIES } from "../../src/db/columns.ts";
+import type { D1PreparedStatement } from "../../src/db/d1.ts";
 import { QUERIES } from "../../src/db/queries.ts";
 import { checkStatement } from "../../src/db/tenant.ts";
 import { bytes, localD1s, newId, schemaOf, sqlError, type LocalD1s } from "../helpers-d1.ts";
+import { MEMBER_MIGRATIONS } from "../helpers-migrations.ts";
 import { ROOT } from "../helpers.ts";
 
 const T0 = 1_800_000_000_000;
@@ -66,7 +68,7 @@ describe("member migration 0003", () => {
     // 0002's consent triggers, 0004's oauth_state trigger (test/integration/oauth-start-schema.test.ts) and 0005's
     // three (test/integration/oauth-callback-schema.test.ts), 0006's pair_claim guard (test/integration/pair.test.ts),
     // 0007's four (test/integration/upload-transaction.test.ts) and 0008's two (below) aside.
-    const r = (await d1.members.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name NOT IN ('consent', 'oauth_state', 'attempt', 'pairing', 'pair_claim', 'upload_claim') AND name NOT IN ('audit_invite_redeem_guard_v1', 'device_upload_sequence_v1', 'member_upload_throttle_v1', 'member_slot_refresh_v1', 'request_nonce_guard_v2', 'audit_member_remove_guard_v1', 'audit_character_decide_guard_v1') ORDER BY name").all<{ name: string; tbl_name: string; sql: string }>()).results;
+    const r = (await d1.members.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name NOT IN ('consent', 'oauth_state', 'attempt', 'pairing', 'pair_claim', 'upload_claim') AND name NOT IN ('audit_invite_redeem_guard_v1', 'device_upload_sequence_v1', 'member_upload_throttle_v1', 'member_slot_refresh_v1', 'request_nonce_guard_v2', 'audit_member_remove_guard_v1', 'audit_character_decide_guard_v1', 'audit_replay_consent_revoke_guard_v1') ORDER BY name").all<{ name: string; tbl_name: string; sql: string }>()).results;
     expect(r.map(({ name, tbl_name }) => ({ name, tbl_name }))).toEqual(TRIGGERS.map(({ name, tbl_name }) => ({ name, tbl_name })));
     for (const t of TRIGGERS) {
       const sql = r.find((x) => x.name === t.name)?.sql ?? "";
@@ -179,6 +181,49 @@ describe("member migration 0008 (H-07b)", () => {
     expect(await addPolicy("remove_needs_rank", 2)).toBeNull();
     expect(await setPolicy("remove_needs_rank", 1, "disabled")).toBeNull();
     expect(await remove(m, owner)).toBeNull();
+  });
+});
+
+describe("member migration 0013 (hub-hardening-replay-audit-guard)", () => {
+  const NAME = "0013_replay_consent_revoke_guard.sql";
+  const SQL_0013 = readFileSync(join(ROOT, "migrations/members", NAME), "utf8");
+  const KIND = "addons.inventory";
+  // Replay's group-off batch [consentRevokeReplay, auditInsert]: the revoke pinned to the grant the pre-read saw, then its audit row.
+  const revoke = (member: string, grantedAt: number) => d1.members.prepare(QUERIES.consentRevokeReplay.sql).bind(T0 + 10, g, member, KIND, grantedAt);
+  const audit = (actor: string | null, subject: string | null, action = "consent_revoke") => d1.members.prepare("INSERT INTO audit (guild_id, at, actor_member_id, action, subject_member_id) VALUES (?, ?, ?, ?, ?)").bind(g, T0 + 10, actor, action, subject);
+  const run = async (stmts: D1PreparedStatement[]) => { try { await d1.members.batch(stmts); return null; } catch (e) { return e instanceof Error ? `${e.message} ${String(e.cause)}` : String(e); } };
+  const count = async (sql: string) => (await d1.members.prepare(sql).bind(g).all<{ n: number }>()).results[0]?.n;
+  const revokeAudits = () => count("SELECT count(*) AS n FROM audit WHERE guild_id = ? AND action = 'consent_revoke'");
+  const active = () => count("SELECT count(*) AS n FROM consent WHERE guild_id = ? AND revoked_at IS NULL");
+
+  it("contiguous after 0012, forward-only and re-runnable: one IF NOT EXISTS trigger and one INSERT OR IGNORE policy row; no DROP; re-running changes nothing", async () => {
+    expect(MEMBER_MIGRATIONS.indexOf(NAME)).toBe(MEMBER_MIGRATIONS.indexOf("0012_character_decide_guard.sql") + 1);
+    const stmts = splitSql(SQL_0013);
+    expect(stmts.map((s) => /^(CREATE TRIGGER IF NOT EXISTS |INSERT OR IGNORE INTO guard_policy )/.exec(s)?.[1])).toEqual(["INSERT OR IGNORE INTO guard_policy ", "CREATE TRIGGER IF NOT EXISTS "]);
+    expect([lintMigration(NAME, SQL_0013), /\bDROP\b/.test(stmts.join("\n"))]).toEqual([[], false]);
+    const before = [await schemaOf(d1.members), await policies()];
+    for (const stmt of stmts) expect([stmt.slice(0, 60), await sqlError(d1.members, stmt)]).toEqual([stmt.slice(0, 60), null]);
+    expect([await schemaOf(d1.members), await policies()]).toEqual(before);
+    const t = (await d1.members.prepare("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name = 'audit_replay_consent_revoke_guard_v1'").all<{ tbl_name: string; sql: string }>()).results[0];
+    expect([t?.tbl_name, t?.sql]).toEqual(["audit", expect.stringContaining("BEFORE INSERT ON audit\nWHEN NEW.action = 'consent_revoke' AND NEW.actor_member_id IS NULL AND EXISTS (SELECT 1 FROM guard_policy WHERE policy = 'replay_revoke_needs_consent' AND version = 1 AND state = 'enabled')")]);
+  });
+
+  it("audit_replay_consent_revoke_guard_v1: kg_replay_gone for a non-member subject, kg_replay_superseded when the revoke before it changed nothing; the whole batch rolls back", async () => {
+    await d1.members.prepare("INSERT INTO consent (guild_id, member_id, consent_group, audience, catalog_version, section_version, granted_at) VALUES (?, ?, ?, 'guild', 1, 1, ?)").bind(g, pending, KIND, T0).run();
+    expect(await run([revoke(pending, T0 - 1), audit(null, pending)])).toMatch(/kg_replay_superseded/); // the pin matches nothing (a re-grant since)
+    expect(await run([revoke(pending, T0), audit(null, newId())])).toMatch(/kg_replay_gone/); // the revoke applied, but no such member
+    expect(await run([audit(null, null)])).toMatch(/kg_replay_gone/);
+    expect([await active(), await revokeAudits()]).toEqual([1, 0]); // rolled back: the revoke too
+    // Interactive POST /v1/consent/revoke (actor = the member) and every other action pass, even after an UPDATE that changed nothing.
+    expect(await run([revoke(pending, T0 - 1), audit(pending, pending)])).toBeNull();
+    for (const action of ["forget_complete", "member_suspend", "consent_grant"]) expect([action, await run([revoke(pending, T0 - 1), audit(null, pending, action)])]).toEqual([action, null]);
+    // An applied revoke (no sections here) passes: one replay audit row, the consent off.
+    expect(await run([revoke(pending, T0), audit(null, pending)])).toBeNull();
+    expect([await active(), await revokeAudits()]).toEqual([0, 2]);
+    expect(await run([revoke(pending, T0), audit(null, pending)])).toMatch(/kg_replay_superseded/); // already off: changes() = 0
+    // Switched off without DROP (ADR 0001's procedure): inert.
+    expect([await addPolicy("replay_revoke_needs_consent", 2), await setPolicy("replay_revoke_needs_consent", 1, "disabled")]).toEqual([null, null]);
+    expect(await run([revoke(pending, T0), audit(null, newId())])).toBeNull();
   });
 });
 
