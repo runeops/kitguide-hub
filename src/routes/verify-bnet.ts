@@ -98,6 +98,7 @@ export async function callbackBnetVerify(request: Request, hub: HubDeps): Promis
     if (!listed.has(key)) continue;
     const held = was === "verified" || was === "approved"; // stays as it is: no UPDATE
     const rows = held ? [] : (await tenant.query(G, "characterClaimKey", { char_key: key, limit: MAX_LIMIT })).rows;
+    if (rows.length >= MAX_LIMIT) throw new Error("verify-bnet: one key's claims at MAX_LIMIT"); // fail closed: a cut read may miss the holder or the own row
     const to = held ? was : rows.some((r) => r["member_id"] !== me && (r["state"] === "verified" || r["state"] === "approved")) ? "contested" : "verified";
     want.push([key, to]);
     if (held) continue;
@@ -105,10 +106,10 @@ export async function callbackBnetVerify(request: Request, hub: HubDeps): Promis
     if (was === "rejected") calls.push(["characterClaimVerifyRejected", { ...set, decided_at: rows.find((r) => r["member_id"] === me)?.["decided_at"] ?? null }]);
     else if (was !== to) calls.push(["characterClaimVerify", set]);
   }
-  // The batch ends by re-reading the member's rows: only a key the commit left in that state counts (one unlinked meanwhile never does).
+  // The batch ends by re-reading the member's rows; all three values come from it (a key unlinked meanwhile is never named or counted).
   const after = new Map((await commitBnetVerify(tenant, self, [...calls, ["characterClaimList", {}]])).at(-1)?.rows.map((r) => [r["char_key"], r["state"]]));
   const kept = want.filter(([k, s]) => after.get(k) === s);
-  const result = { matched: kept.map(([k]) => k), contested: kept.filter(([, s]) => s === "contested").length, unmatched: own.length - want.length };
+  const result = { matched: kept.map(([k]) => k), contested: kept.filter(([, s]) => s === "contested").length, unmatched: [...after.keys()].filter((k) => !listed.has(String(k))).length };
   return prefersHtml(request) ? bnetResultPage(result) : json(result);
 }
 

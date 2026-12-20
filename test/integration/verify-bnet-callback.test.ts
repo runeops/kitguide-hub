@@ -155,17 +155,32 @@ describe("D. matching (Q5)", () => {
     expect(calls.length).toBe(1);
   });
 
-  it("claims unlinked between the pre-reads and the batch (updated, kept contested, verified) are never named; the rest commits as usual", async () => {
+  it("claims unlinked between the pre-reads and the batch (updated, kept contested, verified, unmatched) are never named or counted; the rest commits as usual", async () => {
     const g = await seedGuild(hub);
     const [m, r] = [g.owner.memberId, (await addMember(hub, g.guildId)).memberId];
-    for (const [k, st] of [["alpha-one", "claimed"], ["bravo-one", "claimed"], ["foxtr-one", "claimed"], ["golf-one", "contested"], ["hotel-one", "verified"], ["india-one", "approved"]] as const) await claim(g.guildId, m, k, st);
+    for (const [k, st] of [["alpha-one", "claimed"], ["bravo-one", "claimed"], ["foxtr-one", "claimed"], ["golf-one", "contested"], ["hotel-one", "verified"], ["india-one", "approved"], ["kilo-one", "claimed"], ["lima-one", "claimed"]] as const) await claim(g.guildId, m, k, st);
     for (const k of ["foxtr-one", "golf-one"]) await claim(g.guildId, r, k, "verified");
     blizzard("alpha-one", "bravo-one", "foxtr-one", "golf-one", "hotel-one", "india-one");
-    const unlink = "DELETE FROM character_claim WHERE guild_id = ? AND member_id = ? AND char_key IN ('bravo-one', 'golf-one', 'hotel-one')";
+    const unlink = "DELETE FROM character_claim WHERE guild_id = ? AND member_id = ? AND char_key IN ('bravo-one', 'golf-one', 'hotel-one', 'kilo-one')";
     const rec = recordingD1(hub.d1.members, (sqls) => (sqls[0] === QUERIES.auditInsert.sql ? hub.raw(unlink, g.guildId, m) : undefined));
     const [res, page] = [await go(await flow(g.guildId, m), { db: rec.db }), await go(await flow(g.guildId, m), { html: true })];
-    expect([res.status, await res.json(), (await claims(g.guildId)).filter((c) => c["member_id"] === m).map((c) => [c["char_key"], c["state"]])]).toEqual([200, { matched: ["alpha-one", "foxtr-one", "india-one"], contested: 1, unmatched: 0 }, [["alpha-one", "verified"], ["foxtr-one", "contested"], ["india-one", "approved"]]]);
-    expect([(await audits(g.guildId)).length, await page.text()]).toEqual([2, await bnetResultPage({ matched: ["alpha-one", "foxtr-one", "india-one"], contested: 1, unmatched: 0 }).text()]);
+    expect([res.status, await res.json(), (await claims(g.guildId)).filter((c) => c["member_id"] === m).map((c) => [c["char_key"], c["state"]])]).toEqual([200, { matched: ["alpha-one", "foxtr-one", "india-one"], contested: 1, unmatched: 1 }, [["alpha-one", "verified"], ["foxtr-one", "contested"], ["india-one", "approved"], ["lima-one", "claimed"]]]);
+    expect([(await audits(g.guildId)).length, await page.text()]).toEqual([2, await bnetResultPage({ matched: ["alpha-one", "foxtr-one", "india-one"], contested: 1, unmatched: 1 }).text()]);
+  });
+
+  it("one key's claims at the 1,000-row read cap: 500 before the batch, never a decision on a cut read (holder or own row past the cut)", async () => {
+    const many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)";
+    for (const [own, holder] of [["rejected", false], ["claimed", true]] as const) {
+      const g = await seedGuild(hub);
+      await claim(g.guildId, g.owner.memberId, "alpha-one", own);
+      await hub.raw(`${many} INSERT INTO member (guild_id, member_id, role, status, created_at, updated_at) SELECT ?, printf('%032x', i), 'member', 'active', ?, ? FROM n`, g.guildId, T0, T0);
+      await hub.raw(`${many} INSERT INTO character_claim (guild_id, member_id, char_key, state, claimed_at) SELECT ?, printf('%032x', i), 'alpha-one', 'claimed', ? FROM n`, g.guildId, T0);
+      if (holder) await claim(g.guildId, (await addMember(hub, g.guildId)).memberId, "alpha-one", "verified"); // random ids sort past the 1,000 zero-led ones
+      blizzard("alpha-one");
+      const res = await go(await flow(g.guildId, g.owner.memberId));
+      const mine = (await claims(g.guildId)).filter((c) => c["member_id"] === g.owner.memberId).map((c) => c["state"]);
+      expect([own, res.status, await res.json(), mine, (await audits(g.guildId)).length, await taken(g.guildId)]).toEqual([own, 500, fail("internal_error"), [own], 0, 1]);
+    }
   });
 
   it("0 matches (none listed, or no claims at all) still writes one bnet_verify audit row, actor = subject = the member", async () => {
