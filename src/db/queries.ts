@@ -91,6 +91,8 @@
 // hub-v-officer-queue adds characterClaimGuild (the guild's rows, guild-scoped; the officer queue filters in code).
 // hub-v-officer-decide adds characterClaimKey (one key's rows in the guild, guild-scoped: the decide's holder pre-read)
 // and characterClaimDecide (member-scoped to the claimant; the officer decide batch, guarded by member migration 0012).
+// hub-v-bnet-callback adds characterClaimVerify and characterClaimVerifyRejected (the member's own rows, in the batch member
+// migration 0014 guards); characterClaimKey also returns decided_at, which the rejected row's UPDATE pins.
 // Measured rows read/written per statement: docs/budget-rows.json.
 
 export type Scope = "guild" | "member" | "system";
@@ -370,7 +372,7 @@ export const QUERIES = {
   /** hub-v-officer-decide: the guild's rows of one key (at most one verified or approved: migration 0011's holder index). */
   characterClaimKey: {
     scope: "guild",
-    sql: "SELECT member_id, state FROM character_claim WHERE guild_id = ? AND char_key = ? LIMIT ?",
+    sql: "SELECT member_id, state, decided_at FROM character_claim WHERE guild_id = ? AND char_key = ? LIMIT ?",
     binds: ["guild_id", "char_key", "limit"],
   },
   /**
@@ -383,6 +385,18 @@ export const QUERIES = {
     scope: "member",
     sql: "UPDATE character_claim SET state = ?, decided_at = ? WHERE guild_id = ? AND member_id = ? AND char_key = ? AND verified_at IS NULL AND decided_at IS NULL",
     binds: ["state", "decided_at", "guild_id", "member_id", "char_key"],
+  },
+  /** hub-v-bnet-callback: a claimed or contested own row (0011's CHECKs: both NULL) -> verified (verified_at now) or contested (NULL). */
+  characterClaimVerify: {
+    scope: "member",
+    sql: "UPDATE character_claim SET state = ?, verified_at = ? WHERE guild_id = ? AND member_id = ? AND char_key = ? AND verified_at IS NULL AND decided_at IS NULL",
+    binds: ["state", "verified_at", "guild_id", "member_id", "char_key"],
+  },
+  /** hub-v-bnet-callback: the rejected own row the pre-read saw (decided_at pinned, so never an approved row) -> verified or contested. */
+  characterClaimVerifyRejected: {
+    scope: "member",
+    sql: "UPDATE character_claim SET state = ?, verified_at = ?, decided_at = NULL WHERE guild_id = ? AND member_id = ? AND char_key = ? AND decided_at = ?",
+    binds: ["state", "verified_at", "guild_id", "member_id", "char_key", "decided_at"],
   },
 
   sectionUpsert: {

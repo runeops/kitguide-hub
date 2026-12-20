@@ -19,13 +19,13 @@
 // whose Accept prefers text/html the server-rendered page, errors included (src/callback-page.ts; Kitguide Lead ruling
 // 2026-12-08 14:24 (Q3a)); every other response stays JSON. hub-h-browser-begin: the GET begin routes' errors take the
 // same choice; their success is a bodyless 302 (src/routes/begin.ts). hub-v-bnet-start-begin: the Battle.net begin's
-// browser errors use the Battle.net page instead (bnetErrorPage, Retry-After kept).
+// browser errors use the Battle.net page instead (bnetErrorPage, Retry-After kept); so do the Battle.net callback's (V7).
 import { handleInteraction } from "../discord/index.ts";
 import { parseKitBinding } from "../discord/kit/kit.ts";
 import { discordVerifier, type SignatureVerifier } from "../discord/verify.ts";
-import { bnetConfig, HttpBnetIdP, type BnetConfig, type BnetIdP } from "./auth/bnet.ts";
+import { BNET_CALLBACK_PATH, bnetConfig, HttpBnetIdP, type BnetConfig, type BnetIdP } from "./auth/bnet.ts";
 import { CALLBACK_PATH, discordConfig, HttpDiscordIdP, type DiscordConfig, type DiscordIdP } from "./auth/discord.ts";
-import { CLEAR_STATE_COOKIE } from "./auth/oauth-state.ts";
+import { CLEAR_BNET_STATE_COOKIE, CLEAR_STATE_COOKIE } from "./auth/oauth-state.ts";
 import { LIMITS, type Limits } from "./auth/rate-limit.ts";
 import { ConfigError, importHubKeys } from "./crypto/at-rest.ts";
 import { Tenant } from "./db/tenant.ts";
@@ -46,7 +46,7 @@ import { pairDevice } from "./routes/pair.ts";
 import { readGuildAddons } from "./routes/read.ts";
 import { uploadShare } from "./routes/upload.ts";
 import { claimCharacters, decideCharacter, readCharacterQueue, readCharacters, unlinkCharacters } from "./routes/characters.ts";
-import { beginBnetVerify, BNET_BEGIN_PATH, startBnetVerify } from "./routes/verify-bnet.ts";
+import { beginBnetVerify, BNET_BEGIN_PATH, callbackBnetVerify, startBnetVerify } from "./routes/verify-bnet.ts";
 import { scheduledTick, type TickResult } from "./forget/purge.ts";
 import { outboundFetch, systemClock } from "./runtime.ts";
 import type { Clock } from "./time.ts";
@@ -124,6 +124,8 @@ export const BEGIN_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>>
  */
 export const CALLBACK_ROUTES: Readonly<Record<string, readonly [string, HubRoute]>> = {
   [CALLBACK_PATH]: ["GET", oauthCallback],
+  /** hub-v-bnet-callback: the Battle.net verify callback (one tombstone take, one commit batch guarded by member migration 0014). */
+  [BNET_CALLBACK_PATH]: ["GET", callbackBnetVerify],
 };
 
 /**
@@ -198,10 +200,10 @@ export async function handle(request: Request, deps: Deps = {}): Promise<Respons
   if (route) {
     const [method, handler] = route;
     const isCallback = Object.hasOwn(CALLBACK_ROUTES, pathname);
-    const htmlFail = pathname === BNET_BEGIN_PATH ? bnetPage : errorPage;
+    const htmlFail = pathname === BNET_BEGIN_PATH || pathname === BNET_CALLBACK_PATH ? bnetPage : errorPage;
     const fail = (isCallback || Object.hasOwn(BEGIN_ROUTES, pathname)) && request.method === "GET" && prefersHtml(request) ? htmlFail : failClosed;
     const res = request.method !== method ? error(405, "method not allowed", { Allow: method }) : await runHubRoute(request, handler, deps, fail);
-    if (isCallback) res.headers.set("Set-Cookie", CLEAR_STATE_COOKIE);
+    if (isCallback) res.headers.set("Set-Cookie", pathname === BNET_CALLBACK_PATH ? CLEAR_BNET_STATE_COOKIE : CLEAR_STATE_COOKIE);
     return res;
   }
   return error(404, "not found");

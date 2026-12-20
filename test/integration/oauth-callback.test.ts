@@ -488,7 +488,7 @@ describe("W1 at run time: a state take, then one guarded write batch; only SELEC
   });
 
   it("the callback is mounted at the registered redirect path, GET only", () => {
-    expect(Object.entries(CALLBACK_ROUTES).map(([p, [m, h]]) => [p, m, h.name])).toEqual([["/v1/oauth/callback", "GET", "oauthCallback"]]);
+    expect(Object.entries(CALLBACK_ROUTES).map(([p, [m, h]]) => [p, m, h.name])).toEqual([["/v1/oauth/callback", "GET", "oauthCallback"], ["/v1/verify/bnet/callback", "GET", "callbackBnetVerify"]]);
   });
 
   it("callbackAbort maps only the guards' tokens and the one-account UNIQUE keys; anything else is a 500", () => {

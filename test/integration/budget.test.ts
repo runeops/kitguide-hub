@@ -95,6 +95,7 @@ const PRICE: Readonly<Record<string, readonly string[]>> = {
   "GET /v1/enroll/begin": [ADMITTED, "oauth_starts/enroll_start/request", ATTACK],
   "GET /v1/login/begin": [ADMITTED, "oauth_starts/login_start/request", ATTACK],
   "GET /v1/verify/bnet/begin": [ADMITTED, "oauth_starts/login_start/request", ATTACK],
+  "GET /v1/verify/bnet/callback": [UNTHROTTLED, "statements/members.tombstoneAdd", "statements/members.guildGet", "statements/members.memberGet", "statements/members.characterClaimList", "statements/members.characterClaimKey", "statements/members.characterClaimVerify", "statements/members.characterClaimVerifyRejected", "statements/members.auditInsert"],
   "GET /v1/oauth/callback": ["throttled: login day", LOGIN_CALLBACK, "oauth_callbacks/enroll_linked_roles/request"],
   "POST /v1/devices/pair": [ADMITTED, "device_pairs/replace_device/request", ATTACK],
   "GET /v1/devices/me": ["reads only", "device_me/active"],

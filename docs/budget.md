@@ -86,6 +86,7 @@ Listed so nobody assumes otherwise:
 | `POST /v1/verify/bnet/unlink` | `signed_writes/approve/request`, `statements/members.characterClaimForget` |
 | `POST /v1/admin/characters/decide` | `signed_writes/approve/request`, `statements/members.characterClaimList`, `statements/members.characterClaimKey`, `statements/members.characterClaimDecide` |
 | `POST /v1/verify/bnet/start` | `signed_writes/approve/request` |
+| `GET /v1/verify/bnet/callback` | `statements/members.tombstoneAdd`, `statements/members.guildGet`, `statements/members.memberGet`, `statements/members.characterClaimList`, `statements/members.characterClaimKey`, `statements/members.characterClaimVerify`, `statements/members.characterClaimVerifyRejected`, `statements/members.auditInsert` |
 
 The operator's answers to a bad day are `HUB_UPLOAD_FREEZE` (MODULE rule 19), the per-guild freeze, and waiting for 00:00 UTC (docs/runbook.md, "Budget watch").
 

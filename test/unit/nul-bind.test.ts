@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildBnetAuthorizeUrl } from "../../src/auth/bnet.ts";
+import { sealBnetState } from "../../src/auth/bnet-seal.ts";
+import { newBrowserBinding } from "../../src/auth/oauth-state.ts";
+import { lookupHash } from "../../src/crypto/at-rest.ts";
 import { toBase64Url } from "../../src/crypto/encoding.ts";
 import { COLUMNS, TEXT_CLASSES, type ColumnSpec } from "../../src/db/columns.ts";
 import type { D1Database, D1PreparedStatement, D1Result } from "../../src/db/d1.ts";
@@ -50,6 +53,9 @@ const FIXTURES: Record<string, Fixture> = {
   "/v1/admin/characters/decide": { fields: () => ({ format: "guildhub-verify", schema_version: 1, kind: "decide", member_id: g.owner.memberId, key: "examplechar-examplerealm", decision: "approve" }) },
   "/v1/enroll/start": enroll, "/v1/enroll/begin": enroll, "/v1/login/start": login, "/v1/login/begin": login, "/v1/verify/bnet/start": none, // start: an empty body, no field
   "/v1/verify/bnet/begin": { fields: async () => ({ t: new URL(((await (await hub.signed(g.owner.device, g.guildId, "POST", "/v1/verify/bnet/start")).json()) as { begin_url: string }).begin_url).searchParams.get("t") ?? "" }), send: fromClient },
+  "/v1/verify/bnet/callback": { fields: async () => { const keys = (await hub.deps()).keys; cookie = newBrowserBinding(); // a sealed state for the owner and its binding cookie (no begin, no limiter)
+    return { code: "a-bnet-code", state: await sealBnetState(keys, { guild_id: g.guildId, member_id: g.owner.memberId, browser_hash: toBase64Url(await lookupHash(keys, "bnet-browser", cookie)) }, hub.now) }; },
+    send: (f, path) => new Request(`${HOST}${path}?${new URLSearchParams(f as Record<string, string>).toString()}`, { headers: { Cookie: `__Host-kg_bnet=${cookie}` } }) },
   "/v1/oauth/callback": { fields: async () => ({ state: ((f) => ((cookie = f.cookie), f.state))(await startFlow(hub, g.guildId)), code: "a-discord-code" }), send: (f) => callbackRequest(f as Record<string, string>, cookie) },
   "/v1/devices/pair": { fields: () => ({ public_key: toBase64Url(pairDev.publicKey), pairing_code: "ABCD-EFGH-JKMN" }), send: async (f, path, method) => ((r) => (r.headers.set("CF-Connecting-IP", client()), r))(await hub.sign(pairDev, g.guildId, method, path, f)) },
 };

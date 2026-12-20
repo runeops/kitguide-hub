@@ -34,6 +34,7 @@ const bytes = (n: number) => {
   return out;
 };
 const seedClaims = async (c: TenantContext) => { for (const k of ["kelvan-doru", "mirel-tosk"]) await db.query(c, "characterClaimPut", { char_key: k, state: "claimed", claimed_at: T0 }); };
+const reclaim = async (c: TenantContext) => { await db.query(c, "characterClaimDrop", { char_key: "kelvan-doru" }); await seedClaims(c); };
 const SEED = { guilds: 2, members_per_guild: 5, per_member: "1 device, 1 consent, 2 contact opt-ins, 1 consented section", clock: "T0 + 100 ms", per_guild: "3 invites, 3 tombstones, 10 audit rows", forget_events: 2, member_0: "1 expired request_nonce row", member_3: "an upload slot that ended at T0 (H-05b1)", guild_0: "2 expired invite counters (client and guild; H-04d fixup 0), 1 expired oauth_state row (H-04c), 1 live oauth_state row (H-04d)" };
 /** H-04d: the live state the callback statement cases read and take (fixed bytes, like the H-04c seed rows). */
 const LIVE_STATE = { state_hash: new Uint8Array(32).fill(10), browser_hash: new Uint8Array(32).fill(11) };
@@ -244,6 +245,9 @@ function cases(): [QueryName, string, TenantContext, Record<string, unknown>, ((
     // claim (member 2's, reset just before).
     ["characterClaimKey", "officer decide: the guild's rows of one key (1: member 2's, set up just before; LIMIT MAX_LIMIT)", G, { char_key: "kelvan-doru", limit: 1000 }, () => seedClaims(M2)],
     ["characterClaimDecide", "officer decide: approve one claimed row (member 2's, set up just before; the holder index gains it)", M2, { char_key: "kelvan-doru", state: "approved", decided_at: T0 + 100 }, () => seedClaims(M2)],
+    // hub-v-bnet-callback (appended): the Battle.net verify commit's two own-row updates (member 2's key re-claimed just before).
+    ["characterClaimVerify", "bnet verify: one claimed row becomes verified (member 2's, re-claimed just before; the holder index gains it)", M2, { char_key: "kelvan-doru", state: "verified", verified_at: T0 + 100 }, () => reclaim(M2)],
+    ["characterClaimVerifyRejected", "bnet verify: one rejected row becomes verified, decided_at cleared (member 2's, re-claimed and rejected just before)", M2, { char_key: "kelvan-doru", state: "verified", verified_at: T0 + 100, decided_at: T0 + 50 }, () => reclaim(M2).then(() => db.query(M2, "characterClaimDecide", { char_key: "kelvan-doru", state: "rejected", decided_at: T0 + 50 }))],
   ];
 }
 

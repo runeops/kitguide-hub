@@ -19,7 +19,7 @@ import { QUERIES } from "../../src/db/queries.ts";
 import { SIGNED_ROUTES } from "../../src/index.ts";
 import { ROOT, tempDir } from "../helpers.ts";
 
-const ALLOWED_BATCH = new Set(["src/auth/device-key.ts:signedBatch", "src/auth/device-key.ts:auditFrozenRefusal", "src/auth/device-key.ts:guardFirst", "src/auth/rate-limit.ts:reserveAttempts", "src/auth/rate-limit.ts:auditLockout", "src/routes/enroll.ts:beginOAuth", "src/routes/oauth-callback.ts:takeState", "src/routes/oauth-callback.ts:commitCallback", "src/routes/pair.ts:commitPair"]);
+const ALLOWED_BATCH = new Set(["src/auth/device-key.ts:signedBatch", "src/auth/device-key.ts:auditFrozenRefusal", "src/auth/device-key.ts:guardFirst", "src/auth/rate-limit.ts:reserveAttempts", "src/auth/rate-limit.ts:auditLockout", "src/routes/enroll.ts:beginOAuth", "src/routes/oauth-callback.ts:takeState", "src/routes/oauth-callback.ts:commitCallback", "src/routes/pair.ts:commitPair", "src/routes/verify-bnet.ts:takeBnetState", "src/routes/verify-bnet.ts:commitBnetVerify"]);
 /**
  * H-05b2: a mounted handler that writes through one named commit function instead of signedBatch: handler -> the
  * commit function's file and name. H-05c: the heartbeat route (src/routes/heartbeat.ts) mounts commitHeartbeat from
@@ -126,6 +126,8 @@ describe("signed routes write only through signedBatch", () => {
       "src/routes/oauth-callback.ts:commitCallback": 1,
       "src/routes/oauth-callback.ts:takeState": 1,
       "src/routes/pair.ts:commitPair": 1,
+      "src/routes/verify-bnet.ts:commitBnetVerify": 1,
+      "src/routes/verify-bnet.ts:takeBnetState": 1,
     });
   });
 

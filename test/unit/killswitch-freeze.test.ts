@@ -104,7 +104,7 @@ describe("storage: an env var, not a secret, not a binding, not a D1 row", () =>
       "POST /v1/verify/bnet/claim", "POST /v1/verify/bnet/unlink", "POST /v1/admin/characters/decide", "POST /v1/verify/bnet/start",
     ]);
     const all = [SIGNED_ROUTES, START_ROUTES, CALLBACK_ROUTES, PAIR_ROUTES, SIGNED_READ_ROUTES].flatMap((t) => Object.keys(t));
-    expect(all.length).toBe(23);
+    expect(all.length).toBe(24);
     expect(all.filter((p) => /freeze|kill|meta/i.test(p))).toEqual(["/v1/admin/freeze", "/v1/admin/unfreeze"]);
   });
 });

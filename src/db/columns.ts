@@ -127,6 +127,8 @@ export const AUDIT_ACTIONS = [
   /** hub-v-officer-decide: an officer or owner approved / rejected one claim (actor = the officer, subject = the claimant). */
   "character_approve",
   "character_reject",
+  /** hub-v-bnet-callback: a Battle.net verify committed, 0 matches included (actor = subject = the member, so forget deletes it). */
+  "bnet_verify",
 ] as const;
 /**
  * Signed-write action kinds (H-04b; request_nonce.action, a code_enum: a new kind needs no migration). Their guard
@@ -144,7 +146,7 @@ export const MEMBER_STATUS_SETS = ["active", "active_pending_suspended", "active
  * guard_policy families (member migrations 0003 to 0008, 0012): one per trigger family, versioned. H-07b (0008) adds
  * remove_needs_rank (v1) and request_nonce_guard's version 2 (v1 disabled); hub-v-officer-decide (0012) decide_needs_claim.
  */
-export const GUARD_POLICIES = ["guard_policy_rules", "request_nonce_guard", "approve_needs_pending", "oauth_state_guard", "invite_redeem_guard", "pairing_guard", "pair_claim_guard", "upload_claim_guard", "upload_sequence", "upload_throttle", "upload_slot_refresh", "remove_needs_rank", "decide_needs_claim", "replay_revoke_needs_consent"] as const;
+export const GUARD_POLICIES = ["guard_policy_rules", "request_nonce_guard", "approve_needs_pending", "oauth_state_guard", "invite_redeem_guard", "pairing_guard", "pair_claim_guard", "upload_claim_guard", "upload_sequence", "upload_throttle", "upload_slot_refresh", "remove_needs_rank", "decide_needs_claim", "replay_revoke_needs_consent", "bnet_verify_needs_active"] as const;
 /**
  * Attempt-limiter buckets (H-04c; attempt_counter.bucket since H-04d): failed invite codes, and every OAuth start;
  * "oauth_day" (H-04d fixup 2) holds the oauth bucket's UTC-day budget counters (a bucket of its own, so a day row

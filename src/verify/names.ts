@@ -13,4 +13,6 @@ export function canonicalKey(raw: string): string | null {
   const key = typeof raw === "string" ? raw.normalize("NFC").toLowerCase() : "";
   return LATIN.test(key) && CANONICAL.test(key) ? key : null;
 }
+/** hub-v-bnet-callback (Q4): a Battle.net { name, surname } as one key: canonicalKey of name, one hyphen, surname; else null. */
+export const bnetCharacterKey = (name: string, surname: string): string | null => (typeof name === "string" && typeof surname === "string" ? canonicalKey(`${name}-${surname}`) : null);
 export const latinKeyShape /* NFC, then two Latin parts of any case or range: not canonical rather than invalid */ = (raw: string): boolean => typeof raw === "string" && LATIN.test(raw.normalize("NFC"));

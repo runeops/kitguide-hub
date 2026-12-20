@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { assert, describe, expect, it } from "vitest";
 import worker, { CALLBACK_ROUTES, handle, PAIR_ROUTES, SIGNED_READ_ROUTES, SIGNED_ROUTES, START_ROUTES } from "../../src/index.ts";
+import { CLEAR_BNET_STATE_COOKIE } from "../../src/auth/oauth-state.ts";
 import { ROOT } from "../helpers.ts";
 
 // H-09 serving: the Worker serves the consent page, the OAuth callback landing page and tokens.css (src/web.ts).
@@ -94,6 +95,7 @@ describe("no other route serves markup", () => {
     const page = PAGES.find(([p]) => p === path);
     const headers = Object.fromEntries(res.headers);
     if (page && (method === "GET" || method === "HEAD")) return expect([res.status, headers]).toEqual([200, page[2]]);
+    if (path === "/v1/verify/bnet/callback" && method === "GET") return expect([res.status, headers, /^<!doctype html>[\s\S]*<code>hub_not_configured<\/code>/.test(await res.text())]).toEqual([503, { ...CALLBACK_PAGE, "set-cookie": CLEAR_BNET_STATE_COOKIE }, true]);
     if (path === "/v1/oauth/callback" && method === "GET") return expect([res.status, headers, /^<!doctype html>[\s\S]*<code>hub_not_configured<\/code>/.test(await res.text())]).toEqual([503, CALLBACK_PAGE, true]);
     expect([headers["content-type"], res.headers.has("Content-Security-Policy")]).toEqual(["application/json", false]);
     expect(JSON.parse(await res.text())).toMatchObject({ ok: expect.any(Boolean) as unknown });
