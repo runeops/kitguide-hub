@@ -57,13 +57,28 @@ const rawClaim = (h: Hub, g: string, m: string, k: string, state: string, at = T
   h.raw(`INSERT INTO character_claim (${COLS.join(", ")}) VALUES (?, ?, ?, ?, ?, ?, ?)`, g, m, k, state, T0, state === "verified" ? at : null, ["approved", "rejected"].includes(state) ? at : null);
 const all = async (db: D1Database, sql: string, ...b: string[]) => (await db.prepare(sql).bind(...b).all()).results;
 const rowsOf = (h: Hub, g: string, m: string) => all(h.d1.members, "SELECT char_key, state, claimed_at, verified_at, decided_at FROM character_claim WHERE guild_id = ? AND member_id = ? ORDER BY char_key", g, m);
-/** Every row of every table of both D1s (enumerated from sqlite_master), one JSON text per table. */
+const tableNames = async (db: D1Database) => ((await all(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")) as { name: string }[]).map((t) => t.name);
+/** A BLOB (byte array, ArrayBuffer or Uint8Array) as hex and latin1 (as no-leak.test.ts:38-40), so raw bytes holding a needle are found; [] otherwise. */
+const bytes = (v: unknown): string[] => (Array.isArray(v) || v instanceof ArrayBuffer || v instanceof Uint8Array ? ((b: Buffer) => [b.toString("hex"), b.toString("latin1")])(Buffer.from(v instanceof ArrayBuffer ? new Uint8Array(v) : (v as number[]))) : []);
+/** Rows as one JSON text plus every BLOB decoded. */
+const swept = (rows: Record<string, unknown>[]) => [JSON.stringify(rows), ...rows.flatMap((r) => Object.values(r).flatMap(bytes))];
+/** Every row of every table of both D1s (enumerated from sqlite_master), one JSON text per table plus every BLOB decoded. */
 const dump = async (h: Hub): Promise<string[]> => {
   const out: string[] = [];
   for (const db of [h.d1.members, h.d1.forgetLog]) {
-    for (const { name } of (await all(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")) as { name: string }[]) out.push(`${name}:${JSON.stringify(await all(db, `SELECT * FROM "${name}"`))}`);
+    for (const name of await tableNames(db)) out.push(...swept(await all(db, `SELECT * FROM "${name}"`)).map((t) => `${name}:${t}`));
   }
   return out;
+};
+/** Every row of every table of both D1s holding one of `ids` and none of `not` in any column (BLOBs decoded), as sorted table:JSON texts. */
+const rowsWith = async (h: Hub, ids: readonly string[], not: readonly string[] = []): Promise<string[]> => {
+  const out: string[] = [];
+  for (const db of [h.d1.members, h.d1.forgetLog]) {
+    for (const name of await tableNames(db)) {
+      for (const row of await all(db, `SELECT * FROM "${name}"`)) if (findLeaks(swept([row]), ids).length > 0 && findLeaks(swept([row]), not).length === 0) out.push(`${name}:${JSON.stringify(row)}`);
+    }
+  }
+  return out.sort();
 };
 /** A profile whose every field but name and surname is a distinct sentinel, with class, faction, guild, protected and unknown fields added. */
 const rich = (keys: readonly string[]) => {
@@ -78,14 +93,14 @@ const rich = (keys: readonly string[]) => {
 let ip = 0;
 interface Flow { readonly state: string; readonly cookie: string; readonly code: string }
 /** The real POST /v1/verify/bnet/start and GET /v1/verify/bnet/begin; the code is a sentinel. */
-const begin = async (h: Hub, g: string, m: TestMember): Promise<Flow> => {
-  const t = new URL(((await (await h.signed(m.device, g, "POST", "/v1/verify/bnet/start")).json()) as { begin_url: string }).begin_url).searchParams.get("t") ?? "";
-  const res = await h.call(new Request(`${HOST}/v1/verify/bnet/begin?t=${t}`, { headers: { "CF-Connecting-IP": `198.51.100.${(++ip % 250) + 1}` } }));
+const begin = async (h: Hub, g: string, m: TestMember, db?: D1Database, log?: D1Database): Promise<Flow> => {
+  const t = new URL(((await (await h.call(await h.sign(m.device, g, "POST", "/v1/verify/bnet/start"), db, log)).json()) as { begin_url: string }).begin_url).searchParams.get("t") ?? "";
+  const res = await h.call(new Request(`${HOST}/v1/verify/bnet/begin?t=${t}`, { headers: { "CF-Connecting-IP": `198.51.100.${(++ip % 250) + 1}` } }), db, log);
   expect(res.status).toBe(302);
   const cookie = /^__Host-kg_bnet=([A-Za-z0-9_-]{43});/.exec(res.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
   return { state: new URL(res.headers.get("Location") ?? "").searchParams.get("state") ?? "", cookie, code: sentinel() };
 };
-const callback = (h: Hub, f: Flow, db?: D1Database) => h.call(new Request(`${HOST}/v1/verify/bnet/callback?code=${f.code}&state=${f.state}`, { headers: { Cookie: `__Host-kg_bnet=${f.cookie}` } }), db);
+const callback = (h: Hub, f: Flow, db?: D1Database, log?: D1Database) => h.call(new Request(`${HOST}/v1/verify/bnet/callback?code=${f.code}&state=${f.state}`, { headers: { Cookie: `__Host-kg_bnet=${f.cookie}` } }), db, log);
 /** Queue a token reply (its access_token a sentinel) then `then`; returns the token sentinel. */
 const blizzard = (scope: string, ...then: (Response | Error)[]): string => {
   const at = sentinel();
@@ -97,10 +112,10 @@ const blizzard = (scope: string, ...then: (Response | Error)[]): string => {
 const seed = async (h: Hub) => {
   const g = await seedGuild(h);
   const [m, r] = [await addMember(h, g.guildId, "officer"), await addMember(h, g.guildId)];
-  const [kc, kv, ko, ka, kr, r1, r2] = keys7();
-  for (const [who, keys] of [[m, [kc, kv, ka, kr]], [r, [r1, r2]]] as const) expect((await h.signed(who.device, g.guildId, "POST", CLAIM, claimDoc(keys))).status).toBe(200);
+  const [[kc, kv, ko, ka, kr, r1, r2], r3] = [keys7(), key()];
+  for (const [who, keys] of [[m, [kc, kv, ka, kr]], [r, [r1, r2, r3]]] as const) expect((await h.signed(who.device, g.guildId, "POST", CLAIM, claimDoc(keys))).status).toBe(200);
   await rawClaim(h, g.guildId, m.memberId, ko, "contested");
-  for (const [by, who, k, d] of [[g.owner, m, ka, "approve"], [g.owner, m, kr, "reject"], [m, r, r1, "approve"], [m, r, r2, "reject"]] as const) {
+  for (const [by, who, k, d] of [[g.owner, m, ka, "approve"], [g.owner, m, kr, "reject"], [m, r, r1, "approve"], [m, r, r2, "reject"], [g.owner, r, r3, "approve"]] as const) {
     expect((await h.signed(by.device, g.guildId, "POST", DECIDE, decideDoc(who.memberId, k, d))).status).toBe(200);
   }
   blizzard("wow.profile", rich([kv]).body);
@@ -109,15 +124,19 @@ const seed = async (h: Hub) => {
   expect((await rowsOf(h, g.guildId, m.memberId)).map((x) => [x["char_key"], x["state"]])).toEqual(want);
   const trail = await all(h.d1.members, "SELECT action, actor_member_id = ?1 AS actor, subject_member_id = ?1 AS subject FROM audit WHERE guild_id = ?2 AND (actor_member_id = ?1 OR subject_member_id = ?1) ORDER BY action, actor", m.memberId, g.guildId);
   expect(trail).toEqual([{ action: "bnet_verify", actor: 1, subject: 1 }, { action: "character_approve", actor: 0, subject: 1 }, { action: "character_approve", actor: 1, subject: 0 }, { action: "character_reject", actor: 0, subject: 1 }, { action: "character_reject", actor: 1, subject: 0 }]);
-  return { g, m, keys: [kc, kv, ko, ka, kr], r, rRows: await rowsOf(h, g.guildId, r.memberId) };
+  const [rIds, mIds] = [[r.memberId, r.device.deviceId], [m.memberId, m.device.deviceId]];
+  const rRows = await rowsWith(h, rIds, mIds); // every row of R that M's forget must leave byte-identical
+  // Non-trivial: R's member, device, claim and audit (subject of the owner's approve) rows; the only rows R shares with M are M's two decisions on R (they go with M).
+  expect([["member", "device", "character_claim", "audit"].filter((t) => !rRows.some((x) => x.startsWith(`${t}:`))), (await rowsWith(h, rIds)).filter((x) => !rRows.includes(x)).map((x) => x.split(":")[0])]).toEqual([[], ["audit", "audit"]]);
+  return { g, m, keys: [kc, kv, ko, ka, kr], r, rIds, rRows };
 };
 type Seed = Awaited<ReturnType<typeof seed>>;
-/** The verifier is clean, the raw dump holds none of M's ids or keys, the member tombstone (a BLOB hash) is the residue, R is unchanged. */
+/** The verifier is clean, the raw dump holds none of M's ids or keys, the member tombstone (a BLOB hash) is the residue, every row of R not shared with M is unchanged. */
 const proof = async (h: Hub, s: Seed) => {
   expect(await verifyMemberForgotten(h.d1.members, { guildId: s.g.guildId, memberId: s.m.memberId })).toEqual({ ok: true, findings: [] });
   expect(findLeaks(await dump(h), [s.m.memberId, s.m.device.deviceId, ...s.keys])).toEqual([]);
   expect(await all(h.d1.members, "SELECT typeof(key_hash) AS t FROM tombstone WHERE guild_id = ? AND kind = 'member'", s.g.guildId)).toEqual([{ t: "blob" }]);
-  expect(await rowsOf(h, s.g.guildId, s.r.memberId)).toEqual(s.rRows);
+  expect(await rowsWith(h, s.rIds)).toEqual(s.rRows); // all of R's rows in both D1s: exactly those not shared with M, unchanged
 };
 
 describe("A-C. forget end to end: verifier and raw dump of both D1s", () => {
@@ -148,6 +167,8 @@ describe("A-C. forget end to end: verifier and raw dump of both D1s", () => {
       h.now = T0 + 6 * MIN;
       expect((await replayAll({ tenant: h.tenant, forgetLog: h.d1.forgetLog, keys: await importHubKeys(h.secrets), members: h.d1.members }, h.now, { graceMs: ORPHAN_GRACE_MS })).fullApplied).toBe(1);
       await proof(h, s);
+      await h.raw("INSERT INTO tombstone (guild_id, kind, key_hash, created_at, expires_at) VALUES (?, 'probe', ?, ?, ?)", s.g.guildId, new TextEncoder().encode(s.m.memberId), T0, T0 + 1);
+      expect([findLeaks([JSON.stringify(await all(h.d1.members, "SELECT * FROM tombstone"))], [s.m.memberId]), findLeaks(await dump(h), [s.m.memberId])]).toEqual([[], [s.m.memberId]]); // positive control: a member id stored as BLOB bytes escapes JSON, the dump decodes it
     } finally {
       await h.dispose();
     }
@@ -188,7 +209,7 @@ describe("D-F. unlink, a stale write after forget, the bnet_state tombstone", ()
     blizzard("wow.profile", rich([k]).body);
     expect((await callback(hub, await begin(hub, g.guildId, g.owner))).status).toBe(200);
     const tomb = await all(hub.d1.members, "SELECT * FROM tombstone WHERE guild_id = ?", g.guildId);
-    expect([tomb.map((t) => [t["kind"], Array.isArray(t["key_hash"])]), findLeaks([JSON.stringify(await all(hub.d1.members, "SELECT * FROM tombstone"))], [g.owner.memberId, g.owner.device.deviceId])]).toEqual([[["bnet_state", true]], []]);
+    expect([tomb.map((t) => [t["kind"], Array.isArray(t["key_hash"])]), findLeaks(swept(await all(hub.d1.members, "SELECT * FROM tombstone")), [g.owner.memberId, g.owner.device.deviceId])]).toEqual([[["bnet_state", true]], []]);
   });
 });
 
@@ -223,6 +244,7 @@ describe("H-I. the live callback through the real HttpBnetIdP on the fake Blizza
       const wrap = (s: D1PreparedStatement): D1PreparedStatement => ((w: D1PreparedStatement) => (raw.set(w, s), w))({ bind: (...v) => (bound.push(...v), wrap(s.bind(...v))), run: () => s.run(), all: () => s.all() });
       return { prepare: (sql) => wrap(db.prepare(sql)), batch: (ss) => db.batch(ss.map((s) => raw.get(s) ?? s)) };
     };
+    const [mem, fl] = [spy(hub.d1.members), spy(hub.d1.forgetLog)]; // both D1s of every claim, start, begin, callback and replay (tenant calls included)
     [results.length, thrown.length] = [0, 0];
     const [texts, needles]: [string[], string[]] = [[], []];
     const [TOKEN, PROFILE] = ["POST oauth.battle.net", "GET us.api.blizzard.com"];
@@ -244,12 +266,14 @@ describe("H-I. the live callback through the real HttpBnetIdP on the fake Blizza
       const gid = (await seedGuild(hub)).guildId;
       const [m, r] = [await addMember(hub, gid), await addMember(hub, gid)];
       const keys = [key(), key(), key()];
-      expect((await hub.signed(m.device, gid, "POST", CLAIM, claimDoc(keys))).status).toBe(200);
+      expect((await hub.call(await hub.sign(m.device, gid, "POST", CLAIM, claimDoc(keys)), mem, fl)).status).toBe(200);
       const queued = await replies(keys, r, gid);
       const at = what === "token error" ? ((fb = new FakeBlizzard().reply(err(503))), sentinel()) : blizzard(what === "scope mismatch" ? "openid" : "wow.profile", ...queued);
-      const f = await begin(hub, gid, m);
+      const n = bound.length;
+      const f = await begin(hub, gid, m, mem, fl);
+      expect([what, bound.length > n, bound.slice(n).includes(m.device.deviceId)]).toEqual([what, true, true]); // positive control: start and begin binds are recorded
       needles.push(at, f.code, f.state, f.state.slice(33), f.cookie);
-      const res = await callback(hub, f, spy(hub.d1.members));
+      const res = await callback(hub, f, mem, fl);
       const body = await res.text();
       texts.push(body, ...res.headers.values());
       const j = JSON.parse(body) as { matched: string[]; contested: number; unmatched: number; error: string };
@@ -257,12 +281,14 @@ describe("H-I. the live callback through the real HttpBnetIdP on the fake Blizza
       expect([what, res.status, got, fb.calls.map((c) => `${c.method} ${new URL(c.url).host}`)]).toEqual([what, status, want, calls]);
       if (what === "success") {
         expect(fb.calls[1]?.headers.get("Authorization")).toBe(`Bearer ${at}`); // positive control: the sentinel token really went through the adapter
-        const again = await callback(hub, f, spy(hub.d1.members));
+        const again = await callback(hub, f, mem, fl);
         texts.push(await again.text(), ...again.headers.values());
         expect(["replay", again.status, fb.calls.length]).toEqual(["replay", 400, 2]); // zero further Blizzard calls
       }
     }
-    texts.push(...(await dump(hub)), JSON.stringify(bound.map((b) => (b instanceof Uint8Array ? [...b] : b))), ...spies.flatMap((s) => s.mock.calls.map((c) => JSON.stringify(c))));
+    texts.push(...(await dump(hub)), JSON.stringify(bound.map((b) => (b instanceof Uint8Array ? [...b] : b))), ...bound.flatMap(bytes), ...spies.flatMap((s) => s.mock.calls.map((c) => JSON.stringify(c))));
+    const [probe, u] = ((p) => [p, new TextEncoder().encode(`\u0000${p}`)] as const)(sentinel());
+    expect([findLeaks([JSON.stringify([...u])], [probe]), findLeaks(bytes(u), [probe]), findLeaks(bytes(u.buffer), [probe])]).toEqual([[], [probe], [probe]]); // positive control: bind bytes are decoded
     texts.push(...thrown.map((e) => (e instanceof Error ? `${e.name} ${e.message} ${String(e.cause)} ${e.stack ?? ""}` : String(e))));
     expect([needles.length > 100, thrown.length, findLeaks(texts, needles)]).toEqual([true, 5, []]);
     expect(spies.map((s) => s.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);

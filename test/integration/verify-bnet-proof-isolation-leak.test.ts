@@ -223,7 +223,11 @@ describe("G. no-leak sentinel sweep across the eight routes (real HttpBnetIdP on
       expect([what, r.status]).toEqual([what, status]);
       if (r.status >= 400) expect([what, r.body]).toEqual([what, expect.stringMatching(/^\{"ok":false,"error":"[a-z_]+"(,"reasons":\[\{"code":"[a-z_]+","path":"[^"]*"\}\])?\}$/)]);
       if (what === "start") flow.push(((t) => (handOut("body", [t]), t))(new URL((JSON.parse(r.body) as { begin_url: string }).begin_url).searchParams.get("t") ?? ""));
-      else if (names) handOut("body", ids);
+      else if (names) {
+        const may = what === "queue" ? [m.memberId, x.memberId] : [x.memberId]; // the queue's two claimants; the decided member only; never a device or gb id
+        expect([what, may.filter((n) => !r.body.includes(n))]).toEqual([what, []]);
+        handOut("body", may);
+      }
     }
     const begun = async (): Promise<Flow> => {
       const s = await send(sign(m, "POST", START));
