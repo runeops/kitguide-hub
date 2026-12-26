@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // D1 migrations (H-03). Applies migrations/members and migrations/forget-log, in order, to local D1s run by
 // miniflare (in memory, loopback only, no Cloudflare account). Tests and check-forget-manifest use the same
-// functions. Real databases are Nathan's: `wrangler d1 migrations apply` per the H-10 runbook.
+// functions. Real databases are the owner's: `wrangler d1 migrations apply` per the H-10 runbook.
 //   node scripts/apply-migrations.mjs [--members DIR] [--forget-log DIR]
 // Applies both sets to fresh local D1s and lists the tables. Exits 1 on any bad file or failed statement.
 // Migration files: NNNN_name.sql, numbered from 0001 with no gaps, forward-only (no DROP, no transaction

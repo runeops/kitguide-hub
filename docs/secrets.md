@@ -1,17 +1,17 @@
 # Worker secrets (H-04a; H-04c adds the Discord OAuth names; H-12 the interactions public key and the /kit binding)
 
-Names only. No value of any secret is ever written in this repo, a log, a test, CI, chat or a model run (KITGUIDE §3 rule 4; MODULE rule 14). Nathan sets each one with `wrangler secret put <NAME>` at deploy time (H-10 runbook, H-11). Secrets are **not** declared in `wrangler.jsonc`, so `check-bindings` and the bindings (D1 `members` and `forget_log` only) do not change. Tests make throwaway values at run time. `test/unit/secrets.test.ts` fails if the `Env` type in `src/env.ts` and this table list different names.
+Names only. No value of any secret is ever written in this repo, a log, a test, CI, chat or a model run (KITGUIDE §3 rule 4; MODULE rule 14). The owner sets each one with `wrangler secret put <NAME>` at deploy time (H-10 runbook, H-11). Secrets are **not** declared in `wrangler.jsonc`, so `check-bindings` and the bindings (D1 `members` and `forget_log` only) do not change. Tests make throwaway values at run time. `test/unit/secrets.test.ts` fails if the `Env` type in `src/env.ts` and this table list different names.
 
 | Name | Purpose | Format | Set by |
 |---|---|---|---|
-| `HUB_DATA_KEY` | AES-256-GCM key for `*_enc` columns: the raw Discord ID and the linked-role connection (D-025) | base64 of 32 random bytes | Nathan |
-| `HUB_LOOKUP_KEY` | HMAC-SHA-256 key for keyed hashes, one domain per use: Discord ID lookups, invite codes, the signed-request replay key (H-04b), and (H-04c) client addresses for the attempt limiter, the OAuth state and its browser-binding cookie | base64 of 32 random bytes; must differ from `HUB_DATA_KEY` | Nathan |
-| `DISCORD_CLIENT_ID` | The Discord application's OAuth2 client id, put in the authorize URL by the OAuth start routes (H-04c) | the application's numeric id (17 to 20 digits) | Nathan |
-| `DISCORD_CLIENT_SECRET` | The Discord application's OAuth2 client secret, sent only by `HttpDiscordIdP` when it exchanges a code (H-04d's callback) | the secret Discord shows, 16 to 128 printable ASCII characters | Nathan |
-| `DISCORD_REDIRECT_URI` | The OAuth2 redirect registered with Discord; the authorize URL and the code exchange name it | `https://<hub host>/v1/oauth/callback`, nothing else | Nathan |
-| `DISCORD_PUBLIC_KEY` | The Discord application's Ed25519 public key; verifies the signature of every request to `/discord/interactions` (H-12, `discord/verify.ts`) | 64 hex characters (32 bytes), as the application page shows it | Nathan |
-| `KIT_HUB_GUILD_ID` | The hub guild `/kit` reads; one pair with `KIT_DISCORD_GUILD_ID` (H-12, one guild per deployment) | the hub guild id: 32 lowercase hex characters | Nathan |
-| `KIT_DISCORD_GUILD_ID` | The one Discord guild `/kit` answers in; one pair with `KIT_HUB_GUILD_ID` | the Discord guild id: 17 to 20 digits | Nathan |
+| `HUB_DATA_KEY` | AES-256-GCM key for `*_enc` columns: the raw Discord ID and the linked-role connection (D-025) | base64 of 32 random bytes | the owner |
+| `HUB_LOOKUP_KEY` | HMAC-SHA-256 key for keyed hashes, one domain per use: Discord ID lookups, invite codes, the signed-request replay key (H-04b), and (H-04c) client addresses for the attempt limiter, the OAuth state and its browser-binding cookie | base64 of 32 random bytes; must differ from `HUB_DATA_KEY` | the owner |
+| `DISCORD_CLIENT_ID` | The Discord application's OAuth2 client id, put in the authorize URL by the OAuth start routes (H-04c) | the application's numeric id (17 to 20 digits) | the owner |
+| `DISCORD_CLIENT_SECRET` | The Discord application's OAuth2 client secret, sent only by `HttpDiscordIdP` when it exchanges a code (H-04d's callback) | the secret Discord shows, 16 to 128 printable ASCII characters | the owner |
+| `DISCORD_REDIRECT_URI` | The OAuth2 redirect registered with Discord; the authorize URL and the code exchange name it | `https://<hub host>/v1/oauth/callback`, nothing else | the owner |
+| `DISCORD_PUBLIC_KEY` | The Discord application's Ed25519 public key; verifies the signature of every request to `/discord/interactions` (H-12, `discord/verify.ts`) | 64 hex characters (32 bytes), as the application page shows it | the owner |
+| `KIT_HUB_GUILD_ID` | The hub guild `/kit` reads; one pair with `KIT_DISCORD_GUILD_ID` (H-12, one guild per deployment) | the hub guild id: 32 lowercase hex characters | the owner |
+| `KIT_DISCORD_GUILD_ID` | The one Discord guild `/kit` answers in; one pair with `KIT_HUB_GUILD_ID` | the Discord guild id: 17 to 20 digits | the owner |
 | `BNET_CLIENT_ID` | The Battle.net OAuth client id, put in the verify authorize URL (hub-v-bnet-adapter, `bnetConfig` in `src/auth/bnet.ts`; read by the verify start, begin and callback) | the client id Blizzard shows, 1 to 128 printable ASCII characters (expected 32 hex; unverified) | the operator |
 | `BNET_CLIENT_SECRET` | The Battle.net OAuth client secret, sent only by `HttpBnetIdP` when it exchanges a verify code | the secret Blizzard shows, 16 to 128 printable ASCII characters | the operator |
 | `BNET_REDIRECT_URI` | The redirect registered with Blizzard; the verify authorize URL and the code exchange name it | `https://<hub host>/v1/verify/bnet/callback`, nothing else | the operator |

@@ -10,7 +10,7 @@ Read these two files, in order, and treat them as the only rules:
 - Never print, log, commit or pass on a secret. Tests build throwaway keys at run time.
 - Never commit an account id, database id, Discord application id or public key.
 - Never open credential, token or config files.
-- CI holds no secrets and never deploys. Accounts, secrets and deploys are Nathan's.
+- CI holds no secrets and never deploys. Accounts, secrets and deploys are the owner's.
 - Bindings: D1 `members` and `forget_log` only.
 - Discord: HTTP interactions only, no Gateway, no message-content intent; contact only after a per-kind opt-in (D-025).
 - Never automate gameplay. Nothing from the hub installs or changes anything.

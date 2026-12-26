@@ -386,7 +386,7 @@ Discord redirects the member's **browser** to `GET /v1/oauth/callback?code=…&s
 {"ok":true,"kind":"self_forget","receipt_id":"<32 lowercase hex>","at":1800000000000}
 ```
 
-- **The receipt is not signed.** The hub holds no signing key (RULINGS #1 and #2): this JSON is the receipt. Nathan's signed offline export is the restore fallback if forget_log is ever damaged; these routes do not mint it.
+- **The receipt is not signed.** The hub holds no signing key (RULINGS #1 and #2): this JSON is the receipt. The owner's signed offline export is the restore fallback if forget_log is ever damaged; these routes do not mint it.
 - **After a forget.** Every signed request from the member's old device, a replay of the forget itself included, is `401 auth_invalid`, exactly as for a device the hub never knew. Other members' `GET /v1/me` and `GET /v1/guild/addons` show nothing of the member. To come back, the member enrolls again (a new invite, a new member id).
 - **Cost:** reads forget_log once and writes two events to it (`completed` only on a retry after a failed transaction); one member-database transaction whose rows written grow with what the member held (each deleted row and its index entries), plus the tombstone and the audit row. Per-statement figures: `docs/budget-rows.json`, `statements` (`members.*Forget`).
 

@@ -34,7 +34,7 @@ describe("Worker secrets", () => {
     expect(envKeys().filter((k) => BINDINGS.includes(k))).toEqual([...BINDINGS].sort());
   });
 
-  it("no secret is declared in wrangler.jsonc (Nathan sets them with wrangler secret put)", () => {
+  it("no secret is declared in wrangler.jsonc (the owner sets them with wrangler secret put)", () => {
     const wrangler = readFileSync(join(ROOT, "wrangler.jsonc"), "utf8");
     for (const name of documented()) expect(wrangler).not.toContain(name);
   });

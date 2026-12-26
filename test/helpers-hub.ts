@@ -1,7 +1,7 @@
 // H-04b test harness: a local hub (two in-memory D1s, a settable clock, throwaway keys made at run time) and
 // Ed25519 test devices that sign requests per docs/device-auth.md. Nothing here is a real Discord id, key or
 // secret: every key is random and made while the test runs. Members and devices are seeded directly, because
-// the pairing route arrives in H-04e (the v0 bootstrap of the first owner is Nathan's). H-04d adds startFlow and
+// the pairing route arrives in H-04e (the v0 bootstrap of the first owner is the owner's). H-04d adds startFlow and
 // callbackRequest for the OAuth callback.
 // H-04c: the hub's Discord IdP is a fake (test/fake-discord.ts) with random Discord secrets, and the global fetch
 // rejects and must stay uncalled: dispose() fails the file if anything called it.

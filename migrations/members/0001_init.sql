@@ -1,5 +1,5 @@
 -- Member D1, migration 0001 (H-03). Forward-only: never edit once landed, never DROP; change by a new
--- numbered file. Applied in order by scripts/apply-migrations.mjs (local) and later by Nathan's
+-- numbered file. Applied in order by scripts/apply-migrations.mjs (local) and later by the owner's
 -- `wrangler d1 migrations apply` (runbook: H-10).
 --
 -- Conventions (docs/adr/0001-d1-schema-and-local-d1.md; every column is listed in src/db/columns.ts):

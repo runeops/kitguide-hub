@@ -1,5 +1,5 @@
 // Worker environment (H-04a; H-04c adds the Discord OAuth names; H-12 the interactions public key and the /kit binding). Bindings are declared in wrangler.jsonc (D1
-// `members` and `forget_log` only; check-bindings). Secrets are NOT declared there: Nathan sets each with
+// `members` and `forget_log` only; check-bindings). Secrets are NOT declared there: the owner sets each with
 // `wrangler secret put <NAME>`. docs/secrets.md lists every secret name, its purpose, format and who sets it;
 // test/unit/secrets.test.ts fails if this type's secret keys and that list differ. Secret values are never
 // logged, echoed, or put in an error or response.

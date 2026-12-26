@@ -43,7 +43,7 @@
 //   7. 200 {"ok":true,"kind":"self_forget"|"member_remove","receipt_id","at"}: the receipt id of the `completed` event
 //      (appended in step 6, or the existing one in the case above) and the request's one clock reading. No member, guild,
 //      device or Discord id, no hash, no section body. The Worker holds no signing key: this JSON is the receipt
-//      (Nathan's signed offline export is the restore fallback, RULINGS #1 and #2, and is not minted here).
+//      (the owner's signed offline export is the restore fallback, RULINGS #1 and #2, and is not minted here).
 // Already gone: a self-forget signer is 401 at step 1 (nothing confirms a forget). A removal of a gone subject is 404
 // member_not_found after the heal: if the subject's latest full-member event is `requested` (a forget whose batch
 // committed but whose `completed` append failed), append one `completed`; a completed cycle, or no event at all,

@@ -88,10 +88,10 @@ describe("docs/privacy-note.md", () => {
 
 describe("docs/restore-policy.md (RULINGS #5)", () => {
   it.each<[string, string]>([
-    ["Nathan may restore the member D1 only", "Nathan may restore the member D1 only."],
+    ["The owner may restore the member D1 only", "The owner may restore the member D1 only."],
     ["never Time-Travel-restore forget_log", "Never Time-Travel-restore `forget_log`."],
     ["replay forgets after a restore", "Replay forgets from `forget_log`."],
-    ["the signed offline export fallback", "replay from Nathan's signed offline export instead"],
+    ["the signed offline export fallback", "replay from the owner's signed offline export instead"],
     ["run the verifier", "Run the verifier."],
     ["no reopen in the gap", "Do not reopen in the gap where forgotten rows have reappeared"],
     // Kitguide Lead ruling 2026-12-06 2:38 PM CT: H-07c keeps the 15-minute grace on every path.

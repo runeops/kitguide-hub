@@ -68,7 +68,7 @@ describe("declared statements", () => {
     }
   });
 
-  it("no route or bot code creates a guild (the start budget's 3-guild write bound relies on it; guilds are Nathan's)", () => {
+  it("no route or bot code creates a guild (the start budget's 3-guild write bound relies on it; guilds are the owner's)", () => {
     const files = ["src/routes", "src/auth", "discord"].flatMap((d) => readdirSync(join(ROOT, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".ts")).map((e) => join(e.parentPath, e.name)));
     files.push(join(ROOT, "src/index.ts"));
     expect(files.filter((f) => readFileSync(f, "utf8").includes("guildInsert")).map((f) => relative(ROOT, f))).toEqual([]);
