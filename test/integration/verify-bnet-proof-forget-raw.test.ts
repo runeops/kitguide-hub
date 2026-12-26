@@ -92,14 +92,18 @@ const rich = (keys: readonly string[]) => {
 
 let ip = 0;
 interface Flow { readonly state: string; readonly cookie: string; readonly code: string }
-/** The real POST /v1/verify/bnet/start and GET /v1/verify/bnet/begin; the code is a sentinel. */
-const begin = async (h: Hub, g: string, m: TestMember, db?: D1Database, log?: D1Database): Promise<Flow> => {
-  const t = new URL(((await (await h.call(await h.sign(m.device, g, "POST", "/v1/verify/bnet/start"), db, log)).json()) as { begin_url: string }).begin_url).searchParams.get("t") ?? "";
+/** The real signed POST /v1/verify/bnet/start; returns the begin ticket. */
+const start = async (h: Hub, g: string, m: TestMember, db?: D1Database, log?: D1Database): Promise<string> =>
+  new URL(((await (await h.call(await h.sign(m.device, g, "POST", "/v1/verify/bnet/start"), db, log)).json()) as { begin_url: string }).begin_url).searchParams.get("t") ?? "";
+/** The real GET /v1/verify/bnet/begin on a ticket; the code is a sentinel. */
+const visit = async (h: Hub, t: string, db?: D1Database, log?: D1Database): Promise<Flow> => {
   const res = await h.call(new Request(`${HOST}/v1/verify/bnet/begin?t=${t}`, { headers: { "CF-Connecting-IP": `198.51.100.${(++ip % 250) + 1}` } }), db, log);
   expect(res.status).toBe(302);
   const cookie = /^__Host-kg_bnet=([A-Za-z0-9_-]{43});/.exec(res.headers.get("Set-Cookie") ?? "")?.[1] ?? "";
   return { state: new URL(res.headers.get("Location") ?? "").searchParams.get("state") ?? "", cookie, code: sentinel() };
 };
+/** start then begin. */
+const begin = async (h: Hub, g: string, m: TestMember, db?: D1Database, log?: D1Database): Promise<Flow> => visit(h, await start(h, g, m, db, log), db, log);
 const callback = (h: Hub, f: Flow, db?: D1Database, log?: D1Database) => h.call(new Request(`${HOST}/v1/verify/bnet/callback?code=${f.code}&state=${f.state}`, { headers: { Cookie: `__Host-kg_bnet=${f.cookie}` } }), db, log);
 /** Queue a token reply (its access_token a sentinel) then `then`; returns the token sentinel. */
 const blizzard = (scope: string, ...then: (Response | Error)[]): string => {
@@ -125,18 +129,25 @@ const seed = async (h: Hub) => {
   const trail = await all(h.d1.members, "SELECT action, actor_member_id = ?1 AS actor, subject_member_id = ?1 AS subject FROM audit WHERE guild_id = ?2 AND (actor_member_id = ?1 OR subject_member_id = ?1) ORDER BY action, actor", m.memberId, g.guildId);
   expect(trail).toEqual([{ action: "bnet_verify", actor: 1, subject: 1 }, { action: "character_approve", actor: 0, subject: 1 }, { action: "character_approve", actor: 1, subject: 0 }, { action: "character_reject", actor: 0, subject: 1 }, { action: "character_reject", actor: 1, subject: 0 }]);
   const [rIds, mIds] = [[r.memberId, r.device.deviceId], [m.memberId, m.device.deviceId]];
-  const rRows = await rowsWith(h, rIds, mIds); // every row of R that M's forget must leave byte-identical
-  // Non-trivial: R's member, device, claim and audit (subject of the owner's approve) rows; the only rows R shares with M are M's two decisions on R (they go with M).
-  expect([["member", "device", "character_claim", "audit"].filter((t) => !rRows.some((x) => x.startsWith(`${t}:`))), (await rowsWith(h, rIds)).filter((x) => !rRows.includes(x)).map((x) => x.split(":")[0])]).toEqual([[], ["audit", "audit"]]);
-  return { g, m, keys: [kc, kv, ko, ka, kr], r, rIds, rRows };
+  const rAll = await rowsWith(h, rIds); // every row of either D1 referencing R, including rows that also reference M
+  const rRows = await rowsWith(h, rIds, mIds); // the unaffected subset: every row of R that M's forget must leave byte-identical
+  const shared = rAll.filter((x) => !rRows.includes(x)); // the rows R shares with M: they go with M
+  const sharedIds = shared.map((x) => (JSON.parse(x.slice(x.indexOf(":") + 1)) as { audit_id: number }).audit_id);
+  // Non-trivial: R's member, device, claim and audit (subject of the owner's approve) rows; the only rows R shares with M are M's two decisions on R.
+  expect([["member", "device", "character_claim", "audit"].filter((t) => !rRows.some((x) => x.startsWith(`${t}:`))), shared.map((x) => x.split(":")[0])]).toEqual([[], ["audit", "audit"]]);
+  expect(await all(h.d1.members, `SELECT action FROM audit WHERE audit_id IN (${sharedIds.join(", ")}) AND actor_member_id = ? AND subject_member_id = ? ORDER BY action`, m.memberId, r.memberId)).toEqual([{ action: "character_approve" }, { action: "character_reject" }]);
+  return { g, m, keys: [kc, kv, ko, ka, kr], r, rIds, rAll, rRows, shared, sharedIds };
 };
 type Seed = Awaited<ReturnType<typeof seed>>;
-/** The verifier is clean, the raw dump holds none of M's ids or keys, the member tombstone (a BLOB hash) is the residue, every row of R not shared with M is unchanged. */
+/** The verifier is clean, the raw dump holds none of M's ids or keys, the member tombstone (a BLOB hash) is the residue; every row of R is accounted for: not shared with M unchanged, shared with M gone, none new. */
 const proof = async (h: Hub, s: Seed) => {
   expect(await verifyMemberForgotten(h.d1.members, { guildId: s.g.guildId, memberId: s.m.memberId })).toEqual({ ok: true, findings: [] });
   expect(findLeaks(await dump(h), [s.m.memberId, s.m.device.deviceId, ...s.keys])).toEqual([]);
   expect(await all(h.d1.members, "SELECT typeof(key_hash) AS t FROM tombstone WHERE guild_id = ? AND kind = 'member'", s.g.guildId)).toEqual([{ t: "blob" }]);
-  expect(await rowsWith(h, s.rIds)).toEqual(s.rRows); // all of R's rows in both D1s: exactly those not shared with M, unchanged
+  const now = await rowsWith(h, s.rIds);
+  const left = await all(h.d1.members, `SELECT audit_id FROM audit WHERE audit_id IN (${s.sharedIds.join(", ")})`);
+  // all of R's rows in both D1s: exactly those not shared with M, unchanged; no shared row by bytes or by audit_id; no R row outside the snapshot
+  expect([now, s.shared.filter((x) => now.includes(x)), left, now.filter((x) => !s.rAll.includes(x))]).toEqual([s.rRows, [], [], []]);
 };
 
 describe("A-C. forget end to end: verifier and raw dump of both D1s", () => {
@@ -269,9 +280,12 @@ describe("H-I. the live callback through the real HttpBnetIdP on the fake Blizza
       expect((await hub.call(await hub.sign(m.device, gid, "POST", CLAIM, claimDoc(keys)), mem, fl)).status).toBe(200);
       const queued = await replies(keys, r, gid);
       const at = what === "token error" ? ((fb = new FakeBlizzard().reply(err(503))), sentinel()) : blizzard(what === "scope mismatch" ? "openid" : "wow.profile", ...queued);
-      const n = bound.length;
-      const f = await begin(hub, gid, m, mem, fl);
-      expect([what, bound.length > n, bound.slice(n).includes(m.device.deviceId)]).toEqual([what, true, true]); // positive control: start and begin binds are recorded
+      const n0 = bound.length;
+      const t = await start(hub, gid, m, mem, fl);
+      const n1 = bound.length;
+      const f = await visit(hub, t, mem, fl);
+      // positive controls, each on its own: start's binds (the device id) and begin's binds alone (its oauth reservation for the guild)
+      expect([what, n1 > n0, bound.slice(n0, n1).includes(m.device.deviceId), bound.length > n1, bound.slice(n1).includes(gid)]).toEqual([what, true, true, true, true]);
       needles.push(at, f.code, f.state, f.state.slice(33), f.cookie);
       const res = await callback(hub, f, mem, fl);
       const body = await res.text();
